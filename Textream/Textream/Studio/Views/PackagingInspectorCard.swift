@@ -8,6 +8,7 @@
 //
 
 import CoreGraphics
+import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -16,10 +17,11 @@ struct PackagingInspectorCard: View {
     let thumbnailStore: ScriptThumbnailStore?
     var hydrationRevision: Int = 0
     let palette: DantePalette
-    var onEditPackaging: (() -> Void)? = nil
-    var onAttachThumbnailData: ((Data) -> Void)? = nil
-    var onRequestHydrateThumbnail: ((String) -> Void)? = nil
-    var onErrorMessage: ((String) -> Void)? = nil
+    var isDisabled: Bool = false
+    var onEditPackaging: (@MainActor () -> Void)? = nil
+    var onAttachThumbnailData: (@MainActor (Data) -> Void)? = nil
+    var onRequestHydrateThumbnail: (@MainActor (String) -> Void)? = nil
+    var onErrorMessage: (@MainActor (String) -> Void)? = nil
 
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var loadedCGImage: CGImage?
@@ -53,7 +55,7 @@ struct PackagingInspectorCard: View {
                 Button {
                     if loadedCGImage != nil {
                         isShowingLightbox = true
-                    } else {
+                    } else if !isDisabled {
                         onEditPackaging?()
                     }
                 } label: {
@@ -68,6 +70,7 @@ struct PackagingInspectorCard: View {
                                     Image(decorative: cgImage, scale: 1.0)
                                         .resizable()
                                         .scaledToFill()
+                                        .clipped()
                                 } else if snapshot.hasThumbnail {
                                     VStack(spacing: 4) {
                                         Image(systemName: "icloud.and.arrow.down")
@@ -90,7 +93,9 @@ struct PackagingInspectorCard: View {
                             }
                         }
                         .frame(maxWidth: .infinity)
+                        .clipped()
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .strokeBorder(
@@ -135,6 +140,7 @@ struct PackagingInspectorCard: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .disabled(isDisabled)
                     .accessibilityIdentifier("macInspectorEditPackagingButton")
                 }
             }
@@ -148,8 +154,8 @@ struct PackagingInspectorCard: View {
                         lineWidth: isDropTargeted ? 1.5 : strokeWidth
                     )
             )
-            .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
-                guard let onAttachThumbnailData else { return false }
+            .onDrop(of: [.fileURL, .image], isTargeted: isDisabled ? .constant(false) : $isDropTargeted) { providers in
+                guard !isDisabled, let onAttachThumbnailData else { return false }
                 return PackagingDropHelperMac.handleImageDrop(
                     providers: providers,
                     onData: onAttachThumbnailData,
@@ -179,7 +185,9 @@ struct PackagingInspectorCard: View {
             loadedCGImage = nil
             return
         }
-        if let cgImage = await store.loadCGImage(forAssetID: assetID, tier: .thumbnail) {
+        let cgImage = await store.loadCGImage(forAssetID: assetID, tier: .thumbnail)
+        guard !Task.isCancelled else { return }
+        if let cgImage {
             loadedCGImage = cgImage
         } else {
             loadedCGImage = nil

@@ -31,7 +31,7 @@ enum PackagingDropHelperMac {
     }
 
     @MainActor
-    static func pasteImageDataFromClipboard() -> Data? {
+    static func pasteImageFromClipboard() -> Result<Data, Error>? {
         let pb = NSPasteboard.general
         let preferredTypes: [NSPasteboard.PasteboardType] = [
             .png,
@@ -42,19 +42,34 @@ enum PackagingDropHelperMac {
         ]
         for pbType in preferredTypes {
             if let data = pb.data(forType: pbType), !data.isEmpty {
-                return data
+                return .success(data)
             }
         }
+        // If Finder copied file URLs are present, read the actual image file and NEVER fall through
+        // to `NSImage(pasteboard:)`, which would silently attach the Finder document icon on error.
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-           let imageURL = urls.first(where: { ScriptThumbnailStore.isSupportedImageFileURL($0) }),
-           let data = try? ScriptThumbnailStore.readRegularFilePOSIX(
-            at: imageURL,
-            maxBytes: ScriptThumbnailStore.maxInputFileBytes
-           ) {
-            return data
+           !urls.isEmpty {
+            guard let imageURL = urls.first(where: { ScriptThumbnailStore.isSupportedImageFileURL($0) }) else {
+                return .failure(ScriptThumbnailError.unsupportedImageFormat)
+            }
+            let didAccess = imageURL.startAccessingSecurityScopedResource()
+            defer {
+                if didAccess {
+                    imageURL.stopAccessingSecurityScopedResource()
+                }
+            }
+            do {
+                let data = try ScriptThumbnailStore.readRegularFilePOSIX(
+                    at: imageURL,
+                    maxBytes: ScriptThumbnailStore.maxInputFileBytes
+                )
+                return .success(data)
+            } catch {
+                return .failure(error)
+            }
         }
         if let image = NSImage(pasteboard: pb), let tiff = image.tiffRepresentation {
-            return tiff
+            return .success(tiff)
         }
         return nil
     }
@@ -69,7 +84,7 @@ enum PackagingDropHelperMac {
         for provider in providers {
             for type in ScriptThumbnailStore.allowedContentTypes {
                 if provider.hasItemConformingToTypeIdentifier(type.identifier) {
-                    provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { tempURL, error in
+                    _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { tempURL, error in
                         if let tempURL {
                             do {
                                 let bytes = try ScriptThumbnailStore.readRegularFilePOSIX(
@@ -107,6 +122,12 @@ enum PackagingDropHelperMac {
                         }
                         return
                     }
+                    let didAccess = fileURL.startAccessingSecurityScopedResource()
+                    defer {
+                        if didAccess {
+                            fileURL.stopAccessingSecurityScopedResource()
+                        }
+                    }
                     do {
                         let bytes = try ScriptThumbnailStore.readRegularFilePOSIX(
                             at: fileURL,
@@ -122,9 +143,18 @@ enum PackagingDropHelperMac {
             }
 
             if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, error in
-                    if let data, !data.isEmpty {
-                        DispatchQueue.main.async { onData(data) }
+                _ = provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { tempURL, error in
+                    if let tempURL {
+                        do {
+                            let bytes = try ScriptThumbnailStore.readRegularFilePOSIX(
+                                at: tempURL,
+                                maxBytes: ScriptThumbnailStore.maxInputFileBytes
+                            )
+                            DispatchQueue.main.async { onData(bytes) }
+                        } catch {
+                            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                            DispatchQueue.main.async { onError(message) }
+                        }
                     } else {
                         DispatchQueue.main.async {
                             onError(error?.localizedDescription ?? ScriptThumbnailError.decodeFailed.localizedDescription)
@@ -150,6 +180,7 @@ struct PackagingHeaderView: View {
     @Binding var isExpanded: Bool
     var showEmptyPrompt: Bool = true
     var focusRequestID: UUID? = nil
+    var onConsumeFocusRequest: (() -> Void)? = nil
     let onCommitPackaging: (_ scriptID: UUID, _ packaging: ScriptPackaging?, _ immediateDiskWrite: Bool) -> Void
     let onPromoteTitle: (String) -> Void
     let onAttachThumbnailURL: (URL) -> Void
@@ -170,6 +201,7 @@ struct PackagingHeaderView: View {
     @State private var draftTitles: [String] = []
     @State private var draftSelectedIndex: Int = 0
     @State private var draftPromise: String = ""
+    @State private var draftThumbnailAssetID: String?
     @State private var hasPendingDirtyDraft = false
     @State private var debounceTask: Task<Void, Never>?
     @State private var isDropTargeted = false
@@ -210,8 +242,8 @@ struct PackagingHeaderView: View {
                             onRequestHydrateThumbnail: onRequestHydrateThumbnail,
                             onAction: { toggleExpanded(true) }
                         )
-                        .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
-                            handleDropProviders(providers, autoExpand: true)
+                        .onDrop(of: [.fileURL, .image], isTargeted: isDisabled ? .constant(false) : $isDropTargeted) { providers in
+                            handleDropProviders(providers)
                         }
                         .accessibilityIdentifier("macPackagingCollapsedRibbon")
                     }
@@ -242,8 +274,8 @@ struct PackagingHeaderView: View {
                             .help("Pin working title variants, a Core Viewer Promise, and a 16:9 thumbnail reference")
                             Spacer(minLength: 0)
                         }
-                        .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
-                            handleDropProviders(providers, autoExpand: true)
+                        .onDrop(of: [.fileURL, .image], isTargeted: isDisabled ? .constant(false) : $isDropTargeted) { providers in
+                            handleDropProviders(providers)
                         }
                     }
                 } else {
@@ -263,6 +295,13 @@ struct PackagingHeaderView: View {
                 draftTitles = [""]
                 draftSelectedIndex = 0
             }
+            if focusRequestID != nil {
+                if !isExpanded {
+                    toggleExpanded(true)
+                }
+                ensureInitialTitleSlot(focus: true)
+                onConsumeFocusRequest?()
+            }
         }
         .onChange(of: scriptID) { _, newScriptID in
             flushPendingDraft(immediateDiskWrite: true)
@@ -274,8 +313,14 @@ struct PackagingHeaderView: View {
             }
         }
         .onChange(of: packaging) { _, newValue in
+            let nextNormalized = newValue?.normalizedOrNil()
+            // Keep thumbnailAssetID synced for the active owner even while title/promise edits are debouncing,
+            // so a pending debounce never overwrites a newly attached or removed thumbnail (`BLOCKER-4`).
+            if draftOwnerScriptID == scriptID {
+                draftThumbnailAssetID = nextNormalized?.thumbnailAssetID
+            }
             guard !hasPendingDirtyDraft else { return }
-            syncDraftsFromModel(for: scriptID, packaging: newValue?.normalizedOrNil())
+            syncDraftsFromModel(for: scriptID, packaging: nextNormalized)
             if isExpanded && draftTitles.isEmpty {
                 draftTitles = [""]
                 draftSelectedIndex = 0
@@ -305,6 +350,7 @@ struct PackagingHeaderView: View {
                 toggleExpanded(true)
             }
             ensureInitialTitleSlot(focus: true)
+            onConsumeFocusRequest?()
         }
         .onDisappear {
             flushPendingDraft(immediateDiskWrite: true)
@@ -512,14 +558,14 @@ struct PackagingHeaderView: View {
                 .accessibilityIdentifier("macPackagingThumbnailZone")
                 .help(loadedCGImage != nil ? "Click to preview full size, or drop a new image to replace" : "Drop a PNG, JPEG, HEIC, or WebP image here, or click to choose a file")
 
-                if loadedCGImage != nil || hasRemoteHash {
+                if isCompactHeight || loadedCGImage != nil || hasRemoteHash {
                     Menu {
                         if loadedCGImage != nil {
                             Button("Preview Full Size") {
                                 isShowingLightbox = true
                             }
                         }
-                        Button("Replace Image…") {
+                        Button(loadedCGImage != nil || hasRemoteHash ? "Replace Image…" : "Choose Image…") {
                             if let url = PackagingDropHelperMac.chooseImageURLFromPanel() {
                                 onAttachThumbnailURL(url)
                             }
@@ -527,10 +573,12 @@ struct PackagingHeaderView: View {
                         Button("Paste Image") {
                             pasteFromClipboard()
                         }
-                        Divider()
-                        Button("Remove Thumbnail", role: .destructive) {
-                            onRemoveThumbnail()
-                            LinkedFileActionsMac.postVoiceOverAnnouncement("Thumbnail removed", highPriority: false)
+                        if loadedCGImage != nil || hasRemoteHash {
+                            Divider()
+                            Button("Remove Thumbnail", role: .destructive) {
+                                onRemoveThumbnail()
+                                LinkedFileActionsMac.postVoiceOverAnnouncement("Thumbnail removed", highPriority: false)
+                            }
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle.fill")
@@ -544,8 +592,8 @@ struct PackagingHeaderView: View {
                     .accessibilityLabel("Thumbnail options")
                 }
             }
-            .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
-                handleDropProviders(providers, autoExpand: false)
+            .onDrop(of: [.fileURL, .image], isTargeted: isDisabled ? .constant(false) : $isDropTargeted) { providers in
+                handleDropProviders(providers)
             }
             .contextMenu {
                 if loadedCGImage != nil {
@@ -635,7 +683,7 @@ struct PackagingHeaderView: View {
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .strokeBorder(
                         isSelected ? palette.accentText.opacity(0.45) : palette.borderSubtle,
-                        lineWidth: isSelected ? strokeWidth : 1
+                        lineWidth: strokeWidth
                     )
             )
 
@@ -714,7 +762,7 @@ struct PackagingHeaderView: View {
                 text: Binding(
                     get: { draftPromise },
                     set: { newValue in
-                        let clamped = ScriptPackaging.sanitizeViewerPromise(newValue)
+                        let clamped = ScriptPackaging.sanitizeViewerPromise(newValue, trimOuterWhitespace: false)
                         if draftPromise != clamped {
                             draftPromise = clamped
                             scheduleDraftCommit(immediateDiskWrite: false)
@@ -735,7 +783,7 @@ struct PackagingHeaderView: View {
             .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    .strokeBorder(palette.borderSubtle, lineWidth: strokeWidth)
             )
             .accessibilityLabel("Core Viewer Promise")
             .accessibilityIdentifier("macPackagingPromiseField")
@@ -756,7 +804,7 @@ struct PackagingHeaderView: View {
             get: { draftTitles.indices.contains(index) ? draftTitles[index] : "" },
             set: { newValue in
                 guard draftTitles.indices.contains(index) else { return }
-                let clamped = ScriptPackaging.sanitizeWorkingTitle(newValue)
+                let clamped = ScriptPackaging.sanitizeWorkingTitle(newValue, trimOuterWhitespace: false)
                 if draftTitles[index] != clamped {
                     draftTitles[index] = clamped
                     scheduleDraftCommit(immediateDiskWrite: false)
@@ -812,10 +860,13 @@ struct PackagingHeaderView: View {
     }
 
     private func syncDraftsFromModel(for targetScriptID: UUID, packaging: ScriptPackaging?) {
+        debounceTask?.cancel()
+        debounceTask = nil
         draftOwnerScriptID = targetScriptID
         draftTitles = packaging?.workingTitles ?? []
         draftSelectedIndex = packaging?.clampedSelectedIndex ?? 0
         draftPromise = packaging?.viewerPromise ?? ""
+        draftThumbnailAssetID = packaging?.thumbnailAssetID
         hasPendingDirtyDraft = false
     }
 
@@ -841,7 +892,7 @@ struct PackagingHeaderView: View {
             workingTitles: sanitizedTitles,
             selectedWorkingTitleIndex: mappedSelectedIndex,
             viewerPromise: draftPromise,
-            thumbnailAssetID: normalizedPackaging?.thumbnailAssetID
+            thumbnailAssetID: draftThumbnailAssetID
         )
         return built.normalizedOrNil()
     }
@@ -850,6 +901,7 @@ struct PackagingHeaderView: View {
         hasPendingDirtyDraft = true
         let ownerID = draftOwnerScriptID ?? scriptID
         debounceTask?.cancel()
+        debounceTask = nil
         if immediateDiskWrite {
             let payload = buildDraftPackaging()
             hasPendingDirtyDraft = false
@@ -859,6 +911,7 @@ struct PackagingHeaderView: View {
         debounceTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
+            debounceTask = nil
             let payload = buildDraftPackaging()
             hasPendingDirtyDraft = false
             onCommitPackaging(ownerID, payload, false)
@@ -866,7 +919,11 @@ struct PackagingHeaderView: View {
     }
 
     private func flushPendingDraft(immediateDiskWrite: Bool) {
-        guard hasPendingDirtyDraft || debounceTask != nil else { return }
+        guard hasPendingDirtyDraft else {
+            debounceTask?.cancel()
+            debounceTask = nil
+            return
+        }
         debounceTask?.cancel()
         debounceTask = nil
         let ownerID = draftOwnerScriptID ?? scriptID
@@ -876,22 +933,25 @@ struct PackagingHeaderView: View {
     }
 
     private func pasteFromClipboard() {
-        if let data = PackagingDropHelperMac.pasteImageDataFromClipboard() {
+        switch PackagingDropHelperMac.pasteImageFromClipboard() {
+        case .success(let data):
             onAttachThumbnailData(data)
-        } else {
+        case .failure(let error):
+            let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            onErrorMessage?(msg)
+            LinkedFileActionsMac.postVoiceOverAnnouncement(msg, highPriority: true)
+        case nil:
             let msg = "No supported image found on the clipboard."
             onErrorMessage?(msg)
             LinkedFileActionsMac.postVoiceOverAnnouncement(msg, highPriority: true)
         }
     }
 
-    private func handleDropProviders(_ providers: [NSItemProvider], autoExpand: Bool) -> Bool {
-        PackagingDropHelperMac.handleImageDrop(
+    private func handleDropProviders(_ providers: [NSItemProvider]) -> Bool {
+        guard !isDisabled else { return false }
+        return PackagingDropHelperMac.handleImageDrop(
             providers: providers,
             onData: { data in
-                if autoExpand && !isExpanded {
-                    toggleExpanded(true)
-                }
                 onAttachThumbnailData(data)
             },
             onError: { message in
@@ -906,7 +966,9 @@ struct PackagingHeaderView: View {
             loadedCGImage = nil
             return
         }
-        if let cgImage = await thumbnailStore.loadCGImage(forAssetID: assetID, tier: .thumbnail) {
+        let cgImage = await thumbnailStore.loadCGImage(forAssetID: assetID, tier: .thumbnail)
+        guard !Task.isCancelled else { return }
+        if let cgImage {
             loadedCGImage = cgImage
         } else {
             loadedCGImage = nil

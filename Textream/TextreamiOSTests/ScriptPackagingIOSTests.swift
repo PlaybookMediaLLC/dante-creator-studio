@@ -66,7 +66,7 @@ struct ScriptPackagingIOSTests {
             thumbnailStore: thumbStore
         )
 
-        let created = model.createScript(title: "iOS Shoot", pages: ["Hook payoff line"])
+        let created = model.createNewScript(title: "iOS Shoot", pages: ["Hook payoff line"])
         let updatedOK = model.updateActivePackaging(
             ScriptPackaging(
                 workingTitles: ["iPhone Creator Rig 2026", "Compact Studio Breakdown"],
@@ -78,9 +78,10 @@ struct ScriptPackagingIOSTests {
         #expect(updatedOK)
         #expect(model.activePackagingSnapshot.chosenWorkingTitle == "Compact Studio Breakdown")
         #expect(model.activePackagingSnapshot.workingTitleCount == 2)
+        #expect(ScriptPackaging.sanitizeWorkingTitle("How to ", trimOuterWhitespace: false) == "How to ")
 
         // Switching scripts flushes pending debounced disk write (`FAIL-5`)
-        let second = model.createScript(title: "Second Script", pages: ["Other body"])
+        let second = model.createNewScript(title: "Second Script", pages: ["Other body"])
         model.selectScript(second)
         let reloaded = persistence.load()
         let savedFirst = reloaded.first(where: { $0.id == created.id })
@@ -93,7 +94,7 @@ struct ScriptPackagingIOSTests {
         #expect(model.activeScript?.normalizedPackaging?.workingTitles.count == 2)
     }
 
-    @Test("Thumbnail attach, duplicate/variant sharing, soft-delete/restore, permanent purge GC, and memory warning")
+    @Test("Thumbnail attach, duplicate/variant sharing, soft-delete/restore, permanent purge GC, emptyRecentlyDeleted, and memory warning")
     @MainActor
     func thumbnailLifecycleAndOrphanGCOnIOS() async throws {
         let dir = try makeTempDir()
@@ -114,16 +115,26 @@ struct ScriptPackagingIOSTests {
             thumbnailStore: thumbStore
         )
 
-        let script = model.createScript(title: "Episode 1", pages: ["Intro line"])
+        let script = model.createNewScript(title: "Episode 1", pages: ["Intro line"])
         let result = try await model.attachThumbnail(data: makePNGData(width: 1920, height: 1080))
         #expect(result.pixelWidth <= ScriptThumbnailStore.maxStoredPixelDimension)
         #expect(result.byteCount <= ScriptThumbnailStore.maxStoredThumbnailBytes)
         #expect(model.activeScript?.normalizedPackaging?.thumbnailAssetID == result.assetID)
         #expect(await thumbStore.hasAsset(result.assetID))
 
-        // Duplicate shares content-addressed hash
+        // Duplicate and language variant share content-addressed hash
         let duplicate = try #require(model.duplicateScript(scriptID: script.id))
         #expect(duplicate.normalizedPackaging?.thumbnailAssetID == result.assetID)
+        let variantOutcome = model.createLanguageVariant(from: script.id, localeIdentifier: "es-ES")
+        if case .created(let variant, _) = variantOutcome {
+            #expect(variant.normalizedPackaging?.thumbnailAssetID == result.assetID)
+            model.deleteScript(scriptID: variant.id)
+            model.permanentlyDeleteScript(scriptID: variant.id)
+            try? await Task.sleep(for: .milliseconds(80))
+            #expect(await thumbStore.hasAsset(result.assetID))
+        } else {
+            Issue.record("Expected language variant to be created")
+        }
 
         // Soft delete + restore retains packaging and local file
         model.deleteScript(scriptID: duplicate.id)
@@ -143,9 +154,9 @@ struct ScriptPackagingIOSTests {
         try? await Task.sleep(for: .milliseconds(40))
         #expect(await thumbStore.hasAsset(result.assetID))
 
-        // Permanently delete last owner -> unlinks local file and queues CloudKit delete
+        // emptyRecentlyDeleted unlinks last-owner trashed thumbnail and queues CloudKit delete
         model.deleteScript(scriptID: script.id)
-        model.permanentlyDeleteScript(scriptID: script.id)
+        model.emptyRecentlyDeleted()
         try? await Task.sleep(for: .milliseconds(120))
         #expect(!(await thumbStore.hasAsset(result.assetID)))
         #expect(coordinator.pendingCloudThumbnailDeleteIDsSnapshot.contains(result.assetID))
@@ -188,10 +199,34 @@ struct ScriptPackagingIOSTests {
         #expect(syncedB.first?.normalizedPackaging == script.normalizedPackaging)
         #expect(await storeB.hasAsset(ingested.assetID))
 
-        // LAN metadata validation round-trips clean packaging and rejects invalid hex64
+        // LAN metadata validation round-trips clean packaging and rejects malformed hashes
         let encoded = try StudioRemoteCodec.makeEncoder().encode([script])
         let decoded = try StudioRemoteCodec.makeDecoder().decode([DanteScript].self, from: encoded)
-        let validated = try StudioRemotePayloadValidator.validateSyncScripts(decoded)
+        let validated = try StudioRemotePayloadValidator.validateSyncScripts(decoded).get()
         #expect(validated.first?.normalizedPackaging == script.normalizedPackaging)
+
+        let badHashJSON = """
+        [{
+          "id": "\(UUID().uuidString)",
+          "title": "BadHash",
+          "pages": ["Body"],
+          "targetWPM": 150,
+          "isPinned": false,
+          "createdAt": "2026-02-01T00:00:00Z",
+          "updatedAt": "2026-02-01T00:00:00Z",
+          "tags": [],
+          "pageTitles": [],
+          "packaging": {
+            "workingTitles": ["Good Title"],
+            "selectedWorkingTitleIndex": 0,
+            "viewerPromise": "",
+            "thumbnailAssetID": "../etc/passwd"
+          }
+        }]
+        """
+        let decodedBad = try StudioRemoteCodec.makeDecoder().decode([DanteScript].self, from: Data(badHashJSON.utf8))
+        if case .success = StudioRemotePayloadValidator.validateSyncScripts(decodedBad) {
+            Issue.record("Malformed thumbnailAssetID must be rejected by StudioRemotePayloadValidator")
+        }
     }
 }

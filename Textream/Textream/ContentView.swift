@@ -93,6 +93,7 @@ struct ContentView: View {
     @State private var trashNoticeMessage: String? = nil
     @State private var trashNoticeRestoreScriptID: UUID? = nil
     @State private var trashNoticeUndoPageAction = false
+    @State private var trashNoticeIsWarning = false
     @State private var trashNoticeTask: Task<Void, Never>? = nil
     @State private var pageUndoStack = StudioPageUndoStack()
     @State private var editorFocusRequestID: UUID? = nil
@@ -1678,10 +1679,11 @@ struct ContentView: View {
                                 packagingSnapshot: activePackagingSnapshot,
                                 thumbnailStore: library.thumbnailStore,
                                 thumbnailHydrationRevision: library.thumbnailHydrationRevision,
+                                isPackagingDisabled: isRunning || isRecording,
                                 onEditPackaging: { openPackagingEditor() },
-                                onAttachThumbnailData: { data in attachThumbnailFromData(data) },
+                                onAttachThumbnailData: { data in attachThumbnailFromData(data, autoExpandOnSuccess: true) },
                                 onRequestHydrateThumbnail: { assetID in library.hydrateThumbnailIfNeeded(assetID: assetID) },
-                                onPackagingError: { message in showTrashNotice(message: message, restoreScriptID: nil) }
+                                onPackagingError: { message in showTrashNotice(message: message, restoreScriptID: nil, isWarning: true) }
                             )
                             .padding(.trailing, 8)
                             .padding(.bottom, 8)
@@ -1706,9 +1708,9 @@ struct ContentView: View {
         .overlay(alignment: .bottom) {
             if let message = trashNoticeMessage {
                 HStack(spacing: 10) {
-                    Image(systemName: trashNoticeRestoreScriptID != nil ? "trash" : "checkmark.circle.fill")
+                    Image(systemName: trashNoticeRestoreScriptID != nil ? "trash" : (trashNoticeIsWarning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"))
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(palette.accentText)
+                        .foregroundStyle(trashNoticeIsWarning ? palette.statusWarningText : palette.accentText)
                     Text(message)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(palette.textPrimary)
@@ -1877,15 +1879,23 @@ struct ContentView: View {
     }
 
     private func openPackagingEditor() {
-        isPackagingHeaderExpanded = true
+        guard !isRunning && !isRecording else { return }
         selectStudioStage(.write, focusEditor: false)
+        guard studioCoordinator.activeStage == .write else { return }
+        isPackagingHeaderExpanded = true
         packagingFocusRequestID = UUID()
     }
 
-    private func attachThumbnailFromURL(_ url: URL) {
+    private func attachThumbnailFromURL(_ url: URL, autoExpandOnSuccess: Bool = false) {
+        guard !isRunning && !isRecording else {
+            let msg = "Stop the prompter before changing thumbnails."
+            showTrashNotice(message: msg, restoreScriptID: nil, isWarning: true)
+            LinkedFileActionsMac.postVoiceOverAnnouncement(msg, highPriority: true)
+            return
+        }
         guard service.currentFileURL == nil else {
             let msg = "Import this external .dante file into your library to attach a thumbnail."
-            showTrashNotice(message: msg, restoreScriptID: nil)
+            showTrashNotice(message: msg, restoreScriptID: nil, isWarning: true)
             LinkedFileActionsMac.postVoiceOverAnnouncement(msg, highPriority: true)
             return
         }
@@ -1893,21 +1903,30 @@ struct ContentView: View {
         Task { @MainActor in
             do {
                 _ = try await library.attachThumbnail(fromFileURL: url, toScriptID: targetID)
+                if autoExpandOnSuccess && !isPackagingHeaderExpanded {
+                    isPackagingHeaderExpanded = true
+                }
                 LinkedFileActionsMac.postVoiceOverAnnouncement("Thumbnail attached", highPriority: false)
             } catch is CancellationError {
                 return
             } catch {
                 let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                showTrashNotice(message: msg, restoreScriptID: nil)
+                showTrashNotice(message: msg, restoreScriptID: nil, isWarning: true)
                 LinkedFileActionsMac.postVoiceOverAnnouncement(msg, highPriority: true)
             }
         }
     }
 
-    private func attachThumbnailFromData(_ data: Data) {
+    private func attachThumbnailFromData(_ data: Data, autoExpandOnSuccess: Bool = false) {
+        guard !isRunning && !isRecording else {
+            let msg = "Stop the prompter before changing thumbnails."
+            showTrashNotice(message: msg, restoreScriptID: nil, isWarning: true)
+            LinkedFileActionsMac.postVoiceOverAnnouncement(msg, highPriority: true)
+            return
+        }
         guard service.currentFileURL == nil else {
             let msg = "Import this external .dante file into your library to attach a thumbnail."
-            showTrashNotice(message: msg, restoreScriptID: nil)
+            showTrashNotice(message: msg, restoreScriptID: nil, isWarning: true)
             LinkedFileActionsMac.postVoiceOverAnnouncement(msg, highPriority: true)
             return
         }
@@ -1915,12 +1934,15 @@ struct ContentView: View {
         Task { @MainActor in
             do {
                 _ = try await library.attachThumbnail(data: data, toScriptID: targetID)
+                if autoExpandOnSuccess && !isPackagingHeaderExpanded {
+                    isPackagingHeaderExpanded = true
+                }
                 LinkedFileActionsMac.postVoiceOverAnnouncement("Thumbnail attached", highPriority: false)
             } catch is CancellationError {
                 return
             } catch {
                 let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                showTrashNotice(message: msg, restoreScriptID: nil)
+                showTrashNotice(message: msg, restoreScriptID: nil, isWarning: true)
                 LinkedFileActionsMac.postVoiceOverAnnouncement(msg, highPriority: true)
             }
         }
@@ -3596,6 +3618,9 @@ struct ContentView: View {
                     palette: palette,
                     reduceMotion: reduceMotion,
                     packagingFocusRequestID: packagingFocusRequestID,
+                    onConsumePackagingFocusRequest: {
+                        packagingFocusRequestID = nil
+                    },
                     onCommitPackaging: { ownerScriptID, nextPackaging, immediateDiskWrite in
                         _ = library.updatePackaging(
                             forScriptID: ownerScriptID,
@@ -3607,10 +3632,10 @@ struct ContentView: View {
                         _ = library.promoteWorkingTitleToScriptTitle(cleanTitle)
                     },
                     onAttachThumbnailURL: { url in
-                        attachThumbnailFromURL(url)
+                        attachThumbnailFromURL(url, autoExpandOnSuccess: true)
                     },
                     onAttachThumbnailData: { data in
-                        attachThumbnailFromData(data)
+                        attachThumbnailFromData(data, autoExpandOnSuccess: true)
                     },
                     onRemoveThumbnail: {
                         library.removeThumbnail(fromScriptID: activeScript.id)
@@ -3619,7 +3644,7 @@ struct ContentView: View {
                         library.hydrateThumbnailIfNeeded(assetID: assetID)
                     },
                     onPackagingError: { message in
-                        showTrashNotice(message: message, restoreScriptID: nil)
+                        showTrashNotice(message: message, restoreScriptID: nil, isWarning: true)
                     },
                     onSelectHookVariant: { index in
                         guard service.hookVariants.indices.contains(index) else { return }
@@ -5962,13 +5987,15 @@ struct ContentView: View {
     private func showTrashNotice(
         message: String,
         restoreScriptID: UUID?,
-        undoPageAction: Bool = false
+        undoPageAction: Bool = false,
+        isWarning: Bool = false
     ) {
         trashNoticeTask?.cancel()
         withAnimation(.easeInOut(duration: 0.18)) {
             trashNoticeMessage = message
             trashNoticeRestoreScriptID = restoreScriptID
             trashNoticeUndoPageAction = undoPageAction
+            trashNoticeIsWarning = isWarning
         }
         trashNoticeTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(6))
@@ -6275,12 +6302,17 @@ struct ContentView: View {
         guard !fileURLs.isEmpty else { return }
         if fileURLs.allSatisfy({ ScriptThumbnailStore.isSupportedImageFileURL($0) }),
            let firstImage = fileURLs.first {
+            guard workspaceView == .editor else {
+                let msg = "Open a script in Write to attach a thumbnail image."
+                showTrashNotice(message: msg, restoreScriptID: nil, isWarning: true)
+                LinkedFileActionsMac.postVoiceOverAnnouncement(msg, highPriority: true)
+                return
+            }
             if service.currentFileURL == nil {
-                isPackagingHeaderExpanded = true
-                attachThumbnailFromURL(firstImage)
+                attachThumbnailFromURL(firstImage, autoExpandOnSuccess: true)
             } else {
                 let msg = "Import this external .dante file into your library to attach a thumbnail."
-                showTrashNotice(message: msg, restoreScriptID: nil)
+                showTrashNotice(message: msg, restoreScriptID: nil, isWarning: true)
                 LinkedFileActionsMac.postVoiceOverAnnouncement(msg, highPriority: true)
             }
             return

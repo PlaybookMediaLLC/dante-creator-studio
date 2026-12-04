@@ -960,7 +960,7 @@ struct RootView: View {
                 Text(linkedFileErrorMessage ?? "")
             }
             .alert("Packaging Error", isPresented: Binding(
-                get: { packagingErrorMessage != nil },
+                get: { packagingErrorMessage != nil && !isShowingPackagingSheet },
                 set: { if !$0 { packagingErrorMessage = nil } }
             )) {
                 Button("OK") { packagingErrorMessage = nil }
@@ -974,6 +974,8 @@ struct RootView: View {
                     thumbnailStore: model.thumbnailStore,
                     hydrationRevision: model.thumbnailHydrationRevision,
                     palette: palette,
+                    preferredColorScheme: model.appAppearance.colorScheme,
+                    errorMessage: $packagingErrorMessage,
                     onCommitPackaging: { ownerScriptID, nextPackaging, immediateDiskWrite in
                         _ = model.updatePackaging(
                             forScriptID: ownerScriptID,
@@ -1003,6 +1005,12 @@ struct RootView: View {
                 )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .onChange(of: model.isShowingSession) { _, showing in
+                if showing {
+                    isShowingPackagingSheet = false
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 model.handleMemoryWarning()
@@ -1509,6 +1517,7 @@ struct RootView: View {
                             hydrationRevision: model.thumbnailHydrationRevision,
                             isFoldedLayout: foldLayout != nil,
                             palette: palette,
+                            preferredColorScheme: model.appAppearance.colorScheme,
                             isExpanded: $isPackagingHeaderExpanded,
                             isShowingEditorSheet: $isShowingPackagingSheet,
                             presentsSheetLocally: false,
@@ -1573,6 +1582,7 @@ struct RootView: View {
                     hydrationRevision: model.thumbnailHydrationRevision,
                     isFoldedLayout: foldLayout != nil,
                     palette: palette,
+                    preferredColorScheme: model.appAppearance.colorScheme,
                     isExpanded: $isPackagingHeaderExpanded,
                     isShowingEditorSheet: $isShowingPackagingSheet,
                     presentsSheetLocally: false,
@@ -3281,71 +3291,6 @@ private struct ExpandedScriptEditor: View {
                     )
                     .padding(.horizontal, 12)
                     .accessibilityIdentifier("iosExpandedEditorPackagingRibbon")
-                    .sheet(isPresented: $isShowingPackagingSheet) {
-                        PackagingEditorSheetIOS(
-                            scriptID: model.selectedScriptID,
-                            packaging: model.activeScript?.packaging,
-                            thumbnailStore: model.thumbnailStore,
-                            hydrationRevision: model.thumbnailHydrationRevision,
-                            palette: palette,
-                            onCommitPackaging: { ownerScriptID, nextPackaging, immediateDiskWrite in
-                                _ = model.updatePackaging(
-                                    forScriptID: ownerScriptID,
-                                    packaging: nextPackaging,
-                                    immediateDiskWrite: immediateDiskWrite
-                                )
-                            },
-                            onPromoteTitle: { cleanTitle in
-                                _ = model.promoteWorkingTitleToScriptTitle(cleanTitle)
-                            },
-                            onAttachThumbnailURL: { url in
-                                let targetID = model.selectedScriptID
-                                Task { @MainActor in
-                                    do {
-                                        _ = try await model.attachThumbnail(fromFileURL: url, toScriptID: targetID)
-                                        PackagingDropHelperIOS.announce("Thumbnail attached")
-                                    } catch is CancellationError {
-                                        return
-                                    } catch {
-                                        packagingErrorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                                    }
-                                }
-                            },
-                            onAttachThumbnailData: { data in
-                                let targetID = model.selectedScriptID
-                                Task { @MainActor in
-                                    do {
-                                        _ = try await model.attachThumbnail(data: data, toScriptID: targetID)
-                                        PackagingDropHelperIOS.announce("Thumbnail attached")
-                                    } catch is CancellationError {
-                                        return
-                                    } catch {
-                                        packagingErrorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                                    }
-                                }
-                            },
-                            onRemoveThumbnail: {
-                                model.removeThumbnail(fromScriptID: model.selectedScriptID)
-                            },
-                            onRequestHydrateThumbnail: { assetID in
-                                model.hydrateThumbnailIfNeeded(assetID: assetID)
-                            },
-                            onErrorMessage: { message in
-                                packagingErrorMessage = message
-                            },
-                            onClose: { isShowingPackagingSheet = false }
-                        )
-                        .presentationDetents([.medium, .large])
-                        .presentationDragIndicator(.visible)
-                    }
-                    .alert("Packaging Error", isPresented: Binding(
-                        get: { packagingErrorMessage != nil },
-                        set: { if !$0 { packagingErrorMessage = nil } }
-                    )) {
-                        Button("OK") { packagingErrorMessage = nil }
-                    } message: {
-                        Text(packagingErrorMessage ?? "")
-                    }
                 }
 
                 HookVariantsStripView(
@@ -3549,6 +3494,83 @@ private struct ExpandedScriptEditor: View {
                     .disabled(!canFormatDraft)
                     Spacer()
                     Button("Done") { isEditorFocused = false }
+                }
+            }
+            .sheet(isPresented: $isShowingPackagingSheet) {
+                PackagingEditorSheetIOS(
+                    scriptID: model.selectedScriptID,
+                    packaging: model.activeScript?.packaging,
+                    thumbnailStore: model.thumbnailStore,
+                    hydrationRevision: model.thumbnailHydrationRevision,
+                    palette: palette,
+                    preferredColorScheme: model.appAppearance.colorScheme,
+                    errorMessage: $packagingErrorMessage,
+                    onCommitPackaging: { ownerScriptID, nextPackaging, immediateDiskWrite in
+                        _ = model.updatePackaging(
+                            forScriptID: ownerScriptID,
+                            packaging: nextPackaging,
+                            immediateDiskWrite: immediateDiskWrite
+                        )
+                    },
+                    onPromoteTitle: { cleanTitle in
+                        _ = model.promoteWorkingTitleToScriptTitle(cleanTitle)
+                    },
+                    onAttachThumbnailURL: { url in
+                        let targetID = model.selectedScriptID
+                        Task { @MainActor in
+                            do {
+                                _ = try await model.attachThumbnail(fromFileURL: url, toScriptID: targetID)
+                                PackagingDropHelperIOS.announce("Thumbnail attached")
+                            } catch is CancellationError {
+                                return
+                            } catch {
+                                let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                                packagingErrorMessage = msg
+                                PackagingDropHelperIOS.announce(msg)
+                            }
+                        }
+                    },
+                    onAttachThumbnailData: { data in
+                        let targetID = model.selectedScriptID
+                        Task { @MainActor in
+                            do {
+                                _ = try await model.attachThumbnail(data: data, toScriptID: targetID)
+                                PackagingDropHelperIOS.announce("Thumbnail attached")
+                            } catch is CancellationError {
+                                return
+                            } catch {
+                                let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                                packagingErrorMessage = msg
+                                PackagingDropHelperIOS.announce(msg)
+                            }
+                        }
+                    },
+                    onRemoveThumbnail: {
+                        model.removeThumbnail(fromScriptID: model.selectedScriptID)
+                    },
+                    onRequestHydrateThumbnail: { assetID in
+                        model.hydrateThumbnailIfNeeded(assetID: assetID)
+                    },
+                    onErrorMessage: { message in
+                        packagingErrorMessage = message
+                    },
+                    onClose: { isShowingPackagingSheet = false }
+                )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .alert("Packaging Error", isPresented: Binding(
+                get: { packagingErrorMessage != nil && !isShowingPackagingSheet },
+                set: { if !$0 { packagingErrorMessage = nil } }
+            )) {
+                Button("OK") { packagingErrorMessage = nil }
+            } message: {
+                Text(packagingErrorMessage ?? "")
+            }
+            .onChange(of: model.isShowingSession) { _, showing in
+                if showing {
+                    isShowingPackagingSheet = false
                 }
             }
             .sheet(isPresented: $isShowingSpeakabilitySheet) {

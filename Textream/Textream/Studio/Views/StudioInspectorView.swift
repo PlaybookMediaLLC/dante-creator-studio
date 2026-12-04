@@ -33,10 +33,11 @@ struct StudioInspectorView: View {
     var packagingSnapshot: PackagingReferenceSnapshot? = nil
     var thumbnailStore: ScriptThumbnailStore? = nil
     var thumbnailHydrationRevision: Int = 0
-    var onEditPackaging: (() -> Void)? = nil
-    var onAttachThumbnailData: ((Data) -> Void)? = nil
-    var onRequestHydrateThumbnail: ((String) -> Void)? = nil
-    var onPackagingError: ((String) -> Void)? = nil
+    var isPackagingDisabled: Bool = false
+    var onEditPackaging: (@MainActor () -> Void)? = nil
+    var onAttachThumbnailData: (@MainActor (Data) -> Void)? = nil
+    var onRequestHydrateThumbnail: (@MainActor (String) -> Void)? = nil
+    var onPackagingError: (@MainActor (String) -> Void)? = nil
 
     @State private var newTagDraft = ""
 
@@ -71,7 +72,7 @@ struct StudioInspectorView: View {
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "doc.badge.gearshape")
                                 .foregroundStyle(palette.accentText)
-                            Text("Editing external file\(externalFileName.map { " (\($0))" } ?? ""). Project folder, tags, packaging, and library-only metadata are disabled until imported into your library.")
+                            Text("Editing external file\(externalFileName.map { " (\($0))" } ?? ""). Project, tags, packaging, and library-only metadata are disabled until imported into your library.")
                                 .font(.caption)
                                 .foregroundStyle(palette.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -88,6 +89,7 @@ struct StudioInspectorView: View {
                             thumbnailStore: thumbnailStore,
                             hydrationRevision: thumbnailHydrationRevision,
                             palette: palette,
+                            isDisabled: isPackagingDisabled,
                             onEditPackaging: onEditPackaging,
                             onAttachThumbnailData: onAttachThumbnailData,
                             onRequestHydrateThumbnail: onRequestHydrateThumbnail,

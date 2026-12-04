@@ -43,7 +43,7 @@ enum PackagingDropHelperIOS {
         for provider in providers {
             for type in ScriptThumbnailStore.allowedContentTypes {
                 if provider.hasItemConformingToTypeIdentifier(type.identifier) {
-                    provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { tempURL, error in
+                    _ = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { tempURL, error in
                         if let tempURL {
                             do {
                                 let bytes = try ScriptThumbnailStore.readRegularFilePOSIX(
@@ -65,19 +65,7 @@ enum PackagingDropHelperIOS {
             }
 
             if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, error in
-                    if let data, !data.isEmpty {
-                        Task { @MainActor in onData(data) }
-                    } else {
-                        let msg = error?.localizedDescription ?? ScriptThumbnailError.decodeFailed.localizedDescription
-                        Task { @MainActor in onError(msg) }
-                    }
-                }
-                return true
-            }
-
-            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                provider.loadFileRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { tempURL, error in
+                _ = provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { tempURL, error in
                     if let tempURL {
                         do {
                             let bytes = try ScriptThumbnailStore.readRegularFilePOSIX(
@@ -91,6 +79,43 @@ enum PackagingDropHelperIOS {
                         }
                     } else {
                         let msg = error?.localizedDescription ?? ScriptThumbnailError.decodeFailed.localizedDescription
+                        Task { @MainActor in onError(msg) }
+                    }
+                }
+                return true
+            }
+
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, error in
+                    let resolvedURL: URL?
+                    if let data = item as? Data {
+                        resolvedURL = URL(dataRepresentation: data, relativeTo: nil)
+                    } else if let url = item as? URL {
+                        resolvedURL = url
+                    } else if let nsURL = item as? NSURL {
+                        resolvedURL = nsURL as URL
+                    } else {
+                        resolvedURL = nil
+                    }
+                    guard let fileURL = resolvedURL, fileURL.isFileURL else {
+                        let msg = error?.localizedDescription ?? ScriptThumbnailError.remoteURLForbidden.localizedDescription
+                        Task { @MainActor in onError(msg) }
+                        return
+                    }
+                    let didAccess = fileURL.startAccessingSecurityScopedResource()
+                    defer {
+                        if didAccess {
+                            fileURL.stopAccessingSecurityScopedResource()
+                        }
+                    }
+                    do {
+                        let bytes = try ScriptThumbnailStore.readRegularFilePOSIX(
+                            at: fileURL,
+                            maxBytes: ScriptThumbnailStore.maxInputFileBytes
+                        )
+                        Task { @MainActor in onData(bytes) }
+                    } catch {
+                        let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                         Task { @MainActor in onError(msg) }
                     }
                 }
@@ -113,16 +138,17 @@ struct PackagingHeaderView: View {
     let hydrationRevision: Int
     let isFoldedLayout: Bool
     let palette: DantePalette
+    var preferredColorScheme: ColorScheme? = nil
     @Binding var isExpanded: Bool
     @Binding var isShowingEditorSheet: Bool
     var presentsSheetLocally: Bool = true
-    let onCommitPackaging: (_ scriptID: UUID, _ packaging: ScriptPackaging?, _ immediateDiskWrite: Bool) -> Void
-    let onPromoteTitle: (String) -> Void
-    let onAttachThumbnailURL: (URL) -> Void
-    let onAttachThumbnailData: (Data) -> Void
-    let onRemoveThumbnail: () -> Void
-    let onRequestHydrateThumbnail: (String) -> Void
-    let onErrorMessage: (String) -> Void
+    let onCommitPackaging: @MainActor (_ scriptID: UUID, _ packaging: ScriptPackaging?, _ immediateDiskWrite: Bool) -> Void
+    let onPromoteTitle: @MainActor (String) -> Void
+    let onAttachThumbnailURL: @MainActor (URL) -> Void
+    let onAttachThumbnailData: @MainActor (Data) -> Void
+    let onRemoveThumbnail: @MainActor () -> Void
+    let onRequestHydrateThumbnail: @MainActor (String) -> Void
+    let onErrorMessage: @MainActor (String) -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -156,6 +182,7 @@ struct PackagingHeaderView: View {
                     thumbnailStore: thumbnailStore,
                     hydrationRevision: hydrationRevision,
                     palette: palette,
+                    preferredColorScheme: preferredColorScheme,
                     reduceMotion: reduceMotion,
                     onCollapse: {
                         if reduceMotion {
@@ -193,9 +220,7 @@ struct PackagingHeaderView: View {
                 .onDrop(of: [.image, .fileURL], isTargeted: $isDropTargeted) { providers in
                     PackagingDropHelperIOS.handleImageProviders(
                         providers,
-                        onData: { data in
-                            onAttachThumbnailData(data)
-                        },
+                        onData: onAttachThumbnailData,
                         onError: onErrorMessage
                     )
                 }
@@ -214,6 +239,7 @@ struct PackagingHeaderView: View {
                         thumbnailStore: thumbnailStore,
                         hydrationRevision: hydrationRevision,
                         palette: palette,
+                        preferredColorScheme: preferredColorScheme,
                         onCommitPackaging: onCommitPackaging,
                         onPromoteTitle: onPromoteTitle,
                         onAttachThumbnailURL: onAttachThumbnailURL,
@@ -225,6 +251,7 @@ struct PackagingHeaderView: View {
                     )
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
+                    .preferredColorScheme(preferredColorScheme)
                 }
             } else {
                 baseContent
@@ -247,7 +274,7 @@ struct PackagingHeaderView: View {
             .padding(.vertical, 8)
             .frame(minHeight: 44)
             .background(
-                isDropTargeted ? palette.accentSubtle.opacity(1.4) : palette.accentSubtle,
+                isDropTargeted ? palette.accent.opacity(0.24) : palette.accentSubtle,
                 in: Capsule()
             )
             .overlay(
@@ -264,9 +291,7 @@ struct PackagingHeaderView: View {
         .onDrop(of: [.image, .fileURL], isTargeted: $isDropTargeted) { providers in
             PackagingDropHelperIOS.handleImageProviders(
                 providers,
-                onData: { data in
-                    onAttachThumbnailData(data)
-                },
+                onData: onAttachThumbnailData,
                 onError: onErrorMessage
             )
         }
@@ -297,22 +322,24 @@ private struct PackagingInlineEditorCardIOS: View {
     let thumbnailStore: ScriptThumbnailStore
     let hydrationRevision: Int
     let palette: DantePalette
+    var preferredColorScheme: ColorScheme? = nil
     let reduceMotion: Bool
-    let onCollapse: () -> Void
-    let onOpenFullSheet: () -> Void
-    let onCommitPackaging: (_ scriptID: UUID, _ packaging: ScriptPackaging?, _ immediateDiskWrite: Bool) -> Void
-    let onPromoteTitle: (String) -> Void
-    let onAttachThumbnailURL: (URL) -> Void
-    let onAttachThumbnailData: (Data) -> Void
-    let onRemoveThumbnail: () -> Void
-    let onRequestHydrateThumbnail: (String) -> Void
-    let onErrorMessage: (String) -> Void
+    let onCollapse: @MainActor () -> Void
+    let onOpenFullSheet: @MainActor () -> Void
+    let onCommitPackaging: @MainActor (_ scriptID: UUID, _ packaging: ScriptPackaging?, _ immediateDiskWrite: Bool) -> Void
+    let onPromoteTitle: @MainActor (String) -> Void
+    let onAttachThumbnailURL: @MainActor (URL) -> Void
+    let onAttachThumbnailData: @MainActor (Data) -> Void
+    let onRemoveThumbnail: @MainActor () -> Void
+    let onRequestHydrateThumbnail: @MainActor (String) -> Void
+    let onErrorMessage: @MainActor (String) -> Void
 
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var draftOwnerScriptID: UUID?
     @State private var draftTitles: [String] = []
     @State private var draftSelectedIndex: Int = 0
     @State private var draftPromise: String = ""
+    @State private var draftThumbnailAssetID: String?
     @State private var hasPendingDirtyDraft = false
     @State private var debounceTask: Task<Void, Never>?
     @State private var loadedCGImage: CGImage?
@@ -329,13 +356,31 @@ private struct PackagingInlineEditorCardIOS: View {
     }
 
     var body: some View {
+        let isPromiseRTL = PromptTextDirection.inferred(from: draftPromise) == .rightToLeft
+
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+            HStack(spacing: 4) {
                 Label("Title & Thumbnail", systemImage: "rectangle.stack.badge.play")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.textPrimary)
 
                 Spacer(minLength: 4)
+
+                if draftTitles.count < ScriptPackaging.maxWorkingTitlesCount {
+                    Button {
+                        draftTitles.append("")
+                    } label: {
+                        Label("Title", systemImage: "plus")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.accentText)
+                            .padding(.horizontal, 8)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Add working title variant")
+                    .accessibilityIdentifier("iosPackagingInlineAddTitleButton")
+                }
 
                 Button("All Options") {
                     flushPendingDraft(immediateDiskWrite: true)
@@ -343,7 +388,9 @@ private struct PackagingInlineEditorCardIOS: View {
                 }
                 .font(.caption.weight(.medium))
                 .foregroundStyle(palette.accentText)
-                .frame(minWidth: 44, minHeight: 32)
+                .padding(.horizontal, 6)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
 
                 Button {
                     flushPendingDraft(immediateDiskWrite: true)
@@ -352,7 +399,7 @@ private struct PackagingInlineEditorCardIOS: View {
                     Image(systemName: "chevron.up")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(palette.textSecondary)
-                        .frame(width: 44, height: 32)
+                        .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -361,38 +408,55 @@ private struct PackagingInlineEditorCardIOS: View {
             }
 
             HStack(alignment: .top, spacing: 12) {
-                PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(isDropTargeted ? palette.accentSubtle : palette.canvasBackground)
-                        if let cgImage = loadedCGImage {
+                Group {
+                    if let cgImage = loadedCGImage {
+                        Button {
+                            isShowingLightbox = true
+                        } label: {
                             Image(decorative: cgImage, scale: 1.0)
                                 .resizable()
                                 .scaledToFill()
                                 .frame(width: 144, height: 81)
                                 .clipped()
-                        } else {
-                            VStack(spacing: 4) {
-                                Image(systemName: packaging?.thumbnailAssetID != nil ? "icloud.and.arrow.down" : "photo.badge.plus")
-                                    .font(.callout)
-                                    .foregroundStyle(palette.accentText)
-                                Text(packaging?.thumbnailAssetID != nil ? "Syncing…" : "Add 16:9")
-                                    .font(.caption)
-                                    .foregroundStyle(palette.textSecondary)
-                            }
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(
+                                            isDropTargeted ? palette.accentText : palette.borderSubtle,
+                                            lineWidth: isDropTargeted ? 1.5 : strokeWidth
+                                        )
+                                )
                         }
-                    }
-                    .frame(width: 144, height: 81)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(
-                                isDropTargeted ? palette.accentText : palette.borderSubtle,
-                                lineWidth: isDropTargeted ? 1.5 : strokeWidth
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Preview thumbnail full size")
+                    } else {
+                        PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(isDropTargeted ? palette.accentSubtle : palette.canvasBackground)
+                                VStack(spacing: 4) {
+                                    Image(systemName: packaging?.thumbnailAssetID != nil ? "icloud.and.arrow.down" : "photo.badge.plus")
+                                        .font(.callout)
+                                        .foregroundStyle(palette.accentText)
+                                    Text(packaging?.thumbnailAssetID != nil ? "Syncing…" : "Add 16:9")
+                                        .font(.caption)
+                                        .foregroundStyle(palette.textSecondary)
+                                }
+                            }
+                            .frame(width: 144, height: 81)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(
+                                        isDropTargeted ? palette.accentText : palette.borderSubtle,
+                                        lineWidth: isDropTargeted ? 1.5 : strokeWidth
+                                    )
                             )
-                    )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Choose thumbnail image")
+                    }
                 }
-                .buttonStyle(.plain)
                 .onDrop(of: [.image, .fileURL], isTargeted: $isDropTargeted) { providers in
                     PackagingDropHelperIOS.handleImageProviders(
                         providers,
@@ -400,10 +464,9 @@ private struct PackagingInlineEditorCardIOS: View {
                         onError: onErrorMessage
                     )
                 }
-                .accessibilityLabel("Choose thumbnail image")
 
                 VStack(alignment: .leading, spacing: 6) {
-                    ScrollView(.vertical, showsIndicators: draftTitles.count > 2) {
+                    ScrollView(.vertical, showsIndicators: draftTitles.count > 1) {
                         VStack(alignment: .leading, spacing: 4) {
                             ForEach(Array(draftTitles.indices), id: \.self) { index in
                                 inlineTitleRow(at: index)
@@ -417,7 +480,7 @@ private struct PackagingInlineEditorCardIOS: View {
                         text: Binding(
                             get: { draftPromise },
                             set: { newValue in
-                                let clamped = ScriptPackaging.sanitizeViewerPromise(newValue)
+                                let clamped = ScriptPackaging.sanitizeViewerPromise(newValue, trimOuterWhitespace: false)
                                 if draftPromise != clamped {
                                     draftPromise = clamped
                                     scheduleDraftCommit(immediateDiskWrite: false)
@@ -427,12 +490,13 @@ private struct PackagingInlineEditorCardIOS: View {
                     )
                     .font(.caption)
                     .foregroundStyle(palette.textPrimary)
+                    .environment(\.layoutDirection, isPromiseRTL ? .rightToLeft : .leftToRight)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 6)
                     .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                            .strokeBorder(palette.borderSubtle, lineWidth: strokeWidth)
                     )
                     .onSubmit { flushPendingDraft(immediateDiskWrite: true) }
                     .accessibilityLabel("Core Viewer Promise")
@@ -446,6 +510,9 @@ private struct PackagingInlineEditorCardIOS: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(palette.borderSubtle, lineWidth: strokeWidth)
         )
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Title and thumbnail packaging")
+        .accessibilityIdentifier("iosPackagingHeaderLandmark")
         .onAppear {
             syncFromModel(for: scriptID, packaging: packaging)
         }
@@ -454,8 +521,12 @@ private struct PackagingInlineEditorCardIOS: View {
             syncFromModel(for: newID, packaging: packaging)
         }
         .onChange(of: packaging) { _, newValue in
+            let nextNormalized = newValue?.normalizedOrNil()
+            if draftOwnerScriptID == scriptID {
+                draftThumbnailAssetID = nextNormalized?.thumbnailAssetID
+            }
             guard !hasPendingDirtyDraft else { return }
-            syncFromModel(for: scriptID, packaging: newValue)
+            syncFromModel(for: scriptID, packaging: nextNormalized)
         }
         .onChange(of: selectedPhotoItem) { _, item in
             guard let item else { return }
@@ -471,6 +542,17 @@ private struct PackagingInlineEditorCardIOS: View {
                     onErrorMessage(error.localizedDescription)
                 }
             }
+        }
+        .sheet(isPresented: $isShowingLightbox) {
+            PackagingThumbnailLightboxView(
+                snapshot: PackagingReferenceSnapshot(packaging: buildPackaging() ?? packaging),
+                thumbnailStore: thumbnailStore,
+                hydrationRevision: hydrationRevision,
+                palette: palette,
+                onRequestHydrateThumbnail: onRequestHydrateThumbnail,
+                onClose: { isShowingLightbox = false }
+            )
+            .preferredColorScheme(preferredColorScheme)
         }
         .onDisappear {
             flushPendingDraft(immediateDiskWrite: true)
@@ -490,7 +572,7 @@ private struct PackagingInlineEditorCardIOS: View {
         let isOver = count > ScriptPackaging.youtubeRecommendedTitleLength
         let isRTL = PromptTextDirection.inferred(from: text) == .rightToLeft
 
-        return HStack(spacing: 6) {
+        return HStack(spacing: 4) {
             Button {
                 draftSelectedIndex = index
                 scheduleDraftCommit(immediateDiskWrite: true)
@@ -498,7 +580,8 @@ private struct PackagingInlineEditorCardIOS: View {
                 Image(systemName: isSelected ? "star.fill" : "star")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(isSelected ? palette.accentText : palette.textTertiary)
-                    .frame(width: 28, height: 28)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -510,7 +593,7 @@ private struct PackagingInlineEditorCardIOS: View {
                     get: { draftTitles.indices.contains(index) ? draftTitles[index] : "" },
                     set: { newValue in
                         guard draftTitles.indices.contains(index) else { return }
-                        let clamped = ScriptPackaging.sanitizeWorkingTitle(newValue)
+                        let clamped = ScriptPackaging.sanitizeWorkingTitle(newValue, trimOuterWhitespace: false)
                         if draftTitles[index] != clamped {
                             draftTitles[index] = clamped
                             scheduleDraftCommit(immediateDiskWrite: false)
@@ -522,7 +605,7 @@ private struct PackagingInlineEditorCardIOS: View {
             .foregroundStyle(palette.textPrimary)
             .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
             .padding(.horizontal, 8)
-            .padding(.vertical, 5)
+            .padding(.vertical, 6)
             .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .onSubmit { flushPendingDraft(immediateDiskWrite: true) }
 
@@ -533,21 +616,29 @@ private struct PackagingInlineEditorCardIOS: View {
                             .font(.caption2)
                             .foregroundStyle(palette.statusWarningText)
                     }
-                    Text("\(count)/70")
-                        .font(.system(size: 11, weight: isOver ? .semibold : .regular, design: .monospaced))
+                    Text("\(count)/\(ScriptPackaging.youtubeRecommendedTitleLength)")
+                        .font(.caption2.monospacedDigit().weight(isOver ? .semibold : .regular))
                         .foregroundStyle(isOver ? palette.statusWarningText : palette.textTertiary)
                 }
                 .fixedSize()
+                .accessibilityLabel(
+                    isOver
+                        ? "\(count) of 70 characters, warning, may truncate on YouTube"
+                        : "\(count) of 70 characters"
+                )
             }
         }
     }
 
     private func syncFromModel(for targetID: UUID, packaging: ScriptPackaging?) {
+        debounceTask?.cancel()
+        debounceTask = nil
         draftOwnerScriptID = targetID
         let titles = packaging?.workingTitles ?? []
         draftTitles = titles.isEmpty ? [""] : titles
         draftSelectedIndex = packaging?.clampedSelectedIndex ?? 0
         draftPromise = packaging?.viewerPromise ?? ""
+        draftThumbnailAssetID = packaging?.thumbnailAssetID
         hasPendingDirtyDraft = false
     }
 
@@ -569,7 +660,7 @@ private struct PackagingInlineEditorCardIOS: View {
             workingTitles: cleaned,
             selectedWorkingTitleIndex: mappedIdx,
             viewerPromise: draftPromise,
-            thumbnailAssetID: packaging?.thumbnailAssetID
+            thumbnailAssetID: draftThumbnailAssetID
         ).normalizedOrNil()
     }
 
@@ -577,6 +668,7 @@ private struct PackagingInlineEditorCardIOS: View {
         hasPendingDirtyDraft = true
         let ownerID = draftOwnerScriptID ?? scriptID
         debounceTask?.cancel()
+        debounceTask = nil
         if immediateDiskWrite {
             let payload = buildPackaging()
             hasPendingDirtyDraft = false
@@ -586,6 +678,7 @@ private struct PackagingInlineEditorCardIOS: View {
         debounceTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
+            debounceTask = nil
             let payload = buildPackaging()
             hasPendingDirtyDraft = false
             onCommitPackaging(ownerID, payload, false)
@@ -593,7 +686,11 @@ private struct PackagingInlineEditorCardIOS: View {
     }
 
     private func flushPendingDraft(immediateDiskWrite: Bool) {
-        guard hasPendingDirtyDraft || debounceTask != nil else { return }
+        guard hasPendingDirtyDraft else {
+            debounceTask?.cancel()
+            debounceTask = nil
+            return
+        }
         debounceTask?.cancel()
         debounceTask = nil
         let ownerID = draftOwnerScriptID ?? scriptID
@@ -607,7 +704,9 @@ private struct PackagingInlineEditorCardIOS: View {
             loadedCGImage = nil
             return
         }
-        if let cgImage = await thumbnailStore.loadCGImage(forAssetID: assetID, tier: .thumbnail) {
+        let cgImage = await thumbnailStore.loadCGImage(forAssetID: assetID, tier: .thumbnail)
+        guard !Task.isCancelled else { return }
+        if let cgImage {
             loadedCGImage = cgImage
         } else {
             loadedCGImage = nil
@@ -624,14 +723,16 @@ struct PackagingEditorSheetIOS: View {
     let thumbnailStore: ScriptThumbnailStore
     let hydrationRevision: Int
     let palette: DantePalette
-    let onCommitPackaging: (_ scriptID: UUID, _ packaging: ScriptPackaging?, _ immediateDiskWrite: Bool) -> Void
-    let onPromoteTitle: (String) -> Void
-    let onAttachThumbnailURL: (URL) -> Void
-    let onAttachThumbnailData: (Data) -> Void
-    let onRemoveThumbnail: () -> Void
-    let onRequestHydrateThumbnail: (String) -> Void
-    let onErrorMessage: (String) -> Void
-    let onClose: () -> Void
+    var preferredColorScheme: ColorScheme? = nil
+    var errorMessage: Binding<String?>? = nil
+    let onCommitPackaging: @MainActor (_ scriptID: UUID, _ packaging: ScriptPackaging?, _ immediateDiskWrite: Bool) -> Void
+    let onPromoteTitle: @MainActor (String) -> Void
+    let onAttachThumbnailURL: @MainActor (URL) -> Void
+    let onAttachThumbnailData: @MainActor (Data) -> Void
+    let onRemoveThumbnail: @MainActor () -> Void
+    let onRequestHydrateThumbnail: @MainActor (String) -> Void
+    let onErrorMessage: @MainActor (String) -> Void
+    let onClose: @MainActor () -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -640,6 +741,7 @@ struct PackagingEditorSheetIOS: View {
     @State private var draftTitles: [String] = []
     @State private var draftSelectedIndex: Int = 0
     @State private var draftPromise: String = ""
+    @State private var draftThumbnailAssetID: String?
     @State private var hasPendingDirtyDraft = false
     @State private var debounceTask: Task<Void, Never>?
     @State private var loadedCGImage: CGImage?
@@ -647,6 +749,26 @@ struct PackagingEditorSheetIOS: View {
     @State private var isShowingFileImporter = false
     @State private var isShowingLightbox = false
     @State private var isDropTargeted = false
+    @State private var localErrorMessage: String? = nil
+
+    private var activeErrorMessage: String? {
+        errorMessage?.wrappedValue ?? localErrorMessage
+    }
+
+    private func reportError(_ message: String) {
+        if let errorMessage {
+            errorMessage.wrappedValue = message
+        } else {
+            localErrorMessage = message
+        }
+        onErrorMessage(message)
+        PackagingDropHelperIOS.announce(message)
+    }
+
+    private func clearError() {
+        errorMessage?.wrappedValue = nil
+        localErrorMessage = nil
+    }
 
     private var strokeWidth: CGFloat {
         colorSchemeContrast == .increased ? 1.5 : 1
@@ -660,6 +782,37 @@ struct PackagingEditorSheetIOS: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    if let message = activeErrorMessage {
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.callout)
+                                .foregroundStyle(palette.statusWarningText)
+                                .accessibilityHidden(true)
+                            Text(message)
+                                .font(.caption)
+                                .foregroundStyle(palette.textPrimary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button {
+                                clearError()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.textSecondary)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Dismiss packaging error")
+                        }
+                        .padding(10)
+                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(palette.statusWarningText, lineWidth: strokeWidth)
+                        )
+                        .accessibilityIdentifier("iosPackagingSheetErrorBanner")
+                    }
+
                     thumbnailSection
                     workingTitlesSection
                     viewerPromiseSection
@@ -682,9 +835,17 @@ struct PackagingEditorSheetIOS: View {
         .onAppear {
             syncFromModel(for: scriptID, packaging: packaging)
         }
+        .onChange(of: scriptID) { _, newID in
+            flushPendingDraft(immediateDiskWrite: true)
+            syncFromModel(for: newID, packaging: packaging)
+        }
         .onChange(of: packaging) { _, newValue in
+            let nextNormalized = newValue?.normalizedOrNil()
+            if draftOwnerScriptID == scriptID {
+                draftThumbnailAssetID = nextNormalized?.thumbnailAssetID
+            }
             guard !hasPendingDirtyDraft else { return }
-            syncFromModel(for: scriptID, packaging: newValue)
+            syncFromModel(for: scriptID, packaging: nextNormalized)
         }
         .onChange(of: selectedPhotoItem) { _, item in
             guard let item else { return }
@@ -692,13 +853,13 @@ struct PackagingEditorSheetIOS: View {
                 defer { selectedPhotoItem = nil }
                 do {
                     if let data = try await item.loadTransferable(type: Data.self) {
+                        clearError()
                         onAttachThumbnailData(data)
-                        PackagingDropHelperIOS.announce("Thumbnail attached")
                     } else {
-                        onErrorMessage(ScriptThumbnailError.decodeFailed.localizedDescription)
+                        reportError(ScriptThumbnailError.decodeFailed.localizedDescription)
                     }
                 } catch {
-                    onErrorMessage(error.localizedDescription)
+                    reportError(error.localizedDescription)
                 }
             }
         }
@@ -710,10 +871,11 @@ struct PackagingEditorSheetIOS: View {
             switch result {
             case .success(let urls):
                 if let first = urls.first {
+                    clearError()
                     onAttachThumbnailURL(first)
                 }
             case .failure(let error):
-                onErrorMessage(error.localizedDescription)
+                reportError(error.localizedDescription)
             }
         }
         .sheet(isPresented: $isShowingLightbox) {
@@ -725,6 +887,7 @@ struct PackagingEditorSheetIOS: View {
                 onRequestHydrateThumbnail: onRequestHydrateThumbnail,
                 onClose: { isShowingLightbox = false }
             )
+            .preferredColorScheme(preferredColorScheme)
         }
         .onDisappear {
             flushPendingDraft(immediateDiskWrite: true)
@@ -760,6 +923,7 @@ struct PackagingEditorSheetIOS: View {
                                 Image(decorative: cgImage, scale: 1.0)
                                     .resizable()
                                     .scaledToFill()
+                                    .clipped()
                             } else if packaging?.thumbnailAssetID != nil {
                                 VStack(spacing: 6) {
                                     Image(systemName: "icloud.and.arrow.down")
@@ -784,7 +948,9 @@ struct PackagingEditorSheetIOS: View {
                         }
                     }
                     .frame(maxWidth: .infinity)
+                    .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .strokeBorder(
@@ -798,8 +964,13 @@ struct PackagingEditorSheetIOS: View {
             .onDrop(of: [.image, .fileURL], isTargeted: $isDropTargeted) { providers in
                 PackagingDropHelperIOS.handleImageProviders(
                     providers,
-                    onData: onAttachThumbnailData,
-                    onError: onErrorMessage
+                    onData: { data in
+                        clearError()
+                        onAttachThumbnailData(data)
+                    },
+                    onError: { message in
+                        reportError(message)
+                    }
                 )
             }
             .accessibilityLabel(loadedCGImage != nil ? "Preview thumbnail full size" : "Thumbnail preview area")
@@ -831,10 +1002,10 @@ struct PackagingEditorSheetIOS: View {
 
                 PasteButton(payloadType: PastedThumbnailPayload.self) { payloads in
                     if let first = payloads.first {
+                        clearError()
                         onAttachThumbnailData(first.data)
-                        PackagingDropHelperIOS.announce("Thumbnail pasted")
                     } else {
-                        onErrorMessage("No supported image found on the clipboard.")
+                        reportError("No supported image found on the clipboard.")
                     }
                 }
                 .labelStyle(.titleAndIcon)
@@ -842,6 +1013,7 @@ struct PackagingEditorSheetIOS: View {
 
                 if loadedCGImage != nil || packaging?.thumbnailAssetID != nil {
                     Button(role: .destructive) {
+                        clearError()
                         onRemoveThumbnail()
                         PackagingDropHelperIOS.announce("Thumbnail removed")
                     } label: {
@@ -876,11 +1048,7 @@ struct PackagingEditorSheetIOS: View {
 
     private var workingTitlesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Working Title Variants")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.textPrimary)
-                Spacer()
+            let addTitleButton = Group {
                 if draftTitles.count < ScriptPackaging.maxWorkingTitlesCount {
                     Button {
                         draftTitles.append("")
@@ -888,10 +1056,28 @@ struct PackagingEditorSheetIOS: View {
                         Label("Add Title", systemImage: "plus")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(palette.accentText)
-                            .frame(minHeight: 44)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("iosPackagingAddTitleButton")
+                }
+            }
+
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Working Title Variants")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    addTitleButton
+                }
+            } else {
+                HStack {
+                    Text("Working Title Variants")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    Spacer()
+                    addTitleButton
                 }
             }
 
@@ -931,7 +1117,7 @@ struct PackagingEditorSheetIOS: View {
                         get: { draftTitles.indices.contains(index) ? draftTitles[index] : "" },
                         set: { newValue in
                             guard draftTitles.indices.contains(index) else { return }
-                            let clamped = ScriptPackaging.sanitizeWorkingTitle(newValue)
+                            let clamped = ScriptPackaging.sanitizeWorkingTitle(newValue, trimOuterWhitespace: false)
                             if draftTitles[index] != clamped {
                                 draftTitles[index] = clamped
                                 scheduleDraftCommit(immediateDiskWrite: false)
@@ -949,7 +1135,7 @@ struct PackagingEditorSheetIOS: View {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .strokeBorder(
                             isSelected ? palette.accentText.opacity(0.5) : palette.borderSubtle,
-                            lineWidth: isSelected ? strokeWidth : 1
+                            lineWidth: strokeWidth
                         )
                 )
                 .onSubmit { flushPendingDraft(immediateDiskWrite: true) }
@@ -1027,7 +1213,7 @@ struct PackagingEditorSheetIOS: View {
                 text: Binding(
                     get: { draftPromise },
                     set: { newValue in
-                        let clamped = ScriptPackaging.sanitizeViewerPromise(newValue)
+                        let clamped = ScriptPackaging.sanitizeViewerPromise(newValue, trimOuterWhitespace: false)
                         if draftPromise != clamped {
                             draftPromise = clamped
                             scheduleDraftCommit(immediateDiskWrite: false)
@@ -1044,7 +1230,7 @@ struct PackagingEditorSheetIOS: View {
             .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    .strokeBorder(palette.borderSubtle, lineWidth: strokeWidth)
             )
             .onSubmit { flushPendingDraft(immediateDiskWrite: true) }
             .accessibilityIdentifier("iosPackagingPromiseField")
@@ -1054,11 +1240,14 @@ struct PackagingEditorSheetIOS: View {
     // MARK: - Helpers
 
     private func syncFromModel(for targetID: UUID, packaging: ScriptPackaging?) {
+        debounceTask?.cancel()
+        debounceTask = nil
         draftOwnerScriptID = targetID
         let titles = packaging?.workingTitles ?? []
         draftTitles = titles.isEmpty ? [""] : titles
         draftSelectedIndex = packaging?.clampedSelectedIndex ?? 0
         draftPromise = packaging?.viewerPromise ?? ""
+        draftThumbnailAssetID = packaging?.thumbnailAssetID
         hasPendingDirtyDraft = false
     }
 
@@ -1094,7 +1283,7 @@ struct PackagingEditorSheetIOS: View {
             workingTitles: cleaned,
             selectedWorkingTitleIndex: mappedIdx,
             viewerPromise: draftPromise,
-            thumbnailAssetID: packaging?.thumbnailAssetID
+            thumbnailAssetID: draftThumbnailAssetID
         ).normalizedOrNil()
     }
 
@@ -1102,6 +1291,7 @@ struct PackagingEditorSheetIOS: View {
         hasPendingDirtyDraft = true
         let ownerID = draftOwnerScriptID ?? scriptID
         debounceTask?.cancel()
+        debounceTask = nil
         if immediateDiskWrite {
             let payload = buildPackaging()
             hasPendingDirtyDraft = false
@@ -1111,6 +1301,7 @@ struct PackagingEditorSheetIOS: View {
         debounceTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
+            debounceTask = nil
             let payload = buildPackaging()
             hasPendingDirtyDraft = false
             onCommitPackaging(ownerID, payload, false)
@@ -1118,7 +1309,11 @@ struct PackagingEditorSheetIOS: View {
     }
 
     private func flushPendingDraft(immediateDiskWrite: Bool) {
-        guard hasPendingDirtyDraft || debounceTask != nil else { return }
+        guard hasPendingDirtyDraft else {
+            debounceTask?.cancel()
+            debounceTask = nil
+            return
+        }
         debounceTask?.cancel()
         debounceTask = nil
         let ownerID = draftOwnerScriptID ?? scriptID
@@ -1132,7 +1327,9 @@ struct PackagingEditorSheetIOS: View {
             loadedCGImage = nil
             return
         }
-        if let cgImage = await thumbnailStore.loadCGImage(forAssetID: assetID, tier: .thumbnail) {
+        let cgImage = await thumbnailStore.loadCGImage(forAssetID: assetID, tier: .thumbnail)
+        guard !Task.isCancelled else { return }
+        if let cgImage {
             loadedCGImage = cgImage
         } else {
             loadedCGImage = nil

@@ -19,7 +19,8 @@ nonisolated struct ScriptPackaging: Codable, Equatable, Hashable, Sendable {
     static let maxWorkingTitleUTF8Bytes = 512
     static let maxViewerPromiseCharacters = 280
     static let maxViewerPromiseUTF8Bytes = 1024
-    static let recommendedYouTubeTitleLength = 70
+    static let youtubeRecommendedTitleLength = 70
+    static let recommendedYouTubeTitleLength = youtubeRecommendedTitleLength
     static let thumbnailAssetIDLength = 64
     static let maxCloudKitPackagingJSONBytes = 16_384
     /// Anti-OOM decode ceiling applied to raw LAN wire strings before `StudioRemotePayloadValidator` rejects them.
@@ -199,7 +200,7 @@ nonisolated struct ScriptPackaging: Codable, Equatable, Hashable, Sendable {
             if forbiddenBidiScalars.contains(v) {
                 continue
             }
-            if scalar == "\n" || scalar == "\r" || scalar == "\t" {
+            if scalar == "\n" || scalar == "\r" || scalar == "\t" || v == 0x2028 || v == 0x2029 {
                 pendingSpace = true
                 continue
             }
@@ -210,7 +211,7 @@ nonisolated struct ScriptPackaging: Codable, Equatable, Hashable, Sendable {
             if cat == .control || cat == .privateUse || cat == .surrogate || cat == .unassigned {
                 continue
             }
-            if pendingSpace && !cleanedScalars.isEmpty {
+            if pendingSpace && !cleanedScalars.isEmpty && cleanedScalars.last != " " {
                 cleanedScalars.append(" ")
             }
             pendingSpace = false
@@ -237,6 +238,30 @@ nonisolated struct ScriptPackaging: Codable, Equatable, Hashable, Sendable {
             byteCount += chBytes
         }
         return trimOuterWhitespace ? output.trimmingCharacters(in: .whitespacesAndNewlines) : output
+    }
+
+    nonisolated static func sanitizeWorkingTitle(
+        _ raw: String,
+        trimOuterWhitespace: Bool = true
+    ) -> String {
+        sanitizeSingleLine(
+            raw,
+            maxCharacters: maxWorkingTitleCharacters,
+            maxUTF8Bytes: maxWorkingTitleUTF8Bytes,
+            trimOuterWhitespace: trimOuterWhitespace
+        )
+    }
+
+    nonisolated static func sanitizeViewerPromise(
+        _ raw: String,
+        trimOuterWhitespace: Bool = true
+    ) -> String {
+        sanitizeSingleLine(
+            raw,
+            maxCharacters: maxViewerPromiseCharacters,
+            maxUTF8Bytes: maxViewerPromiseUTF8Bytes,
+            trimOuterWhitespace: trimOuterWhitespace
+        )
     }
 
     /// Strict O(64) regex-free lowercase ASCII hex validator for content-addressed SHA-256 asset IDs.
@@ -316,6 +341,10 @@ nonisolated struct ScriptPackaging: Codable, Equatable, Hashable, Sendable {
         Self.clampedTitleIndex(selectedWorkingTitleIndex, count: min(workingTitles.count, Self.maxWorkingTitlesCount))
     }
 
+    nonisolated var clampedSelectedIndex: Int {
+        clampedSelectedWorkingTitleIndex
+    }
+
     /// Currently chosen non-empty working title, falling back to the first non-empty variant if the selected slot is empty.
     nonisolated var chosenWorkingTitle: String? {
         let effectiveCount = min(workingTitles.count, Self.maxWorkingTitlesCount)
@@ -370,16 +399,26 @@ nonisolated struct ScriptPackaging: Codable, Equatable, Hashable, Sendable {
 
     /// Builds a lightweight, `Sendable` snapshot for Inspector, Rehearse, Film, and collapsed drafting surfaces.
     nonisolated var referenceSnapshot: PackagingReferenceSnapshot? {
-        guard hasDisplayableContent else { return nil }
-        return PackagingReferenceSnapshot(
-            chosenTitle: chosenWorkingTitle,
-            titleCount: nonEmptyWorkingTitleCount,
-            viewerPromise: trimmedViewerPromise,
-            thumbnailAssetID: validThumbnailAssetID
-        )
+        let snapshot = PackagingReferenceSnapshot(packaging: self)
+        return snapshot.hasContent ? snapshot : nil
     }
 
     // MARK: - Pure Mutators
+
+    nonisolated func withThumbnailAssetID(_ assetID: String?) -> ScriptPackaging {
+        ScriptPackaging(
+            workingTitles: workingTitles,
+            selectedWorkingTitleIndex: selectedWorkingTitleIndex,
+            viewerPromise: viewerPromise,
+            thumbnailAssetID: assetID
+        )
+    }
+
+    nonisolated func removingWorkingTitle(at index: Int) -> ScriptPackaging {
+        var copy = self
+        copy.removeWorkingTitle(at: index)
+        return copy
+    }
 
     @discardableResult
     nonisolated mutating func addWorkingTitle(_ title: String) -> Int? {
@@ -435,20 +474,50 @@ nonisolated struct ScriptPackaging: Codable, Equatable, Hashable, Sendable {
         return true
     }
 
+    nonisolated static func exceedsYouTubeRecommendedLength(_ title: String) -> Bool {
+        title.trimmingCharacters(in: .whitespacesAndNewlines).count > youtubeRecommendedTitleLength
+    }
+
     nonisolated static func isTitleOverYouTubeLimit(_ title: String) -> Bool {
-        title.trimmingCharacters(in: .whitespacesAndNewlines).count > recommendedYouTubeTitleLength
+        exceedsYouTubeRecommendedLength(title)
     }
 }
 
 /// Lightweight, immutable value snapshot projected from `ScriptPackaging` for read-only
 /// drafting ribbons, Script Inspector cards, and pre-shoot review banners (`MNT-4`).
 nonisolated struct PackagingReferenceSnapshot: Equatable, Hashable, Sendable {
-    let chosenTitle: String?
-    let titleCount: Int
-    let viewerPromise: String?
+    static let empty = PackagingReferenceSnapshot(packaging: nil)
+
+    let chosenWorkingTitle: String?
+    let workingTitleCount: Int
+    let viewerPromise: String
     let thumbnailAssetID: String?
 
+    nonisolated init(
+        chosenWorkingTitle: String? = nil,
+        workingTitleCount: Int = 0,
+        viewerPromise: String = "",
+        thumbnailAssetID: String? = nil
+    ) {
+        self.chosenWorkingTitle = chosenWorkingTitle
+        self.workingTitleCount = max(0, workingTitleCount)
+        self.viewerPromise = viewerPromise
+        self.thumbnailAssetID = ScriptPackaging.validatedThumbnailAssetID(thumbnailAssetID)
+    }
+
+    nonisolated init(packaging: ScriptPackaging?) {
+        let normalized = packaging?.normalizedOrNil()
+        self.chosenWorkingTitle = normalized?.chosenWorkingTitle
+        self.workingTitleCount = normalized?.nonEmptyWorkingTitleCount ?? 0
+        self.viewerPromise = normalized?.trimmedViewerPromise ?? ""
+        self.thumbnailAssetID = normalized?.validThumbnailAssetID
+    }
+
+    nonisolated var hasThumbnail: Bool {
+        thumbnailAssetID != nil
+    }
+
     nonisolated var hasContent: Bool {
-        chosenTitle != nil || viewerPromise != nil || thumbnailAssetID != nil
+        chosenWorkingTitle != nil || !viewerPromise.isEmpty || thumbnailAssetID != nil
     }
 }

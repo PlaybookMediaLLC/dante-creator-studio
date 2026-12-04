@@ -16,6 +16,7 @@
 
 import CloudKit
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -112,9 +113,12 @@ final class ScriptPackagingTests: XCTestCase {
         XCTAssertFalse(ScriptPackaging.exceedsYouTubeRecommendedLength(exact70))
         XCTAssertTrue(ScriptPackaging.exceedsYouTubeRecommendedLength(over71))
 
-        // Control chars, newlines, and bidi overrides are stripped cleanly
-        let dirtyTitle = "  How I Built\nMy\u{202E}Studio\u{0007}\tRig  "
-        XCTAssertEqual(ScriptPackaging.sanitizeWorkingTitle(dirtyTitle), "How I Built My Studio Rig")
+        // Control chars, newlines, U+2028/U+2029, and bidi overrides are stripped cleanly
+        let dirtyTitle = "  How I Built\nMy \u{202E}Studio\u{0007}\tRig\u{2028}Today  "
+        XCTAssertEqual(ScriptPackaging.sanitizeWorkingTitle(dirtyTitle), "How I Built My Studio Rig Today")
+        // Live typing mode (`trimOuterWhitespace: false`) preserves trailing spaces between words
+        XCTAssertEqual(ScriptPackaging.sanitizeWorkingTitle("How to ", trimOuterWhitespace: false), "How to ")
+        XCTAssertEqual(ScriptPackaging.sanitizeViewerPromise("Pay off ", trimOuterWhitespace: false), "Pay off ")
 
         // Grapheme-safe + 512 UTF-8 byte cap with 4-byte emoji
         let emojiStorm = String(repeating: "🎬", count: 180) // 180 chars, 720 UTF-8 bytes
@@ -178,11 +182,11 @@ final class ScriptPackagingTests: XCTestCase {
             hookVariants: ["Hook A"],
             activeHookVariantIndex: 0
         )
-        let encodedUnpackaged = try ScriptLibraryJSONCodec.encode(unpackaged)
+        let encodedUnpackaged = try ScriptLibraryJSONCodec.makeEncoder().encode(unpackaged)
         let rawJSON = try XCTUnwrap(String(data: encodedUnpackaged, encoding: .utf8))
         XCTAssertFalse(rawJSON.contains("\"packaging\""), "Empty/nil packaging must omit JSON key (`PERF-8`)")
 
-        let decodedLegacy = try ScriptLibraryJSONCodec.decode(DanteScript.self, from: encodedUnpackaged)
+        let decodedLegacy = try ScriptLibraryJSONCodec.makeDecoder().decode(DanteScript.self, from: encodedUnpackaged)
         XCTAssertNil(decodedLegacy.packaging)
 
         // Fingerprint and canonicalTieBreakerKey stay byte-for-byte identical when packaging is empty vs nil
@@ -232,9 +236,30 @@ final class ScriptPackagingTests: XCTestCase {
         let metricsPackaged = ScriptMetrics.measure(pages: packaged.pages, wordsPerMinute: packaged.targetWPM)
         XCTAssertEqual(metricsPlain, metricsPackaged)
 
-        let matcher = PromptMatcher(script: packaged.combinedText)
-        let matchIdx = matcher.match(spoken: "opening line here")
+        var matcher = PromptMatcher(source: PromptScript(packaged.combinedText))
+        let matchIdx = matcher.match(transcript: "opening line here")
         XCTAssertGreaterThan(matchIdx, 0)
+
+        let takeRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: packaged.title,
+            createdAt: baseDate,
+            durationSeconds: 3.0,
+            targetWPM: packaged.targetWPM,
+            wordTimings: [
+                WordTimingSample(wordIndex: 0, text: "Opening", startSeconds: 0.0, endSeconds: 0.8, passIndex: 0),
+                WordTimingSample(wordIndex: 1, text: "line", startSeconds: 0.8, endSeconds: 1.5, passIndex: 0),
+                WordTimingSample(wordIndex: 2, text: "here.", startSeconds: 1.5, endSeconds: 2.4, passIndex: 0),
+            ],
+            markers: [],
+            scriptID: packaged.id
+        )
+        let srt = TakeExporters.exportSRT(from: takeRecord)
+        let vtt = TakeExporters.exportVTT(from: takeRecord)
+        XCTAssertFalse(srt.contains("Why 90% of Studio Audio Fails"))
+        XCTAssertFalse(srt.contains("Fix room echo"))
+        XCTAssertFalse(vtt.contains("Why 90% of Studio Audio Fails"))
+        XCTAssertFalse(vtt.contains("Fix room echo"))
     }
 
     // MARK: - 3. Hardened ScriptThumbnailStore (ImageIO Security, EXIF Strip, Cache, Quota, GC)
@@ -403,9 +428,15 @@ final class ScriptPackagingTests: XCTestCase {
         CloudKitScriptSyncTransport.applyFields(from: purged, onto: record)
         XCTAssertNil(record["packagingJSON"], "Purged tombstone must scrub packagingJSON on CloudKit")
 
-        // Oversized >16 KiB packagingJSON is rejected cleanly (`SEC-7`)
-        record["packagingJSON"] = String(repeating: "x", count: 16_500) as CKRecordValue
-        let oversizedDecoded = try XCTUnwrap(CloudKitScriptSyncTransport.script(from: record))
+        // Oversized >16 KiB valid packagingJSON on a fresh non-purged record is rejected cleanly (`SEC-7`)
+        let oversizedRecord = CKRecord(recordType: "DanteScriptRecord", recordID: CKRecord.ID(recordName: UUID().uuidString))
+        oversizedRecord["title"] = "Oversized Packaging" as CKRecordValue
+        oversizedRecord["pagesJSON"] = "[\"Body\"]" as CKRecordValue
+        let padding = String(repeating: " ", count: ScriptPackaging.maxCloudKitPackagingJSONBytes + 128)
+        let oversizedValidJSON = "{\"workingTitles\":[\"Valid\"],\"selectedWorkingTitleIndex\":0,\"viewerPromise\":\"OK\"\(padding)}"
+        XCTAssertGreaterThan(oversizedValidJSON.utf8.count, ScriptPackaging.maxCloudKitPackagingJSONBytes)
+        oversizedRecord["packagingJSON"] = oversizedValidJSON as CKRecordValue
+        let oversizedDecoded = try XCTUnwrap(CloudKitScriptSyncTransport.script(from: oversizedRecord))
         XCTAssertNil(oversizedDecoded.packaging)
 
         // DanteThumbnailRecord CKAsset round-trip & SHA mismatch guard
@@ -544,7 +575,7 @@ final class ScriptPackagingTests: XCTestCase {
 
         let payloadData = try encoder.encode([validScript])
         let decodedScripts = try decoder.decode([DanteScript].self, from: payloadData)
-        let validated = try StudioRemotePayloadValidator.validateSyncScripts(decodedScripts)
+        let validated = try StudioRemotePayloadValidator.validateSyncScripts(decodedScripts).get()
         XCTAssertEqual(validated.first?.normalizedPackaging, validScript.normalizedPackaging)
 
         // > 10 working titles must be REJECTED via overflow sentinel (`COR-2`)
@@ -555,8 +586,8 @@ final class ScriptPackagingTests: XCTestCase {
           "pages": ["Body"],
           "targetWPM": 150,
           "isPinned": false,
-          "createdAt": 1770000000,
-          "updatedAt": 1770000000,
+          "createdAt": "2026-02-01T00:00:00Z",
+          "updatedAt": "2026-02-01T00:00:00Z",
           "tags": [],
           "pageTitles": [],
           "packaging": {
@@ -567,7 +598,7 @@ final class ScriptPackagingTests: XCTestCase {
         }]
         """
         let decodedOverflow = try decoder.decode([DanteScript].self, from: Data(elevenTitlesJSON.utf8))
-        XCTAssertThrowsError(try StudioRemotePayloadValidator.validateSyncScripts(decodedOverflow))
+        XCTAssertThrowsError(try StudioRemotePayloadValidator.validateSyncScripts(decodedOverflow).get())
 
         // Invalid hex64 thumbnailAssetID must be REJECTED
         let badHashJSON = """
@@ -577,8 +608,8 @@ final class ScriptPackagingTests: XCTestCase {
           "pages": ["Body"],
           "targetWPM": 150,
           "isPinned": false,
-          "createdAt": 1770000000,
-          "updatedAt": 1770000000,
+          "createdAt": "2026-02-01T00:00:00Z",
+          "updatedAt": "2026-02-01T00:00:00Z",
           "tags": [],
           "pageTitles": [],
           "packaging": {
@@ -590,7 +621,7 @@ final class ScriptPackagingTests: XCTestCase {
         }]
         """
         let decodedBadHash = try decoder.decode([DanteScript].self, from: Data(badHashJSON.utf8))
-        XCTAssertThrowsError(try StudioRemotePayloadValidator.validateSyncScripts(decodedBadHash))
+        XCTAssertThrowsError(try StudioRemotePayloadValidator.validateSyncScripts(decodedBadHash).get())
 
         // Oversized working title (>512 UTF-8 bytes) must be REJECTED
         let hugeTitle = String(repeating: "A", count: 520)
@@ -601,8 +632,8 @@ final class ScriptPackagingTests: XCTestCase {
           "pages": ["Body"],
           "targetWPM": 150,
           "isPinned": false,
-          "createdAt": 1770000000,
-          "updatedAt": 1770000000,
+          "createdAt": "2026-02-01T00:00:00Z",
+          "updatedAt": "2026-02-01T00:00:00Z",
           "tags": [],
           "pageTitles": [],
           "packaging": {
@@ -613,7 +644,7 @@ final class ScriptPackagingTests: XCTestCase {
         }]
         """
         let decodedHugeTitle = try decoder.decode([DanteScript].self, from: Data(hugeTitleJSON.utf8))
-        XCTAssertThrowsError(try StudioRemotePayloadValidator.validateSyncScripts(decodedHugeTitle))
+        XCTAssertThrowsError(try StudioRemotePayloadValidator.validateSyncScripts(decodedHugeTitle).get())
 
         // remainingSnippetByteBudget accounts for packaging bytes (`API-3`)
         let unpackaged = DanteScript(id: validScript.id, title: validScript.title, pages: validScript.pages)
@@ -678,6 +709,17 @@ final class ScriptPackagingTests: XCTestCase {
         let copy = try XCTUnwrap(store.duplicateScript(id: script.id))
         XCTAssertEqual(copy.normalizedPackaging?.thumbnailAssetID, ingest.assetID)
 
+        let variantOutcome = store.createLanguageVariant(from: script.id, localeIdentifier: "fr-FR")
+        if case .created(let variant, _) = variantOutcome {
+            XCTAssertEqual(variant.normalizedPackaging?.thumbnailAssetID, ingest.assetID)
+            store.deleteScript(id: variant.id)
+            store.permanentlyDeleteScript(id: variant.id)
+            try? await Task.sleep(for: .milliseconds(80))
+            XCTAssertTrue(await thumbStore.hasAsset(ingest.assetID), "Purging language variant must keep shared thumbnail for original")
+        } else {
+            XCTFail("Expected language variant to be created")
+        }
+
         // Soft-delete preserves packaging + thumbnail for Restore
         store.deleteScript(id: copy.id)
         XCTAssertTrue(await thumbStore.hasAsset(ingest.assetID))
@@ -712,5 +754,314 @@ final class ScriptPackagingTests: XCTestCase {
         XCTAssertEqual(store.activeScript?.normalizedPackaging?.chosenWorkingTitle, "Remote Title Edit")
         XCTAssertEqual(store.remoteReloadRevision, initialRev, "Packaging-only remote sync must not clobber NSTextView undo stack")
         XCTAssertEqual(remoteCallbackCount, 0)
+    }
+
+    // MARK: - 7. Hardened POSIX, Decompression Bomb, Quota, Self-Heal & Reset Regression Tests
+
+    private static func makeSyntheticPNGHeader(width: UInt32, height: UInt32) -> Data {
+        func crc32(_ bytes: [UInt8]) -> UInt32 {
+            var crc: UInt32 = 0xFFFF_FFFF
+            for b in bytes {
+                crc ^= UInt32(b)
+                for _ in 0..<8 {
+                    let mask = UInt32(bitPattern: -Int32(crc & 1))
+                    crc = (crc >> 1) ^ (0xEDB8_8320 & mask)
+                }
+            }
+            return ~crc
+        }
+        func chunk(_ type: String, _ payload: [UInt8]) -> [UInt8] {
+            var out: [UInt8] = []
+            var len = UInt32(payload.count).bigEndian
+            withUnsafeBytes(of: &len) { out.append(contentsOf: $0) }
+            let typeAndPayload = Array(type.utf8) + payload
+            out.append(contentsOf: typeAndPayload)
+            var c = crc32(typeAndPayload).bigEndian
+            withUnsafeBytes(of: &c) { out.append(contentsOf: $0) }
+            return out
+        }
+
+        var bytes: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        var ihdr: [UInt8] = []
+        var wBE = width.bigEndian
+        var hBE = height.bigEndian
+        withUnsafeBytes(of: &wBE) { ihdr.append(contentsOf: $0) }
+        withUnsafeBytes(of: &hBE) { ihdr.append(contentsOf: $0) }
+        ihdr.append(contentsOf: [8, 2, 0, 0, 0]) // 8-bit RGB
+        bytes.append(contentsOf: chunk("IHDR", ihdr))
+        bytes.append(contentsOf: chunk("IEND", []))
+        return Data(bytes)
+    }
+
+    func testThumbnailStoreFIFOTooLargeDecompressionBombAndPOSIXPermissions() async throws {
+        let rootDir = try makeIsolatedTempDirectory()
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let thumbDir = rootDir.appendingPathComponent("Thumbnails", isDirectory: true)
+        let store = ScriptThumbnailStore(directoryURL: thumbDir)
+
+        // 1. Named pipe (FIFO) is rejected immediately without hanging (`SEC-2`)
+        let fifoURL = rootDir.appendingPathComponent("trap.png")
+        let mkfifoResult = fifoURL.withUnsafeFileSystemRepresentation { cPath -> Int32 in
+            guard let cPath else { return -1 }
+            return Darwin.mkfifo(cPath, 0o600)
+        }
+        XCTAssertEqual(mkfifoResult, 0, "Expected test FIFO to be created")
+        do {
+            _ = try await store.ingestImage(fromFileURL: fifoURL)
+            XCTFail("FIFO must be rejected immediately")
+        } catch let error as ScriptThumbnailError {
+            XCTAssertEqual(error, .nonRegularOrUnsafeFile)
+        }
+
+        // 2. >25 MB file is rejected cleanly (`SEC-2`)
+        let oversizeURL = rootDir.appendingPathComponent("oversize.png")
+        let oversizeData = Data(count: ScriptThumbnailStore.maxInputFileBytes + 1024)
+        try oversizeData.write(to: oversizeURL)
+        do {
+            _ = try await store.ingestImage(fromFileURL: oversizeURL)
+            XCTFail(">25 MB input must be rejected")
+        } catch let error as ScriptThumbnailError {
+            XCTAssertEqual(error, .fileTooLarge(maxBytes: ScriptThumbnailStore.maxInputFileBytes))
+        }
+
+        // 3. Synthetic 20000x20000 PNG decompression bomb is rejected from header before pixel allocation
+        let bombData = Self.makeSyntheticPNGHeader(width: 20_000, height: 20_000)
+        do {
+            _ = try await store.ingestImage(data: bombData)
+            XCTFail("20000x20000 PNG header bomb must be rejected")
+        } catch let error as ScriptThumbnailError {
+            XCTAssertEqual(
+                error,
+                .imageDimensionsTooLarge(
+                    maxDimension: Int(ScriptThumbnailStore.maxInputPixelDimension),
+                    maxMegapixels: Int(ScriptThumbnailStore.maxInputPixelCount / 1_000_000)
+                )
+            )
+        }
+
+        // 4. POSIX permissions: directory 0o700 and stored thumbnail 0o600 (`SEC-5`)
+        let saved = try await store.ingestImage(data: makeTestPNGData(width: 320, height: 180))
+        let fileURL = try XCTUnwrap(store.fileURL(forAssetID: saved.assetID))
+        var dirStat = stat()
+        var fileStat = stat()
+        XCTAssertEqual(thumbDir.withUnsafeFileSystemRepresentation { $0.map { Darwin.stat($0, &dirStat) } ?? -1 }, 0)
+        XCTAssertEqual(fileURL.withUnsafeFileSystemRepresentation { $0.map { Darwin.stat($0, &fileStat) } ?? -1 }, 0)
+        XCTAssertEqual(dirStat.st_mode & 0o777, 0o700)
+        XCTAssertEqual(fileStat.st_mode & 0o777, 0o600)
+    }
+
+    @MainActor
+    func testThumbnailStoreQuotaEvictionAndRemoteFetchPreservation() async throws {
+        let rootDir = try makeIsolatedTempDirectory()
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let store = ScriptThumbnailStore(
+            directoryURL: rootDir.appendingPathComponent("Thumbnails", isDirectory: true),
+            maxStoredAssets: 3
+        )
+        let img1 = try await store.ingestImage(data: makeTestPNGData(width: 320, height: 180, red: 0.9, green: 0.1, blue: 0.1))
+        let img2 = try await store.ingestImage(data: makeTestPNGData(width: 320, height: 180, red: 0.1, green: 0.9, blue: 0.1))
+        let img3 = try await store.ingestImage(data: makeTestPNGData(width: 320, height: 180, red: 0.1, green: 0.1, blue: 0.9))
+
+        // At 3/3 with all 3 referenced, a 4th image fails cleanly with storageQuotaExceeded
+        let img4PNG = try makeTestPNGData(width: 320, height: 180, red: 0.9, green: 0.9, blue: 0.1)
+        do {
+            _ = try await store.ingestImage(
+                data: img4PNG,
+                keepingReferencedIDs: [img1.assetID, img2.assetID, img3.assetID]
+            )
+            XCTFail("Expected quota error when all 3 assets are referenced")
+        } catch let error as ScriptThumbnailError {
+            XCTAssertEqual(error, .storageQuotaExceeded(maxMB: 128))
+        }
+
+        // Omitting keepingReferencedIDs NEVER wipes existing local assets!
+        do {
+            _ = try await store.ingestImage(data: img4PNG)
+            XCTFail("Expected quota error without destructive eviction when keepingReferencedIDs is omitted")
+        } catch is ScriptThumbnailError {
+            XCTAssertTrue(await store.hasAsset(img1.assetID))
+            XCTAssertTrue(await store.hasAsset(img2.assetID))
+            XCTAssertTrue(await store.hasAsset(img3.assetID))
+        }
+
+        // Remote fetch via ScriptSyncCoordinator passes keepingReferencedIDs so existing local thumbnails survive (`BLOCKER-5`)
+        let remoteThumbStore = ScriptThumbnailStore(directoryURL: rootDir.appendingPathComponent("RemoteSeed", isDirectory: true))
+        let remoteImg = try await remoteThumbStore.ingestImage(data: img4PNG)
+        let remoteBytes = try XCTUnwrap(await remoteThumbStore.storedData(forAssetID: remoteImg.assetID))
+        let transport = InMemoryScriptSyncTransport(available: true)
+        transport.seedRemoteThumbnail(assetID: remoteImg.assetID, data: remoteBytes)
+        let s1 = DanteScript(title: "S1", pages: ["A"], packaging: ScriptPackaging(thumbnailAssetID: img1.assetID))
+        let s2 = DanteScript(title: "S2", pages: ["B"], packaging: ScriptPackaging(thumbnailAssetID: img2.assetID))
+        let s3 = DanteScript(title: "S3", pages: ["C"], packaging: ScriptPackaging(thumbnailAssetID: img3.assetID))
+        let s4 = DanteScript(title: "S4", pages: ["D"], packaging: ScriptPackaging(thumbnailAssetID: remoteImg.assetID))
+        transport.seedRemote([s4])
+
+        let coord = ScriptSyncCoordinator(transport: transport, thumbnailStore: store)
+        _ = await coord.synchronize(localScripts: [s1, s2, s3], enabled: true)
+        XCTAssertEqual(
+            transport.lastFetchThumbnailsKeepingReferencedIDs,
+            Set([img1.assetID, img2.assetID, img3.assetID, remoteImg.assetID])
+        )
+        XCTAssertTrue(await store.hasAsset(img1.assetID), "Remote fetch at quota must not wipe referenced local assets")
+        XCTAssertTrue(await store.hasAsset(img2.assetID))
+        XCTAssertTrue(await store.hasAsset(img3.assetID))
+
+        // When img3 is unreferenced, ingesting img4 evicts only img3 and succeeds
+        let img4 = try await store.ingestImage(
+            data: img4PNG,
+            keepingReferencedIDs: [img1.assetID, img2.assetID]
+        )
+        XCTAssertTrue(await store.hasAsset(img1.assetID))
+        XCTAssertTrue(await store.hasAsset(img2.assetID))
+        XCTAssertFalse(await store.hasAsset(img3.assetID))
+        XCTAssertTrue(await store.hasAsset(img4.assetID))
+    }
+
+    @MainActor
+    func testSyncCoordinatorOfflineSelfHealPersistentUploadRetryAccountResetAndExpiredDeletes() async throws {
+        let dirA = try makeIsolatedTempDirectory()
+        let dirB = try makeIsolatedTempDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: dirA)
+            try? FileManager.default.removeItem(at: dirB)
+        }
+
+        let storeA = ScriptThumbnailStore(directoryURL: dirA.appendingPathComponent("Thumbnails", isDirectory: true))
+        let storeB = ScriptThumbnailStore(directoryURL: dirB.appendingPathComponent("Thumbnails", isDirectory: true))
+        let sharedPNG = try makeTestPNGData(width: 640, height: 360, red: 0.7, green: 0.2, blue: 0.4)
+        let ingestedA = try await storeA.ingestImage(data: sharedPNG)
+        _ = try await storeB.ingestImage(data: sharedPNG)
+
+        let transport = InMemoryScriptSyncTransport(available: true)
+        let suiteA = "dante.test.retryA.\(UUID().uuidString)"
+        let defaultsA = try XCTUnwrap(UserDefaults(suiteName: suiteA))
+        defer { defaultsA.removePersistentDomain(forName: suiteA) }
+
+        // 1. Failed thumbnail upload withholds script push and persists pendingThumbnailUploadIDs across restart (`COR-3`)
+        transport.failingThumbnailPushIDs = [ingestedA.assetID]
+        let coordA1 = ScriptSyncCoordinator(transport: transport, baselineDefaults: defaultsA, thumbnailStore: storeA)
+        let script1 = DanteScript(
+            title: "Retry Upload",
+            pages: ["Body"],
+            packaging: ScriptPackaging(workingTitles: ["Pending Upload"], thumbnailAssetID: ingestedA.assetID)
+        )
+        _ = await coordA1.synchronize(localScripts: [script1], enabled: true)
+        XCTAssertTrue(coordA1.pendingThumbnailUploadIDsSnapshot.contains(ingestedA.assetID))
+        XCTAssertNil(transport.storedScripts().first(where: { $0.id == script1.id }), "Script must be withheld while thumbnail upload fails")
+
+        // Simulate cold restart with fresh coordinator reading same UserDefaults
+        transport.failingThumbnailPushIDs = []
+        let coordA2 = ScriptSyncCoordinator(transport: transport, baselineDefaults: defaultsA, thumbnailStore: storeA)
+        XCTAssertTrue(coordA2.pendingThumbnailUploadIDsSnapshot.contains(ingestedA.assetID))
+        _ = await coordA2.synchronize(localScripts: [script1], enabled: true)
+        XCTAssertTrue(coordA2.pendingThumbnailUploadIDsSnapshot.isEmpty)
+        XCTAssertNotNil(transport.storedThumbnail(assetID: ingestedA.assetID))
+        XCTAssertNotNil(transport.storedScripts().first(where: { $0.id == script1.id }))
+
+        // 2. Offline-peer self-healing re-upload (`FAIL-1`): Peer A purges S1 + deletes shared hash, Peer B still owns S2
+        let script2 = DanteScript(
+            title: "Offline Sibling",
+            pages: ["Sibling body"],
+            packaging: ScriptPackaging(thumbnailAssetID: ingestedA.assetID)
+        )
+        let scrubbed1 = DanteScript(
+            id: script1.id,
+            title: "",
+            pages: [""],
+            createdAt: script1.createdAt,
+            updatedAt: Date().addingTimeInterval(60),
+            deletedAt: Date().addingTimeInterval(60),
+            purgedAt: Date().addingTimeInterval(60),
+            packaging: nil
+        )
+        coordA2.enqueueCloudThumbnailDeletes([ingestedA.assetID])
+        _ = await coordA2.synchronize(localScripts: [scrubbed1], enabled: true)
+        XCTAssertNil(transport.storedThumbnail(assetID: ingestedA.assetID))
+
+        let coordB = ScriptSyncCoordinator(transport: transport, thumbnailStore: storeB)
+        _ = await coordB.synchronize(localScripts: [script2], enabled: true)
+        XCTAssertTrue(transport.lastPushThumbnailsForceVerify, "Full/purge sync must force-verify retained thumbnails")
+        XCTAssertNotNil(transport.storedThumbnail(assetID: ingestedA.assetID), "Offline peer must self-heal deleted shared thumbnail")
+
+        // 3. Cold-launch account/zone reset wipes pendingCloudThumbnailDeletes BEFORE deleting Account B's thumbnail (`BLOCKER-6`)
+        coordA2.enqueueCloudThumbnailDeletes([ingestedA.assetID])
+        transport.simulatedAccountOrZoneResetPending = true
+        _ = await coordA2.synchronize(localScripts: [], enabled: true)
+        XCTAssertTrue(coordA2.pendingCloudThumbnailDeleteIDsSnapshot.isEmpty)
+        XCTAssertNotNil(transport.storedThumbnail(assetID: ingestedA.assetID), "Account A's queued deletes must never touch Account B")
+
+        // 4. Expired >30-day tombstone deletes its unreferenced thumbnail in the same foreground pass
+        let expiredThumb = try await storeA.ingestImage(data: makeTestPNGData(width: 320, height: 180, red: 0.3, green: 0.6, blue: 0.2))
+        let expiredData = try XCTUnwrap(await storeA.storedData(forAssetID: expiredThumb.assetID))
+        let oldDeletedDate = Date().addingTimeInterval(-35.0 * 86_400)
+        let expiredScript = DanteScript(
+            title: "Expired Trash",
+            pages: ["Old"],
+            createdAt: oldDeletedDate,
+            updatedAt: oldDeletedDate,
+            deletedAt: oldDeletedDate,
+            packaging: ScriptPackaging(thumbnailAssetID: expiredThumb.assetID)
+        )
+        let freshTransport = InMemoryScriptSyncTransport(
+            initialScripts: [expiredScript],
+            initialThumbnails: [expiredThumb.assetID: expiredData],
+            available: true
+        )
+        let expiryCoord = ScriptSyncCoordinator(transport: freshTransport, thumbnailStore: storeA)
+        _ = await expiryCoord.synchronize(localScripts: [], enabled: true)
+        XCTAssertNil(freshTransport.storedThumbnail(assetID: expiredThumb.assetID), "Expired >30d tombstone thumbnail must be deleted in same pass")
+    }
+
+    @MainActor
+    func testGenerationGuardRaceAndEmptyRecentlyDeletedPreservesSharedAssets() async throws {
+        let tempDir = try makeIsolatedTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let thumbStore = ScriptThumbnailStore(directoryURL: tempDir.appendingPathComponent("Thumbnails", isDirectory: true))
+        let transport = InMemoryScriptSyncTransport(available: true)
+        let coordinator = ScriptSyncCoordinator(transport: transport, thumbnailStore: thumbStore)
+        let store = ScriptLibraryStore(
+            persistence: ScriptLibraryPersistence(fileURL: tempDir.appendingPathComponent("scripts.json")),
+            syncCoordinator: coordinator,
+            notifyService: false,
+            iCloudSyncEnabledProvider: { true },
+            thumbnailStore: thumbStore
+        )
+
+        let scriptA = store.createScript(title: "Script A", pages: ["A"])
+        let scriptB = store.createScript(title: "Script B", pages: ["B"])
+        store.selectScript(scriptA)
+
+        // Generation guard: switching scripts mid-attach cancels Script A's attach cleanly without leaking an orphan
+        let hugePNG = try makeTestPNGData(width: 1920, height: 1080, red: 0.4, green: 0.3, blue: 0.7)
+        let attachTask = Task { @MainActor in
+            try await store.attachThumbnail(data: hugePNG, toScriptID: scriptA.id, abortIfDeselected: true)
+        }
+        store.selectScript(scriptB)
+        do {
+            _ = try await attachTask.value
+            // If ingest finished synchronously before selectScript, scriptA owns it; otherwise CancellationError is thrown.
+        } catch is CancellationError {
+            XCTAssertNil(store.allScriptsSnapshot.first(where: { $0.id == scriptA.id })?.normalizedPackaging?.thumbnailAssetID)
+        }
+
+        // emptyRecentlyDeleted unlinks unreferenced trashed thumbnail while preserving shared thumbnail
+        store.selectScript(scriptA)
+        let shared = try await store.attachThumbnail(data: makeTestPNGData(width: 320, height: 180, red: 0.2, green: 0.8, blue: 0.5))
+        let dupA = try XCTUnwrap(store.duplicateScript(id: scriptA.id))
+        store.selectScript(scriptB)
+        let soleB = try await store.attachThumbnail(data: makeTestPNGData(width: 320, height: 180, red: 0.8, green: 0.2, blue: 0.5))
+
+        store.deleteScript(id: dupA.id)
+        store.deleteScript(id: scriptB.id)
+        store.emptyRecentlyDeleted()
+        try? await Task.sleep(for: .milliseconds(120))
+
+        XCTAssertTrue(await thumbStore.hasAsset(shared.assetID), "emptyRecentlyDeleted must keep thumbnail shared with live Script A")
+        XCTAssertFalse(await thumbStore.hasAsset(soleB.assetID), "emptyRecentlyDeleted must unlink unreferenced Script B thumbnail")
+        XCTAssertTrue(coordinator.pendingCloudThumbnailDeleteIDsSnapshot.contains(soleB.assetID))
+        XCTAssertFalse(coordinator.pendingCloudThumbnailDeleteIDsSnapshot.contains(shared.assetID))
     }
 }

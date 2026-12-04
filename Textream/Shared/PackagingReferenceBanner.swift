@@ -36,12 +36,53 @@ struct PackagingReferenceBanner: View {
     var actionSystemImage: String? = nil
 
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if canImport(CoreGraphics)
     @State private var loadedCGImage: CGImage?
     #endif
 
     private var strokeWidth: CGFloat {
         colorSchemeContrast == .increased ? 1.5 : 1
+    }
+
+    private var ribbonPrimaryFont: Font {
+        #if os(iOS)
+        .caption.weight(.semibold)
+        #else
+        .system(size: 11.5, weight: .semibold)
+        #endif
+    }
+
+    private var ribbonSecondaryFont: Font {
+        #if os(iOS)
+        .caption
+        #else
+        .system(size: 11.5)
+        #endif
+    }
+
+    private var ribbonBadgeFont: Font {
+        #if os(iOS)
+        .caption2.weight(.medium)
+        #else
+        .system(size: 11, weight: .medium)
+        #endif
+    }
+
+    private var preShootEyebrowFont: Font {
+        #if os(iOS)
+        .caption.weight(.semibold)
+        #else
+        .system(size: 11, weight: .semibold)
+        #endif
+    }
+
+    private var preShootMetaFont: Font {
+        #if os(iOS)
+        .caption
+        #else
+        .system(size: 11)
+        #endif
     }
 
     private var thumbnailTaskKey: String {
@@ -71,21 +112,21 @@ struct PackagingReferenceBanner: View {
             if let chosenTitle = snapshot.chosenWorkingTitle {
                 let isRTL = PromptTextDirection.inferred(from: chosenTitle) == .rightToLeft
                 Text(chosenTitle)
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(ribbonPrimaryFont)
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
             } else if snapshot.hasThumbnail {
                 Text("Thumbnail attached")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(ribbonPrimaryFont)
                     .foregroundStyle(palette.textSecondary)
                     .lineLimit(1)
             }
 
             if snapshot.workingTitleCount > 1 {
                 Text("\(snapshot.workingTitleCount) titles")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(ribbonBadgeFont)
                     .foregroundStyle(palette.accentText)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1.5)
@@ -96,10 +137,10 @@ struct PackagingReferenceBanner: View {
             if !snapshot.viewerPromise.isEmpty {
                 let isRTL = PromptTextDirection.inferred(from: snapshot.viewerPromise) == .rightToLeft
                 Text("·")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(ribbonPrimaryFont)
                     .foregroundStyle(palette.textTertiary)
                 Text(snapshot.viewerPromise)
-                    .font(.system(size: 11.5))
+                    .font(ribbonSecondaryFont)
                     .foregroundStyle(palette.textSecondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -152,7 +193,7 @@ struct PackagingReferenceBanner: View {
         let thumbWidth: CGFloat = compact ? 64 : 72
         let thumbHeight: CGFloat = compact ? 36 : 40
 
-        return HStack(alignment: .center, spacing: 12) {
+        let mediaBadge = Group {
             if snapshot.hasThumbnail {
                 thumbnailTile(width: thumbWidth, height: thumbHeight, cornerRadius: 6)
             } else {
@@ -170,48 +211,75 @@ struct PackagingReferenceBanner: View {
                 )
                 .accessibilityHidden(true)
             }
+        }
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text("Click Promise")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.accentText)
-                    if snapshot.workingTitleCount > 1 {
-                        Text("· \(snapshot.workingTitleCount) title variants")
-                            .font(.system(size: 11))
-                            .foregroundStyle(palette.textTertiary)
-                    }
-                }
-
-                if let chosenTitle = snapshot.chosenWorkingTitle {
-                    let isRTL = PromptTextDirection.inferred(from: chosenTitle) == .rightToLeft
-                    Text(chosenTitle)
-                        .font(.callout.weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
-                }
-
-                if !snapshot.viewerPromise.isEmpty {
-                    let isRTL = PromptTextDirection.inferred(from: snapshot.viewerPromise) == .rightToLeft
-                    Text(snapshot.viewerPromise)
-                        .font(.caption)
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
+        let detailsStack = VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text("Click Promise")
+                    .font(preShootEyebrowFont)
+                    .foregroundStyle(palette.accentText)
+                if snapshot.workingTitleCount > 1 {
+                    Text("· \(snapshot.workingTitleCount) title variants")
+                        .font(preShootMetaFont)
+                        .foregroundStyle(palette.textTertiary)
                 }
             }
 
+            if let chosenTitle = snapshot.chosenWorkingTitle {
+                let isRTL = PromptTextDirection.inferred(from: chosenTitle) == .rightToLeft
+                Text(chosenTitle)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
+            }
+
+            if !snapshot.viewerPromise.isEmpty {
+                let isRTL = PromptTextDirection.inferred(from: snapshot.viewerPromise) == .rightToLeft
+                Text(snapshot.viewerPromise)
+                    .font(.caption)
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
+            }
+        }
+
+        let actionButton = Group {
             if let onAction {
                 Button(actionLabel, action: onAction)
                     .buttonStyle(.bordered)
+                    #if os(iOS)
+                    .controlSize(.regular)
+                    .frame(minWidth: 44, minHeight: 44)
+                    #else
                     .controlSize(.small)
                     .frame(minHeight: compact ? 44 : 26)
+                    #endif
+                    .contentShape(Rectangle())
                     .accessibilityLabel("\(actionLabel) title and thumbnail packaging")
+            }
+        }
+
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .center, spacing: 10) {
+                        mediaBadge
+                        Spacer(minLength: 4)
+                        actionButton
+                    }
+                    detailsStack
+                }
+            } else {
+                HStack(alignment: .center, spacing: 12) {
+                    mediaBadge
+                    detailsStack
+                    actionButton
+                }
             }
         }
         .padding(12)
@@ -254,7 +322,7 @@ struct PackagingReferenceBanner: View {
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                .strokeBorder(palette.borderSubtle, lineWidth: strokeWidth)
         )
         .accessibilityHidden(true)
     }
@@ -283,7 +351,9 @@ struct PackagingReferenceBanner: View {
             loadedCGImage = nil
             return
         }
-        if let image = await store.loadCGImage(forAssetID: assetID, tier: .thumbnail) {
+        let image = await store.loadCGImage(forAssetID: assetID, tier: .thumbnail)
+        guard !Task.isCancelled else { return }
+        if let image {
             loadedCGImage = image
         } else {
             loadedCGImage = nil
@@ -311,6 +381,10 @@ struct PackagingThumbnailLightboxView: View {
         "\(snapshot.thumbnailAssetID ?? "")#preview#\(hydrationRevision)"
     }
 
+    private var hasTextOverlay: Bool {
+        snapshot.chosenWorkingTitle != nil || !snapshot.viewerPromise.isEmpty
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -322,7 +396,12 @@ struct PackagingThumbnailLightboxView: View {
                     onClose()
                 }
                 .buttonStyle(.borderedProminent)
+                #if os(iOS)
+                .controlSize(.regular)
+                .frame(minWidth: 44, minHeight: 44)
+                #else
                 .controlSize(.small)
+                #endif
                 .keyboardShortcut(.cancelAction)
                 .accessibilityLabel("Close thumbnail preview")
             }
@@ -352,10 +431,12 @@ struct PackagingThumbnailLightboxView: View {
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 24)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.bottom, hasTextOverlay ? 76 : 0)
                 }
                 #endif
 
-                if snapshot.chosenWorkingTitle != nil || !snapshot.viewerPromise.isEmpty {
+                if hasTextOverlay {
                     VStack(alignment: .leading, spacing: 4) {
                         if let title = snapshot.chosenWorkingTitle {
                             let isRTL = PromptTextDirection.inferred(from: title) == .rightToLeft
@@ -408,7 +489,9 @@ struct PackagingThumbnailLightboxView: View {
             previewCGImage = nil
             return
         }
-        if let image = await store.loadCGImage(forAssetID: assetID, tier: .preview) {
+        let image = await store.loadCGImage(forAssetID: assetID, tier: .preview)
+        guard !Task.isCancelled else { return }
+        if let image {
             previewCGImage = image
         } else {
             previewCGImage = nil

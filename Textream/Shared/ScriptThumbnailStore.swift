@@ -173,6 +173,8 @@ actor ScriptThumbnailStore {
 
     nonisolated let directoryURL: URL
     nonisolated let excludeFromBackup: Bool
+    nonisolated let maxDiskBytesLimit: Int64
+    nonisolated let maxStoredAssetsLimit: Int
 
     #if canImport(CoreGraphics)
     private let thumbnailCache: NSCache<NSString, CachedCGImageBox>
@@ -182,10 +184,14 @@ actor ScriptThumbnailStore {
 
     init(
         directoryURL: URL? = nil,
-        excludeFromBackup: Bool = ScriptThumbnailStore.defaultExcludeFromBackup()
+        excludeFromBackup: Bool = ScriptThumbnailStore.defaultExcludeFromBackup(),
+        maxDiskBytes: Int64 = ScriptThumbnailStore.maxDiskBytes,
+        maxStoredAssets: Int = ScriptThumbnailStore.maxStoredAssets
     ) {
         self.directoryURL = directoryURL ?? Self.defaultDirectoryURL()
         self.excludeFromBackup = excludeFromBackup
+        self.maxDiskBytesLimit = max(Int64(Self.maxStoredThumbnailBytes), maxDiskBytes)
+        self.maxStoredAssetsLimit = max(1, maxStoredAssets)
         #if canImport(CoreGraphics)
         let thumbCache = NSCache<NSString, CachedCGImageBox>()
         thumbCache.countLimit = 24
@@ -260,90 +266,142 @@ actor ScriptThumbnailStore {
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
+        #if os(iOS)
+        try? FileManager.default.setAttributes(
+            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+            ofItemAtPath: tempDir.path
+        )
+        #endif
         let tempURL = tempDir.appendingPathComponent("\(valid).\(UUID().uuidString).jpg")
         try Self.writeAtomicPOSIX(data: data, to: tempURL, excludeFromBackup: true)
         return (tempURL, data.count)
     }
 
-    // MARK: - Local Ingest (File URL or Raw Bytes)
+    // MARK: - Local Ingest (Off-Actor POSIX + ImageIO, Actor-Isolated Quota & Atomic Write)
 
-    func ingestImage(
+    nonisolated func ingestImage(
         fromFileURL url: URL,
-        keepingReferencedIDs: Set<String> = []
-    ) throws -> ThumbnailIngestResult {
+        keepingReferencedIDs: Set<String>? = nil,
+        pinAfterWrite: Bool = false
+    ) async throws -> ThumbnailIngestResult {
         guard url.isFileURL else {
             throw ScriptThumbnailError.remoteURLForbidden
         }
-        let didAccess = url.startAccessingSecurityScopedResource()
-        defer {
-            if didAccess {
-                url.stopAccessingSecurityScopedResource()
+        let rawData = try await Task.detached(priority: .userInitiated) {
+            let didAccess = url.startAccessingSecurityScopedResource()
+            defer {
+                if didAccess {
+                    url.stopAccessingSecurityScopedResource()
+                }
             }
-        }
-        let rawData = try Self.readRegularFilePOSIX(at: url, maxBytes: Self.maxInputFileBytes)
-        return try ingestImage(data: rawData, keepingReferencedIDs: keepingReferencedIDs)
+            return try Self.readRegularFilePOSIX(at: url, maxBytes: Self.maxInputFileBytes)
+        }.value
+        return try await ingestImage(
+            data: rawData,
+            keepingReferencedIDs: keepingReferencedIDs,
+            pinAfterWrite: pinAfterWrite
+        )
     }
 
-    func ingestImage(
+    nonisolated func ingestImage(
         data rawData: Data,
-        keepingReferencedIDs: Set<String> = []
-    ) throws -> ThumbnailIngestResult {
+        keepingReferencedIDs: Set<String>? = nil,
+        pinAfterWrite: Bool = false
+    ) async throws -> ThumbnailIngestResult {
         guard !rawData.isEmpty else {
             throw ScriptThumbnailError.decodeFailed
         }
         guard rawData.count <= Self.maxInputFileBytes else {
             throw ScriptThumbnailError.fileTooLarge(maxBytes: Self.maxInputFileBytes)
         }
-        let processed = try Self.normalizeAndEncodeJPEG(from: rawData)
-        let assetID = Self.sha256Hex(processed.jpegData)
+        let processed = try await Task.detached(priority: .userInitiated) { () throws -> (jpegData: Data, width: Int, height: Int, assetID: String) in
+            let encoded = try Self.normalizeAndEncodeJPEG(from: rawData)
+            let assetID = Self.sha256Hex(encoded.jpegData)
+            return (encoded.jpegData, encoded.width, encoded.height, assetID)
+        }.value
 
+        return try await commitEncodedThumbnail(
+            jpegData: processed.jpegData,
+            assetID: processed.assetID,
+            width: processed.width,
+            height: processed.height,
+            keepingReferencedIDs: keepingReferencedIDs,
+            pinAfterWrite: pinAfterWrite
+        )
+    }
+
+    private func commitEncodedThumbnail(
+        jpegData: Data,
+        assetID: String,
+        width: Int,
+        height: Int,
+        keepingReferencedIDs: Set<String>?,
+        pinAfterWrite: Bool
+    ) throws -> ThumbnailIngestResult {
         guard let destURL = fileURL(forAssetID: assetID) else {
             throw ScriptThumbnailError.invalidAssetID
         }
         if !FileManager.default.fileExists(atPath: destURL.path) {
             try ensureQuotaBeforeWriting(
-                additionalBytes: Int64(processed.jpegData.count),
+                additionalBytes: Int64(jpegData.count),
                 keepingReferencedIDs: keepingReferencedIDs
             )
             try Self.writeAtomicPOSIX(
-                data: processed.jpegData,
+                data: jpegData,
                 to: destURL,
                 excludeFromBackup: excludeFromBackup
             )
         }
+        if pinAfterWrite {
+            pinAsset(assetID)
+        }
         return ThumbnailIngestResult(
             assetID: assetID,
-            byteCount: processed.jpegData.count,
-            pixelWidth: processed.width,
-            pixelHeight: processed.height
+            byteCount: jpegData.count,
+            pixelWidth: width,
+            pixelHeight: height
         )
     }
 
     // MARK: - Remote Verified Ingest (CloudKit `CKAsset`)
 
     @discardableResult
-    func storeVerifiedRemoteBytes(
+    nonisolated func storeVerifiedRemoteBytes(
         _ data: Data,
         expectedAssetID: String,
-        keepingReferencedIDs: Set<String> = []
-    ) throws -> String {
+        keepingReferencedIDs: Set<String>? = nil
+    ) async throws -> String {
         guard let validID = ScriptPackaging.validatedThumbnailAssetID(expectedAssetID) else {
             throw ScriptThumbnailError.invalidAssetID
         }
         guard !data.isEmpty, data.count <= Self.maxStoredThumbnailBytes else {
             throw ScriptThumbnailError.outputTooLarge(maxBytes: Self.maxStoredThumbnailBytes)
         }
-        guard Self.sha256Hex(data) == validID else {
-            throw ScriptThumbnailError.hashMismatch
-        }
-        try Self.verifyStoredJPEGPayload(data)
+        try await Task.detached(priority: .utility) {
+            guard Self.sha256Hex(data) == validID else {
+                throw ScriptThumbnailError.hashMismatch
+            }
+            try Self.verifyStoredJPEGPayload(data)
+        }.value
+        return try await commitVerifiedRemoteBytes(
+            data,
+            validID: validID,
+            keepingReferencedIDs: keepingReferencedIDs
+        )
+    }
+
+    private func commitVerifiedRemoteBytes(
+        _ data: Data,
+        validID: String,
+        keepingReferencedIDs: Set<String>?
+    ) throws -> String {
         guard let destURL = fileURL(forAssetID: validID) else {
             throw ScriptThumbnailError.invalidAssetID
         }
         if !FileManager.default.fileExists(atPath: destURL.path) {
             try ensureQuotaBeforeWriting(
                 additionalBytes: Int64(data.count),
-                keepingReferencedIDs: keepingReferencedIDs.union([validID])
+                keepingReferencedIDs: keepingReferencedIDs?.union([validID])
             )
             try Self.writeAtomicPOSIX(
                 data: data,
@@ -355,16 +413,18 @@ actor ScriptThumbnailStore {
     }
 
     @discardableResult
-    func storeVerifiedRemoteFile(
+    nonisolated func storeVerifiedRemoteFile(
         at fileURL: URL,
         expectedAssetID: String,
-        keepingReferencedIDs: Set<String> = []
-    ) throws -> String {
+        keepingReferencedIDs: Set<String>? = nil
+    ) async throws -> String {
         guard fileURL.isFileURL else {
             throw ScriptThumbnailError.remoteURLForbidden
         }
-        let data = try Self.readRegularFilePOSIX(at: fileURL, maxBytes: Self.maxStoredThumbnailBytes)
-        return try storeVerifiedRemoteBytes(
+        let data = try await Task.detached(priority: .utility) {
+            try Self.readRegularFilePOSIX(at: fileURL, maxBytes: Self.maxStoredThumbnailBytes)
+        }.value
+        return try await storeVerifiedRemoteBytes(
             data,
             expectedAssetID: expectedAssetID,
             keepingReferencedIDs: keepingReferencedIDs
@@ -374,20 +434,35 @@ actor ScriptThumbnailStore {
     // MARK: - Two-Tier Display Decoding & Memory Cache (`PERF-1`)
 
     #if canImport(CoreGraphics) && canImport(ImageIO)
-    func loadCGImage(forAssetID assetID: String, tier: ThumbnailDisplayTier = .thumbnail) -> CGImage? {
-        guard let validID = ScriptPackaging.validatedThumbnailAssetID(assetID) else { return nil }
-        let cacheKey = "\(validID)@\(tier.rawValue)" as NSString
+    private func cachedCGImage(forKey key: String, tier: ThumbnailDisplayTier) -> CGImage? {
         let activeCache = (tier == .thumbnail) ? thumbnailCache : previewCache
-        if let cached = activeCache.object(forKey: cacheKey) {
-            return cached.image
+        return activeCache.object(forKey: key as NSString)?.image
+    }
+
+    private func storeCachedCGImage(_ image: CGImage, forKey key: String, tier: ThumbnailDisplayTier) {
+        let activeCache = (tier == .thumbnail) ? thumbnailCache : previewCache
+        let box = CachedCGImageBox(image: image)
+        activeCache.setObject(box, forKey: key as NSString, cost: box.costBytes)
+    }
+
+    nonisolated func loadCGImage(forAssetID assetID: String, tier: ThumbnailDisplayTier = .thumbnail) async -> CGImage? {
+        guard !Task.isCancelled else { return nil }
+        guard let validID = ScriptPackaging.validatedThumbnailAssetID(assetID) else { return nil }
+        let cacheKey = "\(validID)@\(tier.rawValue)"
+        if let cached = await cachedCGImage(forKey: cacheKey, tier: tier) {
+            return cached
         }
-        guard let url = fileURL(forAssetID: validID),
-              let data = try? Self.readRegularFilePOSIX(at: url, maxBytes: Self.maxStoredThumbnailBytes),
-              let decoded = Self.decodeDisplayCGImage(from: data, maxPixelSize: tier.rawValue) else {
-            return nil
-        }
-        let box = CachedCGImageBox(image: decoded)
-        activeCache.setObject(box, forKey: cacheKey, cost: box.costBytes)
+        guard let url = fileURL(forAssetID: validID) else { return nil }
+        let maxPixelSize = tier.rawValue
+        let decoded: CGImage? = await Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled,
+                  let data = try? Self.readRegularFilePOSIX(at: url, maxBytes: Self.maxStoredThumbnailBytes) else {
+                return nil
+            }
+            return Self.decodeDisplayCGImage(from: data, maxPixelSize: maxPixelSize)
+        }.value
+        guard let decoded, !Task.isCancelled else { return nil }
+        await storeCachedCGImage(decoded, forKey: cacheKey, tier: tier)
         return decoded
     }
 
@@ -428,18 +503,24 @@ actor ScriptThumbnailStore {
     /// - Never deletes assets in `keeping` (all non-purged scripts including Recently Deleted) or `pinCounts`.
     /// - Immediately deletes unreferenced assets listed in `immediatePurgeIDs` (for NDA permanent purge).
     /// - Deletes other unreferenced `.jpg` files whose modification timestamp is older than `gracePeriodSeconds`.
+    /// - Sweeps stale `.thumb.*.tmp` and `dante-thumb-upload/` temp files older than 1 hour.
     @discardableResult
     func pruneUnreferencedAssets(
         keeping referencedIDs: Set<String>,
         immediatePurgeIDs: Set<String> = [],
         gracePeriodSeconds: TimeInterval = ScriptThumbnailStore.defaultGracePeriodSeconds,
-        now: Date = Date()
+        now: Date = Date(),
+        sweepStaleTempFiles: Bool = false
     ) -> Set<String> {
+        let staleTempCutoff = max(gracePeriodSeconds, 3600)
+        if sweepStaleTempFiles {
+            Self.sweepStaleTemporaryUploads(olderThan: staleTempCutoff, now: now)
+        }
         guard FileManager.default.fileExists(atPath: directoryURL.path) else { return [] }
         guard let contents = try? FileManager.default.contentsOfDirectory(
             at: directoryURL,
             includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles]
+            options: []
         ) else {
             return []
         }
@@ -447,15 +528,28 @@ actor ScriptThumbnailStore {
         let protected = referencedIDs.union(pinCounts.keys)
         var removed = Set<String>()
 
-        for item in contents where item.pathExtension.lowercased() == "jpg" {
+        for item in contents {
+            let values = try? item.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey])
+            guard values?.isRegularFile == true else { continue }
+
+            let name = item.lastPathComponent
+            if name.hasPrefix(".thumb.") && name.hasSuffix(".tmp") {
+                if let mtime = values?.contentModificationDate,
+                   now.timeIntervalSince(mtime) >= staleTempCutoff {
+                    try? FileManager.default.removeItem(at: item)
+                }
+                continue
+            }
+
+            guard item.pathExtension.lowercased() == "jpg" else { continue }
             let stem = item.deletingPathExtension().lastPathComponent
             guard let validID = ScriptPackaging.validatedThumbnailAssetID(stem) else { continue }
             guard !protected.contains(validID) else { continue }
 
             let isImmediate = immediatePurgeIDs.contains(validID)
             if !isImmediate && gracePeriodSeconds > 0 {
-                let mtime = (try? item.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-                if let mtime, now.timeIntervalSince(mtime) < gracePeriodSeconds {
+                if let mtime = values?.contentModificationDate,
+                   now.timeIntervalSince(mtime) < gracePeriodSeconds {
                     continue
                 }
             }
@@ -470,21 +564,46 @@ actor ScriptThumbnailStore {
         return removed
     }
 
+    private nonisolated static func sweepStaleTemporaryUploads(olderThan seconds: TimeInterval, now: Date) {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dante-thumb-upload", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: tempDir.path),
+              let items = try? FileManager.default.contentsOfDirectory(
+                at: tempDir,
+                includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
+                options: []
+              ) else {
+            return
+        }
+        for item in items {
+            let values = try? item.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey])
+            guard values?.isRegularFile == true else { continue }
+            if let mtime = values?.contentModificationDate,
+               now.timeIntervalSince(mtime) >= seconds {
+                try? FileManager.default.removeItem(at: item)
+            }
+        }
+    }
+
     private func ensureQuotaBeforeWriting(
         additionalBytes: Int64,
-        keepingReferencedIDs: Set<String>
+        keepingReferencedIDs: Set<String>?
     ) throws {
         var usage = diskUsageSummary()
-        if usage.assetCount + 1 > Self.maxStoredAssets || usage.totalBytes + additionalBytes > Self.maxDiskBytes {
-            _ = pruneUnreferencedAssets(
-                keeping: keepingReferencedIDs,
-                immediatePurgeIDs: [],
-                gracePeriodSeconds: 0
-            )
-            usage = diskUsageSummary()
+        if usage.assetCount + 1 > maxStoredAssetsLimit || usage.totalBytes + additionalBytes > maxDiskBytesLimit {
+            // Only prune unreferenced assets when the caller explicitly provided the live reference set,
+            // preventing accidental bulk eviction if a caller omits `keepingReferencedIDs`.
+            if let keepingReferencedIDs {
+                _ = pruneUnreferencedAssets(
+                    keeping: keepingReferencedIDs,
+                    immediatePurgeIDs: [],
+                    gracePeriodSeconds: 0
+                )
+                usage = diskUsageSummary()
+            }
         }
-        if usage.assetCount + 1 > Self.maxStoredAssets || usage.totalBytes + additionalBytes > Self.maxDiskBytes {
-            throw ScriptThumbnailError.storageQuotaExceeded(maxMB: Int(Self.maxDiskBytes / (1024 * 1024)))
+        if usage.assetCount + 1 > maxStoredAssetsLimit || usage.totalBytes + additionalBytes > maxDiskBytesLimit {
+            throw ScriptThumbnailError.storageQuotaExceeded(maxMB: max(1, Int(maxDiskBytesLimit / (1024 * 1024))))
         }
     }
 
@@ -611,7 +730,14 @@ actor ScriptThumbnailStore {
         let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
         guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary),
               let detectedType = CGImageSourceGetType(source) as String?,
-              detectedType == "public.jpeg" else {
+              detectedType == "public.jpeg",
+              CGImageSourceGetCount(source) > 0,
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.int64Value,
+              let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.int64Value,
+              w > 0, h > 0,
+              w <= Int64(maxStoredPixelDimension),
+              h <= Int64(maxStoredPixelDimension) else {
             return nil
         }
         let thumbOptions: [CFString: Any] = [
@@ -629,12 +755,13 @@ actor ScriptThumbnailStore {
 
     nonisolated static func readRegularFilePOSIX(at url: URL, maxBytes: Int) throws -> Data {
         #if canImport(Darwin)
-        let fd = url.withUnsafeFileSystemRepresentation { cPath -> Int32 in
-            guard let cPath else { return -1 }
-            return Darwin.open(cPath, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
+        let (fd, openErrno): (Int32, Int32) = url.withUnsafeFileSystemRepresentation { cPath in
+            guard let cPath else { return (-1, EINVAL) }
+            let opened = Darwin.open(cPath, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
+            return (opened, opened < 0 ? errno : 0)
         }
         guard fd >= 0 else {
-            switch errno {
+            switch openErrno {
             case ENOENT:
                 throw ScriptThumbnailError.fileNotFound
             case ELOOP, ENOTDIR, EISDIR:
@@ -661,14 +788,12 @@ actor ScriptThumbnailStore {
 
         let chunkSize = 65_536
         var buffer = [UInt8](repeating: 0, count: chunkSize)
-        var eagainRetries = 0
         while true {
             let bytesRead = buffer.withUnsafeMutableBytes { rawBuf -> Int in
                 guard let base = rawBuf.baseAddress else { return 0 }
                 return Darwin.read(fd, base, chunkSize)
             }
             if bytesRead > 0 {
-                eagainRetries = 0
                 if result.count + bytesRead > maxBytes {
                     throw ScriptThumbnailError.fileTooLarge(maxBytes: maxBytes)
                 }
@@ -678,10 +803,8 @@ actor ScriptThumbnailStore {
             } else {
                 let err = errno
                 if err == EINTR { continue }
-                if err == EAGAIN && eagainRetries < 50 {
-                    eagainRetries += 1
-                    usleep(10_000)
-                    continue
+                if err == EAGAIN {
+                    throw ScriptThumbnailError.nonRegularOrUnsafeFile
                 }
                 throw ScriptThumbnailError.decodeFailed
             }
@@ -709,6 +832,12 @@ actor ScriptThumbnailStore {
                 attributes: [.posixPermissions: 0o700]
             )
             try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            #if os(iOS)
+            try? FileManager.default.setAttributes(
+                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                ofItemAtPath: directory.path
+            )
+            #endif
             if excludeFromBackup {
                 var dirCopy = directory
                 var dirValues = URLResourceValues()
@@ -748,8 +877,8 @@ actor ScriptThumbnailStore {
                 }
             }
         }
-        if writeOK {
-            _ = Darwin.fsync(fd)
+        if writeOK && Darwin.fsync(fd) != 0 {
+            writeOK = false
         }
         Darwin.close(fd)
 

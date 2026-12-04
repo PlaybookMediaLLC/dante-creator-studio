@@ -8,6 +8,7 @@
 //  preserving 0pt vertical height regression on 840x540 compact macOS windows.
 //
 
+import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -26,6 +27,7 @@ struct ScriptPreProductionStripView: View {
     let palette: DantePalette
     let reduceMotion: Bool
     var packagingFocusRequestID: UUID? = nil
+    var onConsumePackagingFocusRequest: (() -> Void)? = nil
 
     let onCommitPackaging: (_ scriptID: UUID, _ packaging: ScriptPackaging?, _ immediateDiskWrite: Bool) -> Void
     let onPromoteTitle: (String) -> Void
@@ -42,6 +44,7 @@ struct ScriptPreProductionStripView: View {
 
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var isDropTargeted = false
+    @State private var localFocusRequestID: UUID? = nil
 
     private var strokeWidth: CGFloat {
         colorSchemeContrast == .increased ? 1.5 : 1
@@ -61,6 +64,7 @@ struct ScriptPreProductionStripView: View {
                 Spacer(minLength: 0)
                 HStack(spacing: 8) {
                     Button {
+                        localFocusRequestID = UUID()
                         if reduceMotion {
                             isPackagingExpanded = true
                         } else {
@@ -79,7 +83,7 @@ struct ScriptPreProductionStripView: View {
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
                         .background(
-                            isDropTargeted ? palette.accentSubtle.opacity(1.4) : palette.accentSubtle,
+                            isDropTargeted ? palette.accent.opacity(0.24) : palette.accentSubtle,
                             in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                         )
                         .overlay(
@@ -126,11 +130,11 @@ struct ScriptPreProductionStripView: View {
             .padding(.bottom, 2)
             .disabled(isDisabled)
             .opacity(isDisabled ? 0.65 : 1)
-            .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
-                PackagingDropHelperMac.handleImageDrop(
+            .onDrop(of: [.fileURL, .image], isTargeted: isDisabled ? .constant(false) : $isDropTargeted) { providers in
+                guard !isDisabled else { return false }
+                return PackagingDropHelperMac.handleImageDrop(
                     providers: providers,
                     onData: { data in
-                        isPackagingExpanded = true
                         onAttachThumbnailData(data)
                     },
                     onError: { message in
@@ -151,7 +155,11 @@ struct ScriptPreProductionStripView: View {
                     reduceMotion: reduceMotion,
                     isExpanded: $isPackagingExpanded,
                     showEmptyPrompt: true,
-                    focusRequestID: packagingFocusRequestID,
+                    focusRequestID: packagingFocusRequestID ?? localFocusRequestID,
+                    onConsumeFocusRequest: {
+                        localFocusRequestID = nil
+                        onConsumePackagingFocusRequest?()
+                    },
                     onCommitPackaging: onCommitPackaging,
                     onPromoteTitle: onPromoteTitle,
                     onAttachThumbnailURL: onAttachThumbnailURL,

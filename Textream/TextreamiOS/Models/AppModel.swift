@@ -86,6 +86,8 @@ final class AppModel {
     @ObservationIgnored private var lanSyncTask: Task<Void, Never>?
     @ObservationIgnored private var diskSaveTask: Task<Void, Never>?
     @ObservationIgnored private var launchThumbnailGCTask: Task<Void, Never>?
+    @ObservationIgnored private var thumbnailPruneTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingImmediateThumbnailPurges: Set<String> = []
     @ObservationIgnored private var thumbnailAttachGenerationByScriptID: [UUID: Int] = [:]
     @ObservationIgnored private var lastCloudSyncAttemptAt: Date?
 
@@ -675,6 +677,13 @@ final class AppModel {
         coordinator.isLiveSessionActiveProvider = { [weak self] in
             self?.isShowingSession ?? false
         }
+        coordinator.referencedThumbnailIDsProvider = { [weak self] in
+            guard let self else { return [] }
+            return ScriptSyncCoordinator.referencedThumbnailIDs(
+                in: self.allScripts,
+                includeRecentlyDeleted: true
+            )
+        }
 
         studioRemoteClient.onLANSyncBecameAvailable = { [weak self] in
             guard let self, self.lanSyncEnabled else { return }
@@ -703,7 +712,8 @@ final class AppModel {
                 )
                 _ = await self.thumbnailStore.pruneUnreferencedAssets(
                     keeping: keeping,
-                    immediatePurgeIDs: expiredThumbnailOrphans
+                    immediatePurgeIDs: expiredThumbnailOrphans,
+                    sweepStaleTempFiles: true
                 )
             }
         }
@@ -1118,7 +1128,11 @@ final class AppModel {
                     snippets: rawMerged.snippets
                 ) {
                 case .success(let sanitized):
-                    _ = applyMergedScripts(sanitized.scripts, hardDeletedIDs: [])
+                    _ = applyMergedScripts(
+                        sanitized.scripts,
+                        hardDeletedIDs: [],
+                        enqueueCloudThumbnailDeletes: true
+                    )
                     if let remoteSnippets = sanitized.snippets {
                         _ = applyMergedSnippets(remoteSnippets, enforceLANBounds: true)
                     }
@@ -1390,7 +1404,8 @@ final class AppModel {
     @discardableResult
     private func applyMergedScripts(
         _ incoming: [DanteScript],
-        hardDeletedIDs: Set<UUID>
+        hardDeletedIDs: Set<UUID>,
+        enqueueCloudThumbnailDeletes: Bool = false
     ) -> Bool {
         // Re-merge against live local scripts so edits typed during async I/O are never lost.
         let previousActive = activeScript
@@ -1445,7 +1460,7 @@ final class AppModel {
         if !droppedThumbnails.isEmpty {
             pruneUnreferencedThumbnails(
                 immediatePurgeIDs: purgedScriptThumbnails,
-                enqueueCloudDelete: false
+                enqueueCloudDelete: enqueueCloudThumbnailDeletes && !purgedScriptThumbnails.isEmpty
             )
         }
         if let active = visible.first(where: { $0.id == selectedScriptID }) {
@@ -1895,20 +1910,30 @@ final class AppModel {
         }
         thumbnailAttachGenerationByScriptID[scriptID, default: 0] &+= 1
         let generation = thumbnailAttachGenerationByScriptID[scriptID, default: 0]
+        // Exclude `scriptID` so replacing its sole-owned thumbnail still succeeds at the 500-asset quota ceiling.
         let keeping = ScriptSyncCoordinator.referencedThumbnailIDs(
-            in: allScripts,
+            in: allScripts.filter { $0.id != scriptID },
             includeRecentlyDeleted: true
         )
         let result = try await thumbnailStore.ingestImage(
             fromFileURL: url,
-            keepingReferencedIDs: keeping
+            keepingReferencedIDs: keeping,
+            pinAfterWrite: true
         )
-        return try finishThumbnailAttach(
-            result,
-            forScriptID: scriptID,
-            expectedGeneration: generation,
-            abortIfDeselected: abortIfDeselected
-        )
+        do {
+            let attached = try finishThumbnailAttach(
+                result,
+                forScriptID: scriptID,
+                expectedGeneration: generation,
+                abortIfDeselected: abortIfDeselected
+            )
+            await thumbnailStore.unpinAsset(result.assetID)
+            return attached
+        } catch {
+            await thumbnailStore.unpinAsset(result.assetID)
+            pruneUnreferencedThumbnails(immediatePurgeIDs: [result.assetID], enqueueCloudDelete: false)
+            throw error
+        }
     }
 
     @discardableResult
@@ -1924,19 +1949,28 @@ final class AppModel {
         thumbnailAttachGenerationByScriptID[scriptID, default: 0] &+= 1
         let generation = thumbnailAttachGenerationByScriptID[scriptID, default: 0]
         let keeping = ScriptSyncCoordinator.referencedThumbnailIDs(
-            in: allScripts,
+            in: allScripts.filter { $0.id != scriptID },
             includeRecentlyDeleted: true
         )
         let result = try await thumbnailStore.ingestImage(
             data: data,
-            keepingReferencedIDs: keeping
+            keepingReferencedIDs: keeping,
+            pinAfterWrite: true
         )
-        return try finishThumbnailAttach(
-            result,
-            forScriptID: scriptID,
-            expectedGeneration: generation,
-            abortIfDeselected: abortIfDeselected
-        )
+        do {
+            let attached = try finishThumbnailAttach(
+                result,
+                forScriptID: scriptID,
+                expectedGeneration: generation,
+                abortIfDeselected: abortIfDeselected
+            )
+            await thumbnailStore.unpinAsset(result.assetID)
+            return attached
+        } catch {
+            await thumbnailStore.unpinAsset(result.assetID)
+            pruneUnreferencedThumbnails(immediatePurgeIDs: [result.assetID], enqueueCloudDelete: false)
+            throw error
+        }
     }
 
     func removeThumbnail(fromScriptID targetScriptID: UUID? = nil) {
@@ -1955,9 +1989,14 @@ final class AppModel {
         guard let validID = ScriptPackaging.validatedThumbnailAssetID(assetID) else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
+            let keeping = ScriptSyncCoordinator.referencedThumbnailIDs(
+                in: self.allScripts,
+                includeRecentlyDeleted: true
+            )
             _ = await self.syncCoordinator.hydrateThumbnailIfNeeded(
                 assetID: validID,
-                enabled: self.iCloudSyncEnabled
+                enabled: self.iCloudSyncEnabled,
+                keepingReferencedIDs: keeping
             )
         }
     }
@@ -1980,14 +2019,12 @@ final class AppModel {
         guard isStillCurrent,
               isStillSelected,
               let existing = allScripts.first(where: { $0.id == scriptID && !$0.isDeleted }) else {
-            pruneUnreferencedThumbnails(immediatePurgeIDs: [result.assetID], enqueueCloudDelete: false)
             throw CancellationError()
         }
         let next = (existing.normalizedPackaging ?? ScriptPackaging())
             .withThumbnailAssetID(result.assetID)
             .normalizedOrNil()
         guard applyPackaging(forScriptID: scriptID, nextPackaging: next, immediateDiskWrite: true) else {
-            pruneUnreferencedThumbnails(immediatePurgeIDs: [result.assetID], enqueueCloudDelete: false)
             throw ScriptThumbnailError.writeFailed
         }
         thumbnailHydrationRevision &+= 1
@@ -2010,6 +2047,9 @@ final class AppModel {
             return false
         }
         guard allScripts[idx].normalizedPackaging != nextPackaging else {
+            if immediateDiskWrite && diskSaveTask != nil {
+                flushPendingDiskSave(includeFolders: false, includeSnippets: false)
+            }
             return true
         }
 
@@ -2070,20 +2110,33 @@ final class AppModel {
         immediatePurgeIDs: Set<String>,
         enqueueCloudDelete: Bool
     ) {
-        let keeping = ScriptSyncCoordinator.referencedThumbnailIDs(
+        let liveKeeping = ScriptSyncCoordinator.referencedThumbnailIDs(
             in: allScripts,
             includeRecentlyDeleted: true
         )
-        let unreferencedImmediate = immediatePurgeIDs.subtracting(keeping)
+        let unreferencedImmediate = immediatePurgeIDs.subtracting(liveKeeping)
         if enqueueCloudDelete && !unreferencedImmediate.isEmpty {
             syncCoordinator.enqueueCloudThumbnailDeletes(unreferencedImmediate)
         }
-        let store = thumbnailStore
-        Task {
-            _ = await store.pruneUnreferencedAssets(
-                keeping: keeping,
-                immediatePurgeIDs: unreferencedImmediate
-            )
+        pendingImmediateThumbnailPurges.formUnion(unreferencedImmediate)
+        guard thumbnailPruneTask == nil else { return }
+        thumbnailPruneTask = Task { @MainActor [weak self] in
+            defer { self?.thumbnailPruneTask = nil }
+            while let self {
+                let keepingNow = ScriptSyncCoordinator.referencedThumbnailIDs(
+                    in: self.allScripts,
+                    includeRecentlyDeleted: true
+                )
+                let batchPurges = self.pendingImmediateThumbnailPurges.subtracting(keepingNow)
+                self.pendingImmediateThumbnailPurges.removeAll()
+                _ = await self.thumbnailStore.pruneUnreferencedAssets(
+                    keeping: keepingNow,
+                    immediatePurgeIDs: batchPurges
+                )
+                if self.pendingImmediateThumbnailPurges.isEmpty {
+                    break
+                }
+            }
         }
     }
 
@@ -2427,6 +2480,7 @@ final class AppModel {
             diskSaveTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(350))
                 guard !Task.isCancelled, let self else { return }
+                self.diskSaveTask = nil
                 self.writeLibraryToStorage(includeFolders: includeFolders, includeSnippets: includeSnippets)
             }
         }

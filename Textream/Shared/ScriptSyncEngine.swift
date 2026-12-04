@@ -162,9 +162,18 @@ protocol ScriptSyncTransport: Sendable {
     func fetchAllSnippets() async throws -> [StudioSnippet]
     func push(snippets: [StudioSnippet]) async throws
     func fetchSnapshot() async throws -> ScriptLibrarySyncSnapshot
-    func pushThumbnails(assetIDs: Set<String>, thumbnailStore: ScriptThumbnailStore) async throws -> Set<String>
-    func fetchThumbnails(assetIDs: Set<String>, thumbnailStore: ScriptThumbnailStore) async throws -> Set<String>
+    func pushThumbnails(
+        assetIDs: Set<String>,
+        thumbnailStore: ScriptThumbnailStore,
+        forceVerify: Bool
+    ) async throws -> Set<String>
+    func fetchThumbnails(
+        assetIDs: Set<String>,
+        thumbnailStore: ScriptThumbnailStore,
+        keepingReferencedIDs: Set<String>?
+    ) async throws -> Set<String>
     func deleteOrphanedThumbnails(assetIDs: Set<String>) async throws -> Set<String>
+    func consumePendingCoordinatorStateReset() async -> Bool
 }
 
 extension ScriptSyncTransport {
@@ -195,9 +204,30 @@ extension ScriptSyncTransport {
         let snippets = try await fetchAllSnippets()
         return ScriptLibrarySyncSnapshot(scripts: scripts, folders: folders, snippets: snippets)
     }
-    func pushThumbnails(assetIDs: Set<String>, thumbnailStore: ScriptThumbnailStore) async throws -> Set<String> { [] }
-    func fetchThumbnails(assetIDs: Set<String>, thumbnailStore: ScriptThumbnailStore) async throws -> Set<String> { [] }
+    func pushThumbnails(
+        assetIDs: Set<String>,
+        thumbnailStore: ScriptThumbnailStore,
+        forceVerify: Bool
+    ) async throws -> Set<String> { [] }
+    func pushThumbnails(
+        assetIDs: Set<String>,
+        thumbnailStore: ScriptThumbnailStore
+    ) async throws -> Set<String> {
+        try await pushThumbnails(assetIDs: assetIDs, thumbnailStore: thumbnailStore, forceVerify: false)
+    }
+    func fetchThumbnails(
+        assetIDs: Set<String>,
+        thumbnailStore: ScriptThumbnailStore,
+        keepingReferencedIDs: Set<String>?
+    ) async throws -> Set<String> { [] }
+    func fetchThumbnails(
+        assetIDs: Set<String>,
+        thumbnailStore: ScriptThumbnailStore
+    ) async throws -> Set<String> {
+        try await fetchThumbnails(assetIDs: assetIDs, thumbnailStore: thumbnailStore, keepingReferencedIDs: nil)
+    }
     func deleteOrphanedThumbnails(assetIDs: Set<String>) async throws -> Set<String> { [] }
+    func consumePendingCoordinatorStateReset() async -> Bool { false }
 }
 
 /// Deterministic in-memory transport used by automated unit tests to simulate
@@ -218,6 +248,7 @@ final class InMemoryScriptSyncTransport: ScriptSyncTransport {
     var failingPushIDs: Set<UUID> = []
     var failingThumbnailPushIDs: Set<String> = []
     var failingThumbnailFetchIDs: Set<String> = []
+    var simulatedAccountOrZoneResetPending = false
     var onBeforeFetch: (() async -> Void)?
     var onBeforePush: (() -> Void)?
 
@@ -227,6 +258,8 @@ final class InMemoryScriptSyncTransport: ScriptSyncTransport {
     private(set) var snippetPushCallCount = 0
     private(set) var thumbnailPushCallCount = 0
     private(set) var thumbnailFetchCallCount = 0
+    private(set) var lastPushThumbnailsForceVerify = false
+    private(set) var lastFetchThumbnailsKeepingReferencedIDs: Set<String>?
     private(set) var pushedScriptBatches: [[DanteScript]] = []
     private(set) var lastPushedFolders: [DanteFolder] = []
     private(set) var lastPushedSnippets: [StudioSnippet] = []
@@ -461,40 +494,56 @@ final class InMemoryScriptSyncTransport: ScriptSyncTransport {
         }
     }
 
-    func pushThumbnails(assetIDs: Set<String>, thumbnailStore: ScriptThumbnailStore) async throws -> Set<String> {
+    func pushThumbnails(
+        assetIDs: Set<String>,
+        thumbnailStore: ScriptThumbnailStore,
+        forceVerify: Bool
+    ) async throws -> Set<String> {
         guard await isAvailable() else {
             throw NSError(domain: "DanteSync", code: 1, userInfo: [NSLocalizedDescriptionKey: "Sync offline"])
         }
         guard !assetIDs.isEmpty else { return [] }
         thumbnailPushCallCount += 1
+        lastPushThumbnailsForceVerify = forceVerify
         var pushed = Set<String>()
         for rawID in assetIDs.sorted() {
             guard let validID = ScriptPackaging.validatedThumbnailAssetID(rawID) else { continue }
             guard !failingThumbnailPushIDs.contains(validID) else { continue }
-            if thumbnailStorage[validID] != nil {
+            if !forceVerify, thumbnailStorage[validID] != nil {
                 pushed.insert(validID)
                 continue
             }
             if let data = await thumbnailStore.storedData(forAssetID: validID) {
                 thumbnailStorage[validID] = data
                 pushed.insert(validID)
+            } else if thumbnailStorage[validID] != nil {
+                pushed.insert(validID)
             }
         }
         return pushed
     }
 
-    func fetchThumbnails(assetIDs: Set<String>, thumbnailStore: ScriptThumbnailStore) async throws -> Set<String> {
+    func fetchThumbnails(
+        assetIDs: Set<String>,
+        thumbnailStore: ScriptThumbnailStore,
+        keepingReferencedIDs: Set<String>?
+    ) async throws -> Set<String> {
         guard await isAvailable() else {
             throw NSError(domain: "DanteSync", code: 1, userInfo: [NSLocalizedDescriptionKey: "Sync offline"])
         }
         guard !assetIDs.isEmpty else { return [] }
         thumbnailFetchCallCount += 1
+        lastFetchThumbnailsKeepingReferencedIDs = keepingReferencedIDs
         var fetched = Set<String>()
         for rawID in assetIDs.sorted() {
             guard let validID = ScriptPackaging.validatedThumbnailAssetID(rawID) else { continue }
             guard !failingThumbnailFetchIDs.contains(validID) else { continue }
             guard let data = thumbnailStorage[validID] else { continue }
-            if (try? await thumbnailStore.storeVerifiedRemoteBytes(data, expectedAssetID: validID)) != nil {
+            if (try? await thumbnailStore.storeVerifiedRemoteBytes(
+                data,
+                expectedAssetID: validID,
+                keepingReferencedIDs: keepingReferencedIDs
+            )) != nil {
                 fetched.insert(validID)
             }
         }
@@ -515,8 +564,14 @@ final class InMemoryScriptSyncTransport: ScriptSyncTransport {
         return removed
     }
 
+    func consumePendingCoordinatorStateReset() async -> Bool {
+        defer { simulatedAccountOrZoneResetPending = false }
+        return simulatedAccountOrZoneResetPending
+    }
+
     func resetAccountState() async {
         hasRegisteredSubscription = false
+        simulatedAccountOrZoneResetPending = false
         accountResetCount += 1
     }
 }
@@ -562,6 +617,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
     private var hasVerifiedThumbnailsZoneThisLaunch = false
     private var hasVerifiedSubscriptionThisLaunch = false
     private var hasVerifiedAccountThisLaunch = false
+    private var pendingCoordinatorStateReset = false
     private var cachedSystemFieldsByID: [UUID: Data] = [:]
     private var cachedSnippetSystemFieldsByID: [UUID: Data] = [:]
     private var cachedRemoteFoldersByID: [UUID: DanteFolder]
@@ -1019,11 +1075,17 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         }
     }
 
+    func consumePendingCoordinatorStateReset() async -> Bool {
+        defer { pendingCoordinatorStateReset = false }
+        return pendingCoordinatorStateReset
+    }
+
     func resetAccountState() async {
         hasVerifiedZoneThisLaunch = false
         hasVerifiedThumbnailsZoneThisLaunch = false
         hasVerifiedSubscriptionThisLaunch = false
         hasVerifiedAccountThisLaunch = false
+        pendingCoordinatorStateReset = false
         cachedSystemFieldsByID.removeAll()
         cachedSnippetSystemFieldsByID.removeAll()
         clearCachedFolders()
@@ -1032,6 +1094,8 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         defaults.removeObject(forKey: Self.didHydratePackagingDefaultsKey)
         if let container = containerIfEntitled() {
             await verifyAccountFingerprintIfNeeded(in: container)
+            // Coordinator already reset its own state immediately before calling `resetAccountState()`.
+            pendingCoordinatorStateReset = false
         }
     }
 
@@ -1052,6 +1116,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
                 hasVerifiedZoneThisLaunch = false
                 hasVerifiedThumbnailsZoneThisLaunch = false
                 hasVerifiedSubscriptionThisLaunch = false
+                pendingCoordinatorStateReset = true
             }
             defaults.set(digest, forKey: Self.accountFingerprintDefaultsKey)
             hasVerifiedAccountThisLaunch = true
@@ -1137,6 +1202,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         }
         if let packaging = script.normalizedPackaging,
            let packagingData = try? JSONEncoder().encode(packaging),
+           packagingData.count <= ScriptPackaging.maxCloudKitPackagingJSONBytes,
            let packagingJSON = String(data: packagingData, encoding: .utf8) {
             record["packagingJSON"] = packagingJSON as CKRecordValue
         } else {
@@ -1217,7 +1283,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         let activeHookVariantIndex = (record["activeHookVariantIndex"] as? NSNumber)?.intValue ?? 0
         let packaging: ScriptPackaging?
         if let packagingJSON = record["packagingJSON"] as? String,
-           packagingJSON.utf8.count <= 16_384,
+           packagingJSON.utf8.count <= ScriptPackaging.maxCloudKitPackagingJSONBytes,
            let data = packagingJSON.data(using: .utf8),
            let decoded = try? JSONDecoder().decode(ScriptPackaging.self, from: data) {
             packaging = decoded.normalizedOrNil()
@@ -1509,6 +1575,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
         defaults.removeObject(forKey: Self.didHydratePackagingDefaultsKey)
         hasVerifiedZoneThisLaunch = false
         hasVerifiedThumbnailsZoneThisLaunch = false
+        pendingCoordinatorStateReset = true
         cachedSystemFieldsByID.removeAll()
         cachedSnippetSystemFieldsByID.removeAll()
     }
@@ -1753,12 +1820,13 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
 
     func pushThumbnails(
         assetIDs: Set<String>,
-        thumbnailStore: ScriptThumbnailStore
+        thumbnailStore: ScriptThumbnailStore,
+        forceVerify: Bool
     ) async throws -> Set<String> {
         let validIDs = Set(assetIDs.compactMap { ScriptPackaging.validatedThumbnailAssetID($0) })
         guard !validIDs.isEmpty else { return [] }
-        let alreadyUploaded = validIDs.intersection(uploadedThumbnailAssetIDs)
-        let pending = validIDs.subtracting(uploadedThumbnailAssetIDs).sorted()
+        let alreadyUploaded = forceVerify ? Set<String>() : validIDs.intersection(uploadedThumbnailAssetIDs)
+        let pending = (forceVerify ? validIDs : validIDs.subtracting(uploadedThumbnailAssetIDs)).sorted()
         guard !pending.isEmpty else { return alreadyUploaded }
         guard let container = containerIfEntitled() else { return alreadyUploaded }
 
@@ -1837,6 +1905,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
                 atomically: false
             )
             var uploaded = Set<String>()
+            var zoneResetFailedIDs: [String] = []
             for (recordID, outcome) in result.saveResults {
                 guard let validID = ScriptPackaging.validatedThumbnailAssetID(recordID.recordName) else { continue }
                 switch outcome {
@@ -1850,10 +1919,25 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
                             continue
                         }
                         if Self.isZoneOrTokenResetError(ckError) {
-                            hasVerifiedThumbnailsZoneThisLaunch = false
+                            zoneResetFailedIDs.append(validID)
                             continue
                         }
                     }
+                }
+            }
+            if !zoneResetFailedIDs.isEmpty {
+                clearUploadedThumbnailIDs()
+                hasVerifiedThumbnailsZoneThisLaunch = false
+                if allowZoneRetry {
+                    try await ensureThumbnailsZoneExists(in: db)
+                    let retried = try await pushThumbnailBatch(
+                        zoneResetFailedIDs,
+                        in: db,
+                        thumbnailStore: thumbnailStore,
+                        allowSplit: false,
+                        allowZoneRetry: false
+                    )
+                    uploaded.formUnion(retried)
                 }
             }
             return uploaded
@@ -1878,6 +1962,7 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
                     return first.union(second)
                 }
                 if Self.isZoneOrTokenResetError(ckError), allowZoneRetry {
+                    clearUploadedThumbnailIDs()
                     hasVerifiedThumbnailsZoneThisLaunch = false
                     try await ensureThumbnailsZoneExists(in: db)
                     return try await pushThumbnailBatch(
@@ -1898,7 +1983,8 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
 
     func fetchThumbnails(
         assetIDs: Set<String>,
-        thumbnailStore: ScriptThumbnailStore
+        thumbnailStore: ScriptThumbnailStore,
+        keepingReferencedIDs: Set<String>?
     ) async throws -> Set<String> {
         let validIDs = Set(assetIDs.compactMap { ScriptPackaging.validatedThumbnailAssetID($0) })
         guard !validIDs.isEmpty else { return [] }
@@ -1944,7 +2030,8 @@ final class CloudKitScriptSyncTransport: ScriptSyncTransport {
                         guard let meta = Self.thumbnailAssetMetadata(from: record) else { continue }
                         if (try? await thumbnailStore.storeVerifiedRemoteFile(
                             at: meta.fileURL,
-                            expectedAssetID: meta.assetID
+                            expectedAssetID: meta.assetID,
+                            keepingReferencedIDs: keepingReferencedIDs
                         )) != nil {
                             fetched.insert(meta.assetID)
                             if uploadedThumbnailAssetIDs.insert(meta.assetID).inserted {
@@ -2144,6 +2231,7 @@ nonisolated struct SyncedScriptFingerprint: Codable, Equatable, Sendable {
 final class ScriptSyncCoordinator {
     private static let baselineDefaultsKey = "dante.cloudkit.syncedBaseline.v1"
     private static let pendingCloudThumbnailDeletesDefaultsKey = "dante.cloudkit.pendingThumbnailDeletes.v1"
+    private static let pendingThumbnailUploadsDefaultsKey = "dante.cloudkit.pendingThumbnailUploads.v1"
 
     private let transport: any ScriptSyncTransport
     private let baselineDefaults: UserDefaults?
@@ -2155,10 +2243,12 @@ final class ScriptSyncCoordinator {
     var onThumbnailsHydrated: ((Set<String>) -> Void)?
     var isLiveSessionActiveProvider: (() -> Bool)?
     var prioritizedScriptIDProvider: (() -> UUID?)?
+    var referencedThumbnailIDsProvider: (() -> Set<String>)?
 
     private var lastCloudBaselineByID: [UUID: SyncedScriptFingerprint]?
     private var pendingCloudThumbnailDeletes: Set<String>
-    private var pendingThumbnailUploadIDs: Set<String> = []
+    private var pendingThumbnailUploadIDs: Set<String>
+    private var inFlightHydrationTasks: [String: Task<Bool, Never>] = [:]
     private var activeTask: Task<[DanteScript], Never>?
     private var activeAuxiliarySyncTask: Task<Void, Never>?
     private var queuedSnapshotProvider: (@MainActor () -> [DanteScript])?
@@ -2175,6 +2265,7 @@ final class ScriptSyncCoordinator {
         self.thumbnailStore = thumbnailStore
         self.lastCloudBaselineByID = Self.loadBaseline(from: baselineDefaults)
         self.pendingCloudThumbnailDeletes = Self.loadPendingCloudThumbnailDeletes(from: baselineDefaults)
+        self.pendingThumbnailUploadIDs = Self.loadPendingThumbnailUploads(from: baselineDefaults)
     }
 
     static func makeDefault(thumbnailStore: ScriptThumbnailStore? = nil) -> ScriptSyncCoordinator {
@@ -2214,6 +2305,7 @@ final class ScriptSyncCoordinator {
     func registerSubscriptionIfNeeded(enabled: Bool) async {
         guard enabled else { return }
         guard await transport.availability() == .available else { return }
+        await applyPendingTransportResetIfNeeded()
         try? await transport.ensureSubscription()
     }
 
@@ -2222,9 +2314,9 @@ final class ScriptSyncCoordinator {
     func enqueueCloudThumbnailDeletes(_ assetIDs: Set<String>) {
         let validIDs = Set(assetIDs.compactMap { ScriptPackaging.validatedThumbnailAssetID($0) })
         guard !validIDs.isEmpty else { return }
-        let before = pendingCloudThumbnailDeletes.count
+        let before = pendingCloudThumbnailDeletes
         pendingCloudThumbnailDeletes.formUnion(validIDs)
-        if pendingCloudThumbnailDeletes.count != before {
+        if pendingCloudThumbnailDeletes != before {
             savePendingCloudThumbnailDeletes()
         }
     }
@@ -2233,10 +2325,18 @@ final class ScriptSyncCoordinator {
         pendingCloudThumbnailDeletes
     }
 
+    var pendingThumbnailUploadIDsSnapshot: Set<String> {
+        pendingThumbnailUploadIDs
+    }
+
     /// On-demand single-asset CloudKit hydration triggered by view appearance when a synced script's
-    /// thumbnail binary is not yet cached locally (`COR-3`, `PERF-2`).
+    /// thumbnail binary is not yet cached locally (`COR-3`, `PERF-2`). Coalesced per `assetID`.
     @discardableResult
-    func hydrateThumbnailIfNeeded(assetID: String, enabled: Bool) async -> Bool {
+    func hydrateThumbnailIfNeeded(
+        assetID: String,
+        enabled: Bool,
+        keepingReferencedIDs: Set<String>? = nil
+    ) async -> Bool {
         guard enabled,
               let thumbnailStore,
               let validID = ScriptPackaging.validatedThumbnailAssetID(assetID) else {
@@ -2248,15 +2348,47 @@ final class ScriptSyncCoordinator {
         if isLiveSessionActiveProvider?() == true {
             return false
         }
-        guard await transport.availability() == .available else {
+        if let existing = inFlightHydrationTasks[validID] {
+            return await existing.value
+        }
+        let task = Task { @MainActor [weak self] () -> Bool in
+            guard let self else { return false }
+            guard await self.transport.availability() == .available else {
+                return false
+            }
+            await self.applyPendingTransportResetIfNeeded()
+            let keptIDs = keepingReferencedIDs ?? self.referencedThumbnailIDsProvider?()
+            let fetched = (try? await self.transport.fetchThumbnails(
+                assetIDs: [validID],
+                thumbnailStore: thumbnailStore,
+                keepingReferencedIDs: keptIDs
+            )) ?? []
+            if fetched.contains(validID) {
+                self.onThumbnailsHydrated?(fetched)
+                return true
+            }
             return false
         }
-        let fetched = (try? await transport.fetchThumbnails(assetIDs: [validID], thumbnailStore: thumbnailStore)) ?? []
-        if fetched.contains(validID) {
-            onThumbnailsHydrated?(fetched)
-            return true
+        inFlightHydrationTasks[validID] = task
+        let outcome = await task.value
+        inFlightHydrationTasks.removeValue(forKey: validID)
+        return outcome
+    }
+
+    private func resetCoordinatorSyncMetadata() {
+        lastCloudBaselineByID = nil
+        lastHardDeletedIDs.removeAll()
+        pendingCloudThumbnailDeletes.removeAll()
+        pendingThumbnailUploadIDs.removeAll()
+        clearBaseline()
+        clearPendingCloudThumbnailDeletes()
+        clearPendingThumbnailUploads()
+    }
+
+    private func applyPendingTransportResetIfNeeded() async {
+        if await transport.consumePendingCoordinatorStateReset() {
+            resetCoordinatorSyncMetadata()
         }
-        return false
     }
 
     func handleAccountChanged() async {
@@ -2268,12 +2400,7 @@ final class ScriptSyncCoordinator {
         if let auxInFlight = activeAuxiliarySyncTask {
             await auxInFlight.value
         }
-        lastCloudBaselineByID = nil
-        lastHardDeletedIDs.removeAll()
-        pendingCloudThumbnailDeletes.removeAll()
-        pendingThumbnailUploadIDs.removeAll()
-        clearBaseline()
-        clearPendingCloudThumbnailDeletes()
+        resetCoordinatorSyncMetadata()
         await transport.resetAccountState()
     }
 
@@ -2518,6 +2645,10 @@ final class ScriptSyncCoordinator {
             return baseLocal
         }
 
+        // Propagate any cold-launch account switch detected inside `transport.availability()`
+        // BEFORE consulting `lastCloudBaselineByID`, `pendingCloudThumbnailDeletes`, or `pendingThumbnailUploadIDs`.
+        await applyPendingTransportResetIfNeeded()
+
         updateStatus(.syncing)
         var fetchedMerged: [DanteScript]? = nil
         do {
@@ -2536,6 +2667,9 @@ final class ScriptSyncCoordinator {
             } else {
                 changesResult = try await transport.fetchChanges()
             }
+
+            // Propagate any zone deletion / user reset detected during `fetchChanges()`.
+            await applyPendingTransportResetIfNeeded()
 
             // Re-read LIVE local scripts after the network await AND merge any prior
             // coalesced pass result so neither typing nor Pass-1 deltas are ever lost.
@@ -2589,14 +2723,19 @@ final class ScriptSyncCoordinator {
                 let toPush = Self.scriptsNeedingPush(merged: merged, cloudBaseline: baseline)
 
                 // Upload dirty thumbnails to `DanteThumbnailsZone` BEFORE pushing referencing script records (`COR-3`).
+                var failedThumbnailUploads = Set<String>()
                 if let thumbnailStore {
                     let retainedByMerged = Self.referencedThumbnailIDs(in: merged, includeRecentlyDeleted: true)
+                    let shouldForceVerify = changesResult.isFullSnapshot
+                        || !changesResult.deletedScriptIDs.isEmpty
+                        || changesResult.changedScripts.contains(where: { $0.isPermanentlyDeleted })
                     var uploadCandidates = Self.referencedThumbnailIDs(in: toPush, includeRecentlyDeleted: true)
                     uploadCandidates.formUnion(pendingThumbnailUploadIDs.intersection(retainedByMerged))
-                    if changesResult.isFullSnapshot {
+                    if shouldForceVerify {
                         // Self-healing re-upload if an offline peer still holds a locally cached shared thumbnail (`FAIL-1`).
                         uploadCandidates.formUnion(retainedByMerged)
                     }
+                    let beforePendingUploads = pendingThumbnailUploadIDs
                     if !uploadCandidates.isEmpty {
                         var locallyPresent = Set<String>()
                         for assetID in uploadCandidates {
@@ -2607,25 +2746,40 @@ final class ScriptSyncCoordinator {
                         if !locallyPresent.isEmpty {
                             let pushed = (try? await transport.pushThumbnails(
                                 assetIDs: locallyPresent,
-                                thumbnailStore: thumbnailStore
+                                thumbnailStore: thumbnailStore,
+                                forceVerify: shouldForceVerify
                             )) ?? []
                             let unpushed = locallyPresent.subtracting(pushed)
+                            failedThumbnailUploads = unpushed
                             pendingThumbnailUploadIDs.subtract(pushed)
                             pendingThumbnailUploadIDs.formUnion(unpushed)
                             if !pushed.isEmpty {
-                                let before = pendingCloudThumbnailDeletes.count
+                                let beforeDeletes = pendingCloudThumbnailDeletes
                                 pendingCloudThumbnailDeletes.subtract(pushed)
-                                if pendingCloudThumbnailDeletes.count != before {
+                                if pendingCloudThumbnailDeletes != beforeDeletes {
                                     savePendingCloudThumbnailDeletes()
                                 }
                             }
                         }
                     }
                     pendingThumbnailUploadIDs.formIntersection(retainedByMerged)
+                    if pendingThumbnailUploadIDs != beforePendingUploads {
+                        savePendingThumbnailUploads()
+                    }
                 }
 
-                if !toPush.isEmpty {
-                    let pushOutcome = try await transport.pushWithResult(scripts: toPush)
+                // Never push scripts whose locally-present thumbnail upload failed (`COR-3`); withhold
+                // them from push & baseline so they retry cleanly once the thumbnail reaches CloudKit.
+                let eligibleToPush = failedThumbnailUploads.isEmpty
+                    ? toPush
+                    : toPush.filter { script in
+                        guard let assetID = script.normalizedPackaging?.thumbnailAssetID else { return true }
+                        return !failedThumbnailUploads.contains(assetID)
+                    }
+                let withheldScriptForThumbnailFailure = eligibleToPush.count < toPush.count
+
+                if !eligibleToPush.isEmpty {
+                    let pushOutcome = try await transport.pushWithResult(scripts: eligibleToPush)
 
                     // Merge any server-winning .serverRecordChanged scripts back into our merged state
                     // so local state and baseline stay aligned with CloudKit.
@@ -2638,7 +2792,7 @@ final class ScriptSyncCoordinator {
                     }
 
                     if var updatedBaseline = lastCloudBaselineByID {
-                        for script in toPush where pushOutcome.savedIDs.contains(script.id) {
+                        for script in eligibleToPush where pushOutcome.savedIDs.contains(script.id) {
                             let canonical = serverWinnersByID[script.id] ?? script
                             updatedBaseline[script.id] = SyncedScriptFingerprint(script: canonical)
                         }
@@ -2651,6 +2805,11 @@ final class ScriptSyncCoordinator {
                     }
                 }
 
+                if withheldScriptForThumbnailFailure {
+                    updateStatus(.offline)
+                    return merged
+                }
+
                 // Prune expired (>30d) tombstones from CloudKit during foreground sync.
                 let now = Date()
                 let cutoff = now.addingTimeInterval(-30.0 * 86_400)
@@ -2659,6 +2818,7 @@ final class ScriptSyncCoordinator {
                     return deletedAt < cutoff
                 }
                 let expiredCloudIDs = expiredScripts.map(\.id)
+                let expiredCloudIDSet = Set(expiredCloudIDs)
                 if !expiredCloudIDs.isEmpty {
                     let expiredThumbnails = Self.referencedThumbnailIDs(in: expiredScripts, includeRecentlyDeleted: true)
                     if !expiredThumbnails.isEmpty {
@@ -2669,11 +2829,19 @@ final class ScriptSyncCoordinator {
 
                 // Reference-verified CloudKit orphan thumbnail deletion (`SEC-3`, `FAIL-1`):
                 // only runs once a full cloud baseline exists AND scrubbed scripts have already pushed.
+                // Exclude newly expired tombstones so their unreferenced thumbnails are eligible for cleanup.
+                let livePostPush = snapshotProvider()
+                let nonExpiredMerged = expiredCloudIDSet.isEmpty
+                    ? merged
+                    : merged.filter { !expiredCloudIDSet.contains($0.id) }
+                let nonExpiredLive = expiredCloudIDSet.isEmpty
+                    ? livePostPush
+                    : livePostPush.filter { !expiredCloudIDSet.contains($0.id) }
+                let allRetained = Self.referencedThumbnailIDs(in: nonExpiredMerged, includeRecentlyDeleted: true)
+                    .union(Self.referencedThumbnailIDs(in: nonExpiredLive, includeRecentlyDeleted: true))
+
                 if lastCloudBaselineByID != nil, !pendingCloudThumbnailDeletes.isEmpty {
-                    let retainedMerged = Self.referencedThumbnailIDs(in: merged, includeRecentlyDeleted: true)
-                    let retainedLive = Self.referencedThumbnailIDs(in: snapshotProvider(), includeRecentlyDeleted: true)
-                    let allRetained = retainedMerged.union(retainedLive)
-                    let beforeCount = pendingCloudThumbnailDeletes.count
+                    let beforeDeletes = pendingCloudThumbnailDeletes
                     pendingCloudThumbnailDeletes.subtract(allRetained)
                     if !pendingCloudThumbnailDeletes.isEmpty {
                         let deletedIDs = (try? await transport.deleteOrphanedThumbnails(
@@ -2681,7 +2849,7 @@ final class ScriptSyncCoordinator {
                         )) ?? []
                         pendingCloudThumbnailDeletes.subtract(deletedIDs)
                     }
-                    if pendingCloudThumbnailDeletes.count != beforeCount {
+                    if pendingCloudThumbnailDeletes != beforeDeletes {
                         savePendingCloudThumbnailDeletes()
                     }
                 }
@@ -2693,6 +2861,8 @@ final class ScriptSyncCoordinator {
                     if !activeReferenced.isEmpty {
                         let missing = await thumbnailStore.missingAssetIDs(among: activeReferenced)
                         if !missing.isEmpty {
+                            let keptForQuota = Self.referencedThumbnailIDs(in: merged, includeRecentlyDeleted: true)
+                                .union(Self.referencedThumbnailIDs(in: snapshotProvider(), includeRecentlyDeleted: true))
                             var hydratedTotal = Set<String>()
                             var remainingBudget = 16
                             var remainingMissing = missing
@@ -2702,7 +2872,8 @@ final class ScriptSyncCoordinator {
                                remainingMissing.contains(activeAsset) {
                                 let activeFetched = (try? await transport.fetchThumbnails(
                                     assetIDs: [activeAsset],
-                                    thumbnailStore: thumbnailStore
+                                    thumbnailStore: thumbnailStore,
+                                    keepingReferencedIDs: keptForQuota
                                 )) ?? []
                                 hydratedTotal.formUnion(activeFetched)
                                 remainingMissing.remove(activeAsset)
@@ -2726,7 +2897,8 @@ final class ScriptSyncCoordinator {
                                 if !prioritized.isEmpty {
                                     let batchFetched = (try? await transport.fetchThumbnails(
                                         assetIDs: Set(prioritized),
-                                        thumbnailStore: thumbnailStore
+                                        thumbnailStore: thumbnailStore,
+                                        keepingReferencedIDs: keptForQuota
                                     )) ?? []
                                     hydratedTotal.formUnion(batchFetched)
                                 }
@@ -2837,6 +3009,29 @@ final class ScriptSyncCoordinator {
 
     private func clearPendingCloudThumbnailDeletes() {
         baselineDefaults?.removeObject(forKey: Self.pendingCloudThumbnailDeletesDefaultsKey)
+    }
+
+    private static func loadPendingThumbnailUploads(from defaults: UserDefaults?) -> Set<String> {
+        guard let raw = defaults?.stringArray(forKey: pendingThumbnailUploadsDefaultsKey) else {
+            return []
+        }
+        return Set(raw.compactMap { ScriptPackaging.validatedThumbnailAssetID($0) })
+    }
+
+    private func savePendingThumbnailUploads() {
+        guard let baselineDefaults else { return }
+        if pendingThumbnailUploadIDs.isEmpty {
+            baselineDefaults.removeObject(forKey: Self.pendingThumbnailUploadsDefaultsKey)
+        } else {
+            baselineDefaults.set(
+                Array(pendingThumbnailUploadIDs).sorted(),
+                forKey: Self.pendingThumbnailUploadsDefaultsKey
+            )
+        }
+    }
+
+    private func clearPendingThumbnailUploads() {
+        baselineDefaults?.removeObject(forKey: Self.pendingThumbnailUploadsDefaultsKey)
     }
 
     private func updateStatus(_ next: ScriptSyncStatus) {
