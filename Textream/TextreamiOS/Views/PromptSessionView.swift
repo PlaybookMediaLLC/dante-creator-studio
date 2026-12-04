@@ -837,9 +837,10 @@ struct PromptSessionView: View {
                 SavedRecordingsGallery(
                     store: controller.captureController.savedRecordingsStore,
                     roughCutOptions: controller.configuration.roughCutOptions,
-                    fallbackLocaleIdentifier: controller.configuration.speechLocaleIdentifier,
-                    pronunciationDictionaryProvider: { [controller] in
-                        await MainActor.run { controller.configuration.pronunciationDictionary }
+                    fallbackLocaleIdentifier: controller.configuration.fallbackSpeechLocaleIdentifier
+                        ?? controller.configuration.speechLocaleIdentifier,
+                    pronunciationDictionaryProvider: { [weak controller] in
+                        await MainActor.run { controller?.configuration.pronunciationDictionary }
                     }
                 )
             case .inlineEdit:

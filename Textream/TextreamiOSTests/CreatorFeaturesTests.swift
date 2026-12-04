@@ -730,7 +730,7 @@ struct CreatorFeaturesTests {
         #expect(premiereDoc.language == "en-gb")
         #expect(premiereDoc.segments.flatMap(\.words).map(\.text) == ["Welcome", "to", "DanteFX", "in", "DaVinci", "Resolve!"])
 
-        // 3. Verify lazy TakeExportTransferable exports as UTType.json using async dictionary provider
+        // 3. Verify lazy TakeExportTransferable exports as UTType.json across all 3 transcript formats
         let transferable = store.exportTransferable(
             for: assetID,
             format: .transcriptJSON,
@@ -742,6 +742,54 @@ struct CreatorFeaturesTests {
         // Recorded locale ("en-GB") MUST beat ambient fallbackLocaleIdentifier ("fr-FR")
         #expect(transferredDoc.language == "en-GB")
         #expect(transferredDoc.segments.flatMap(\.words).contains { $0.word == "DanteFX" })
+
+        let fullTransferable = store.exportTransferable(
+            for: assetID,
+            format: .transcriptJSONFullTake,
+            fallbackLocaleIdentifier: "fr-FR",
+            pronunciationDictionaryProvider: { dictionary }
+        )
+        let exportedFullData = try await fullTransferable.exported(as: .json)
+        let transferredFullDoc = try decoder.decode(WordAlignedTranscriptDocument.self, from: exportedFullData)
+        #expect(transferredFullDoc.mode == .fullTake)
+        #expect(transferredFullDoc.wordCount == 7)
+
+        let premiereTransferable = store.exportTransferable(
+            for: assetID,
+            format: .premiereTranscriptJSON,
+            fallbackLocaleIdentifier: "fr-FR",
+            pronunciationDictionaryProvider: { dictionary }
+        )
+        let exportedPremiereData = try await premiereTransferable.exported(as: .json)
+        let transferredPremiereDoc = try decoder.decode(PremiereTranscriptDocument.self, from: exportedPremiereData)
+        #expect(transferredPremiereDoc.language == "en-gb")
+        #expect(transferredPremiereDoc.segments.flatMap(\.words).contains { $0.text == "DanteFX" })
+
+        // 4. Verify legacy unstamped iOS sidecar uses global fallbackLocaleIdentifier (never active script override)
+        let unstampedAssetID = "PHAsset/LEGACY-UNSTAMPED:L0/002"
+        store.remember(assetIdentifier: unstampedAssetID)
+        let unstampedRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Legacy Unstamped Take",
+            createdAt: Date(timeIntervalSince1970: 1_760_000_200),
+            durationSeconds: 2.0,
+            targetWPM: 150,
+            wordTimings: [WordTimingSample(wordIndex: 0, text: "Bonjour", startSeconds: 0.2, endSeconds: 0.8, passIndex: 0)],
+            markers: [],
+            scriptID: nil,
+            localeIdentifier: nil
+        )
+        store.saveTakeRecord(unstampedRecord, for: unstampedAssetID)
+        let unstampedTransferable = store.exportTransferable(
+            for: unstampedAssetID,
+            format: .premiereTranscriptJSON,
+            fallbackLocaleIdentifier: "fr-FR"
+        )
+        let unstampedPremiere = try decoder.decode(
+            PremiereTranscriptDocument.self,
+            from: try await unstampedTransferable.exported(as: .json)
+        )
+        #expect(unstampedPremiere.language == "fr-fr")
     }
 }
 

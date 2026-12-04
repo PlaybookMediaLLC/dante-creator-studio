@@ -294,7 +294,16 @@ struct SavedRecordingsGallery: View {
                                 .frame(minWidth: 44, minHeight: 44)
                                 .contentShape(Rectangle())
                         }
-                        .accessibilityLabel("Export preserved transcript")
+                        .accessibilityLabel(
+                            item.metadata.hasWordTimings
+                                ? "Export preserved transcript"
+                                : "Export preserved markers"
+                        )
+                        .accessibilityHint(
+                            item.metadata.hasWordTimings
+                                ? "Share exact-spelling Transcript JSON, captions, or timeline markers"
+                                : "Share timeline markers"
+                        )
                     }
                     Button(role: .destructive) {
                         store.removeOrphanedTranscript(assetIdentifier: item.assetIdentifier)
@@ -691,7 +700,12 @@ private struct SavedRecordingPlayer: View {
                                 }
                             }
                         } label: {
-                            Label("Export Timeline & Transcript", systemImage: "square.and.arrow.up")
+                            Label(
+                                hasRoughCut && hasTranscript
+                                    ? "Export Timeline & Transcript"
+                                    : (hasRoughCut ? "Export Rough Cut" : "Export Transcript JSON"),
+                                systemImage: "square.and.arrow.up"
+                            )
                         }
                         .disabled(
                             isPreparingEditor
@@ -699,7 +713,11 @@ private struct SavedRecordingPlayer: View {
                                 || editorRequest != nil
                                 || store.isEditing
                         )
-                        .accessibilityHint("Share Rough Cut timeline or exact-spelling Transcript JSON")
+                        .accessibilityHint(
+                            hasRoughCut && hasTranscript
+                                ? "Share Rough Cut timeline or exact-spelling Transcript JSON"
+                                : (hasRoughCut ? "Share Rough Cut timeline" : "Share exact-spelling Transcript JSON")
+                        )
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {

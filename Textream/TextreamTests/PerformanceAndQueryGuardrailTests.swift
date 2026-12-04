@@ -639,6 +639,10 @@ final class PerformanceAndQueryGuardrailTests: XCTestCase {
         XCTAssertGreaterThan(smallPremiereData.count, 1_000)
         XCTAssertGreaterThan(largeWordData.count, smallWordData.count * 5)
         XCTAssertGreaterThan(largePremiereData.count, smallPremiereData.count * 5)
+        let smallWordJSON = String(decoding: smallWordData, as: UTF8.self)
+        let largeWordJSON = String(decoding: largeWordData, as: UTF8.self)
+        XCTAssertTrue(smallWordJSON.contains("\"Apple\"") && smallWordJSON.contains("\"Term0\""))
+        XCTAssertTrue(largeWordJSON.contains("\"Apple\"") && largeWordJSON.contains("\"Term0\""))
 
         #if DEBUG
         let largeBudget = 4.00

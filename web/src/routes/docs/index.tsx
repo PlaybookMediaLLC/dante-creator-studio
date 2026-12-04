@@ -114,8 +114,8 @@ export function DocsPage() {
             </li>
             <li>
               <strong>Review (<code>⌘4</code>):</strong> inspect your Take
-              Summary, browse Recent Takes, and export markers, captions, and
-              auto-rough-cut timelines.
+              Summary, browse Recent Takes, and export markers, captions,
+              word-aligned JSON transcripts, and auto-rough-cut timelines.
             </li>
           </ul>
 

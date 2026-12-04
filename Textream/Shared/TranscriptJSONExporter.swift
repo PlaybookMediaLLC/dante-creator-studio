@@ -253,10 +253,12 @@ nonisolated enum PremiereLanguageCodeMapper {
         guard let primary = subtags.first else {
             return unknownCode
         }
+        // Only inspect script/region subtags before any 1-character BCP-47 extension/private-use singleton (e.g. `u`, `t`, `x`).
+        let coreSubtags = Array(subtags.dropFirst().prefix { $0.count > 1 })
 
         // Exact primary-region shortcut (e.g. `en-GB` -> `en-gb`, `pt-PT` -> `pt-pt`)
-        if subtags.count >= 2 {
-            let twoPart = "\(primary)-\(subtags[1])"
+        if let second = coreSubtags.first {
+            let twoPart = "\(primary)-\(second)"
             if supportedCodes.contains(twoPart) {
                 return twoPart
             }
@@ -264,10 +266,10 @@ nonisolated enum PremiereLanguageCodeMapper {
 
         // Chinese & Cantonese script/region mapping
         if primary == "zh" || primary == "cmn" || primary == "yue" {
-            if subtags.contains("hk") || primary == "yue" {
+            if coreSubtags.contains("hk") || primary == "yue" {
                 return "zh-hk"
             }
-            if subtags.contains("hant") || subtags.contains("tw") || subtags.contains("mo") {
+            if coreSubtags.contains("hant") || coreSubtags.contains("tw") || coreSubtags.contains("mo") {
                 return "cmn-hant"
             }
             return "cmn-hans"
@@ -275,12 +277,12 @@ nonisolated enum PremiereLanguageCodeMapper {
 
         // English UK vs US
         if primary == "en" {
-            return subtags.contains("gb") ? "en-gb" : "en-us"
+            return coreSubtags.contains("gb") ? "en-gb" : "en-us"
         }
 
         // Portuguese Portugal vs Brazil
         if primary == "pt" {
-            return subtags.contains("pt") && subtags.dropFirst().contains("pt") ? "pt-pt" : "pt-br"
+            return coreSubtags.contains("pt") ? "pt-pt" : "pt-br"
         }
 
         return primaryFallbackMap[primary] ?? unknownCode
@@ -415,13 +417,13 @@ nonisolated enum TranscriptJSONExporter {
             }
         }
 
-        // Clamp overlapping spans in clean-pass mode so Premiere Pro never ingests overlapping segments/words.
+        // Clamp overlapping spans unconditionally so Premiere Pro never ingests overlapping segments/words.
         var premiereSegments: [PremiereTranscriptDocument.Segment] = []
         premiereSegments.reserveCapacity(built.segments.count)
 
         for segIdx in built.segments.indices {
             let seg = built.segments[segIdx]
-            let nextSegStartMs: Int? = (options.mode.cleanPassOnly && segIdx + 1 < built.segments.count)
+            let nextSegStartMs: Int? = (segIdx + 1 < built.segments.count)
                 ? built.segments[segIdx + 1].startMs
                 : nil
 
@@ -432,15 +434,13 @@ nonisolated enum TranscriptJSONExporter {
             for wordIdx in seg.words.indices {
                 let w = seg.words[wordIdx]
                 var effectiveEndMs = w.endMs
-                if options.mode.cleanPassOnly {
-                    if wordIdx + 1 < seg.words.count {
-                        let nextWordStartMs = seg.words[wordIdx + 1].startMs
-                        if effectiveEndMs > nextWordStartMs {
-                            effectiveEndMs = max(w.startMs, nextWordStartMs)
-                        }
-                    } else if let nextSegStartMs, effectiveEndMs > nextSegStartMs {
-                        effectiveEndMs = max(w.startMs, nextSegStartMs)
+                if wordIdx + 1 < seg.words.count {
+                    let nextWordStartMs = seg.words[wordIdx + 1].startMs
+                    if effectiveEndMs > nextWordStartMs {
+                        effectiveEndMs = max(w.startMs, nextWordStartMs)
                     }
+                } else if let nextSegStartMs, effectiveEndMs > nextSegStartMs {
+                    effectiveEndMs = max(w.startMs, nextSegStartMs)
                 }
                 clampedSegEndMs = max(clampedSegEndMs, effectiveEndMs)
                 premiereWords.append(
@@ -490,11 +490,7 @@ nonisolated enum TranscriptJSONExporter {
         from record: TakeTranscriptRecord,
         options: TranscriptExportOptions = .default
     ) -> String {
-        if let data = try? exportWordAlignedJSONData(from: record, options: options),
-           let string = String(data: data, encoding: .utf8) {
-            return string + "\n"
-        }
-        return minimalWordAlignedFallbackJSON(mode: options.mode)
+        String(decoding: renderWordAlignedUTF8Data(from: record, options: options), as: UTF8.self)
     }
 
     static func exportPremiereProJSONData(
@@ -509,11 +505,7 @@ nonisolated enum TranscriptJSONExporter {
         from record: TakeTranscriptRecord,
         options: TranscriptExportOptions = .default
     ) -> String {
-        if let data = try? exportPremiereProJSONData(from: record, options: options),
-           let string = String(data: data, encoding: .utf8) {
-            return string + "\n"
-        }
-        return minimalPremiereFallbackJSON(defaultSpeaker: options.defaultSpeaker)
+        String(decoding: renderPremiereProUTF8Data(from: record, options: options), as: UTF8.self)
     }
 
     /// Direct UTF-8 `Data` serializer used by `TakeExportFormat.renderData` to avoid `Data -> String -> Data` copies.
@@ -644,7 +636,7 @@ nonisolated enum TranscriptJSONExporter {
             if let first = bucket.first, let previous = bucket.last, let activeSpeaker = bucketSpeaker {
                 let speakerChanged = activeSpeaker.id != wordSpeaker.id
                 let passChangedInFullTake = !options.mode.cleanPassOnly && word.passIndex != previous.passIndex
-                let pauseExceeded = (word.startMs - previous.endMs) >= pauseBreakMs
+                let pauseExceeded = (word.startMs - bucketMaxEndMs) >= pauseBreakMs
                 let previousEndedSentence = isEndOfSentence(previous.text)
                 let wordCountExceeded = bucket.count >= maxWordsPerSeg
                 let projectedDurationMs = max(bucketMaxEndMs, word.endMs) - first.startMs
@@ -780,9 +772,10 @@ nonisolated enum TranscriptJSONExporter {
 
     // MARK: - Bounded Token-Trie Custom PronunciationDictionary Canonicalizer (O(W) Worst Case)
 
-    private static let leadingWrapperChars: Set<Character> = Set("([{\"'“‘«（（「『")
-    private static let trailingWrapperChars: Set<Character> = Set(")]}\"'”’»,.!?;:—–…»。，、！？（）「」『』،؛؟")
+    private static let leadingWrapperChars: Set<Character> = Set("([{\"'“‘«（「『")
+    private static let trailingWrapperChars: Set<Character> = Set(")]}\"'”’»,.!?;:—–…。，、！？）」』،؛؟")
     private static let clausePunctuationChars: Set<Character> = Set(",.;:!?。，、！？；：،؛؟")
+    private static let maxActiveTrieBranches: Int = 8
 
     private nonisolated struct CanonicalTrieNode: Sendable {
         var children: [String: Int] = [:]
@@ -797,31 +790,31 @@ nonisolated enum TranscriptJSONExporter {
         let trail: String
     }
 
-    /// Generates progressive outer-wrapper-peeled candidates (raw-first) so `.NET`, `Inc.`, `Yahoo!`,
-    /// `Dante's`, and `(NVIDIA's),` all match cleanly without double-punctuation or false prose rewrites.
-    private static func peelCandidates(for token: String) -> [(key: String, decomposed: DecomposedToken)] {
-        guard !token.isEmpty else { return [] }
-        var start = token.startIndex
-        while start < token.endIndex, leadingWrapperChars.contains(token[start]) {
-            start = token.index(after: start)
-        }
-        guard start < token.endIndex else { return [] }
-        let lead = String(token[..<start])
+    private nonisolated struct ActiveTrieBranch: Sendable {
+        let nodeIdx: Int
+        let matched: [DecomposedToken]
+    }
 
-        var results: [(key: String, decomposed: DecomposedToken)] = []
+    private static func appendRightPeels(
+        token: String,
+        start: String.Index,
+        into results: inout [(key: String, decomposed: DecomposedToken)]
+    ) {
+        let lead = String(token[..<start])
         var end = token.endIndex
 
         // Step through progressive right-edge wrapper peeling (e.g. `inc.),` -> `inc.)` -> `inc.` -> `inc`)
         while true {
             let core = String(token[start..<end])
             let trail = String(token[end..<token.endIndex])
+            let lowerCore = core.lowercased()
             results.append((
-                key: core.lowercased(),
+                key: lowerCore,
                 decomposed: DecomposedToken(lead: lead, core: core, possessive: "", trail: trail)
             ))
 
-            // Possessive `'s` / `’s` fallback (only when core has >= 3 chars before suffix so `'s` alone doesn't match)
-            if core.count >= 3, (core.hasSuffix("'s") || core.hasSuffix("’s")) {
+            // Case-insensitive possessive `'s` / `’s` fallback (requires >= 1 char before the 2-char suffix)
+            if core.count >= 3, (lowerCore.hasSuffix("'s") || lowerCore.hasSuffix("’s")) {
                 let baseEnd = core.index(core.endIndex, offsetBy: -2)
                 let base = String(core[..<baseEnd])
                 let poss = String(core[baseEnd...])
@@ -840,12 +833,27 @@ nonisolated enum TranscriptJSONExporter {
             }
             break
         }
-        return results
     }
 
-    private static func hasLeadingWrapper(_ token: String) -> Bool {
-        guard let first = token.first else { return false }
-        return leadingWrapperChars.contains(first)
+    /// Generates progressive outer-wrapper-peeled candidates (raw-first) so `.NET`, `Inc.`, `Yahoo!`,
+    /// `Dante's`, `(G)I-DLE`, and `(NVIDIA's),` match cleanly without double-punctuation or false prose rewrites.
+    private static func peelCandidates(for token: String) -> [(key: String, decomposed: DecomposedToken)] {
+        guard !token.isEmpty else { return [] }
+        var start = token.startIndex
+        while start < token.endIndex, leadingWrapperChars.contains(token[start]) {
+            start = token.index(after: start)
+        }
+
+        var results: [(key: String, decomposed: DecomposedToken)] = []
+        // Raw-start peels first so canonical terms starting with wrapper chars (e.g. `(G)I-DLE`, `'N Sync`) match verbatim.
+        if start > token.startIndex {
+            appendRightPeels(token: token, start: token.startIndex, into: &results)
+        }
+        // Leading-wrapper-peeled candidates for ordinary wrapped tokens (e.g. `(NVIDIA's),`).
+        if start < token.endIndex {
+            appendRightPeels(token: token, start: start, into: &results)
+        }
+        return results
     }
 
     private static func hasUnownedClausePunctuation(_ trail: String) -> Bool {
@@ -871,9 +879,14 @@ nonisolated enum TranscriptJSONExporter {
         var maxDepth = 0
 
         for entry in entries {
-            let rawTokens = PromptMarkupParser.splitWordsWithRanges(entry.term).map(\.word)
-            guard !rawTokens.isEmpty,
-                  rawTokens.count <= PronunciationEntryLimits.maxSplitTermTokens else {
+            let splitTokens = PromptMarkupParser.splitWordsWithRanges(entry.term).map(\.word)
+            guard !splitTokens.isEmpty,
+                  splitTokens.count <= PronunciationEntryLimits.maxSplitTermTokens else {
+                continue
+            }
+            // Re-sanitize every dictionary token so decoded/mutated entries can never bypass word sanitization.
+            let rawTokens = splitTokens.map { sanitizeWordText($0) }
+            guard rawTokens.allSatisfy({ !$0.isEmpty }) else {
                 continue
             }
             var nodeIndex = 0
@@ -892,7 +905,7 @@ nonisolated enum TranscriptJSONExporter {
             // keep the first winning entry at any terminal node.
             if nodes[nodeIndex].terminalTokens == nil {
                 nodes[nodeIndex].terminalTokens = rawTokens
-                nodes[nodeIndex].terminalTermLength = entry.term.count
+                nodes[nodeIndex].terminalTermLength = rawTokens.reduce(0) { $0 + $1.count } + max(0, rawTokens.count - 1)
                 maxDepth = max(maxDepth, rawTokens.count)
             }
         }
@@ -907,88 +920,98 @@ nonisolated enum TranscriptJSONExporter {
             let firstPeels = peelCandidates(for: firstWord.text)
             guard !firstPeels.isEmpty else { continue }
 
-            // Walk the trie from any matching peel at `startIdx`, picking the longest valid span starting here.
-            var bestAtStart: CanonicalCandidateSpan? = nil
+            // Retain the best valid terminal per tokenCount starting at `startIdx` so global
+            // longest-term-first selection can still fall back to shorter non-overlapping matches.
+            var bestByTokenCount: [Int: CanonicalCandidateSpan] = [:]
+            var branches: [ActiveTrieBranch] = []
 
             for firstPeel in firstPeels {
                 guard let firstChild = nodes[0].children[firstPeel.key] else { continue }
-                var matchedDecomposed: [DecomposedToken] = [firstPeel.decomposed]
-                var nodeIdx = firstChild
-
-                if let termTokens = nodes[nodeIdx].terminalTokens {
+                if let termTokens = nodes[firstChild].terminalTokens, termTokens.count == 1 {
                     let replacement = firstPeel.decomposed.lead + termTokens[0] + firstPeel.decomposed.possessive + firstPeel.decomposed.trail
                     let span = CanonicalCandidateSpan(
                         startIdx: startIdx,
                         tokenCount: 1,
-                        termLength: nodes[nodeIdx].terminalTermLength,
+                        termLength: nodes[firstChild].terminalTermLength,
                         replacements: [replacement]
                     )
-                    if bestAtStart == nil || span.tokenCount > bestAtStart!.tokenCount || (span.tokenCount == bestAtStart!.tokenCount && span.termLength > bestAtStart!.termLength) {
-                        bestAtStart = span
+                    if let existing = bestByTokenCount[1] {
+                        if span.termLength > existing.termLength {
+                            bestByTokenCount[1] = span
+                        }
+                    } else {
+                        bestByTokenCount[1] = span
                     }
                 }
 
                 // Multi-word extension: block if first token carried unowned clause/sentence punctuation or possessive.
-                if !nodes[nodeIdx].children.isEmpty,
+                if !nodes[firstChild].children.isEmpty,
                    firstPeel.decomposed.possessive.isEmpty,
-                   !hasUnownedClausePunctuation(firstPeel.decomposed.trail) {
-                    var offset = 1
-                    while offset < maxDepth && (startIdx + offset) < count {
-                        let prevWord = words[startIdx + offset - 1]
-                        let nextWord = words[startIdx + offset]
+                   !hasUnownedClausePunctuation(firstPeel.decomposed.trail),
+                   branches.count < maxActiveTrieBranches {
+                    branches.append(ActiveTrieBranch(nodeIdx: firstChild, matched: [firstPeel.decomposed]))
+                }
+            }
 
-                        // Speaker barrier always applies; passIndex barrier applies in full-take mode;
-                        // pause barrier applies in clean-pass mode to prevent matching across distinct utterances.
-                        if nextWord.speaker.lowercased() != firstWord.speaker.lowercased() { break }
-                        if !cleanPassOnly && nextWord.passIndex != firstWord.passIndex { break }
-                        if cleanPassOnly && (nextWord.startMs - prevWord.endMs) >= pauseBreakMs { break }
-                        if hasLeadingWrapper(nextWord.text) { break }
+            var offset = 1
+            while !branches.isEmpty && offset < maxDepth && (startIdx + offset) < count {
+                let prevWord = words[startIdx + offset - 1]
+                let nextWord = words[startIdx + offset]
 
-                        let nextPeels = peelCandidates(for: nextWord.text)
-                        var matchedNext: (childIdx: Int, decomposed: DecomposedToken)? = nil
-                        for peel in nextPeels where peel.decomposed.lead.isEmpty {
-                            if let childIdx = nodes[nodeIdx].children[peel.key] {
-                                matchedNext = (childIdx, peel.decomposed)
-                                break
-                            }
-                        }
-                        guard let step = matchedNext else { break }
+                // Speaker barrier always applies; passIndex barrier applies in full-take mode;
+                // pause barrier applies in clean-pass mode to prevent matching across distinct utterances.
+                if nextWord.speaker.lowercased() != firstWord.speaker.lowercased() { break }
+                if !cleanPassOnly && nextWord.passIndex != firstWord.passIndex { break }
+                if cleanPassOnly && (nextWord.startMs - prevWord.endMs) >= pauseBreakMs { break }
 
-                        matchedDecomposed.append(step.decomposed)
-                        nodeIdx = step.childIdx
+                let nextPeels = peelCandidates(for: nextWord.text)
+                var nextBranches: [ActiveTrieBranch] = []
 
-                        if let termTokens = nodes[nodeIdx].terminalTokens,
-                           termTokens.count == matchedDecomposed.count {
+                for branch in branches {
+                    for peel in nextPeels where peel.decomposed.lead.isEmpty {
+                        guard let childIdx = nodes[branch.nodeIdx].children[peel.key] else { continue }
+                        var updated = branch.matched
+                        updated.append(peel.decomposed)
+
+                        if let termTokens = nodes[childIdx].terminalTokens,
+                           termTokens.count == updated.count {
                             var replacements: [String] = []
                             replacements.reserveCapacity(termTokens.count)
                             for j in 0..<termTokens.count {
-                                let d = matchedDecomposed[j]
+                                let d = updated[j]
                                 replacements.append(d.lead + termTokens[j] + d.possessive + d.trail)
                             }
                             let span = CanonicalCandidateSpan(
                                 startIdx: startIdx,
                                 tokenCount: termTokens.count,
-                                termLength: nodes[nodeIdx].terminalTermLength,
+                                termLength: nodes[childIdx].terminalTermLength,
                                 replacements: replacements
                             )
-                            if bestAtStart == nil
-                                || span.tokenCount > bestAtStart!.tokenCount
-                                || (span.tokenCount == bestAtStart!.tokenCount && span.termLength > bestAtStart!.termLength) {
-                                bestAtStart = span
+                            if let existing = bestByTokenCount[span.tokenCount] {
+                                if span.termLength > existing.termLength {
+                                    bestByTokenCount[span.tokenCount] = span
+                                }
+                            } else {
+                                bestByTokenCount[span.tokenCount] = span
                             }
                         }
 
-                        // Stop extending if this interior token carried unowned clause punctuation or possessive
-                        if !step.decomposed.possessive.isEmpty || hasUnownedClausePunctuation(step.decomposed.trail) {
-                            break
+                        // Stop extending this branch if the interior token carried unowned clause punctuation or possessive.
+                        if !nodes[childIdx].children.isEmpty,
+                           peel.decomposed.possessive.isEmpty,
+                           !hasUnownedClausePunctuation(peel.decomposed.trail),
+                           nextBranches.count < maxActiveTrieBranches {
+                            nextBranches.append(ActiveTrieBranch(nodeIdx: childIdx, matched: updated))
                         }
-                        offset += 1
                     }
                 }
+
+                branches = nextBranches
+                offset += 1
             }
 
-            if let best = bestAtStart {
-                candidates.append(best)
+            for span in bestByTokenCount.values {
+                candidates.append(span)
             }
         }
 
@@ -1018,7 +1041,7 @@ nonisolated enum TranscriptJSONExporter {
         }
     }
 
-    // MARK: - Allocation-Free Sentence End & Token Classification
+    // MARK: - Regex-Free Sentence End & Token Classification
 
     private static let eosClosingWrappers: Set<Character> = Set("\"'”’)]}」』】）》»")
     private static let eosTerminators: Set<Character> = Set(".!?。！？．؟।…")
@@ -1028,7 +1051,7 @@ nonisolated enum TranscriptJSONExporter {
         "inc.", "ltd.", "corp.", "co."
     ]
 
-    /// Pure-Swift allocation-free end-of-sentence detector exempting common titles & dotted acronyms (`Dr.`, `U.S.`).
+    /// Pure-Swift regex-free end-of-sentence detector exempting common titles & dotted acronyms (`Dr.`, `U.S.`).
     static func isEndOfSentence(_ token: String) -> Bool {
         guard !token.isEmpty else { return false }
         var end = token.endIndex

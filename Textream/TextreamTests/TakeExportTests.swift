@@ -1110,6 +1110,12 @@ final class TakeExportTests: XCTestCase {
             PronunciationEntry(term: "Inc.", localeIdentifier: "en-US", scope: .personal),
             PronunciationEntry(term: "Yahoo!", localeIdentifier: "en-US", scope: .personal),
             PronunciationEntry(term: "Dante's", localeIdentifier: "en-US", scope: .personal),
+            PronunciationEntry(term: "Alpha", localeIdentifier: "en-US", scope: .personal),
+            PronunciationEntry(term: "Alpha Beta", localeIdentifier: "en-US", scope: .personal),
+            PronunciationEntry(term: "Beta Gamma Delta", localeIdentifier: "en-US", scope: .personal),
+            PronunciationEntry(term: "Dante Studio", localeIdentifier: "en-US", scope: .personal),
+            PronunciationEntry(term: "Dante Studio's Pro", localeIdentifier: "en-US", scope: .personal),
+            PronunciationEntry(term: "(G)I-DLE", localeIdentifier: "en-US", scope: .personal),
         ]
         let dictForward = PronunciationDictionary(entries: entries)
         let dictReversed = PronunciationDictionary(entries: entries.reversed())
@@ -1141,13 +1147,25 @@ final class TakeExportTests: XCTestCase {
             // Comma clause barrier prevents merging "davinci, resolve"
             WordTimingSample(wordIndex: 15, text: "davinci,", startSeconds: 3.9, endSeconds: 4.1, passIndex: 1),
             WordTimingSample(wordIndex: 16, text: "resolve", startSeconds: 4.1, endSeconds: 4.3, passIndex: 1),
+            // Shorter non-overlapping fallback: "Beta Gamma Delta" beats "Alpha Beta", falling back to "Alpha"
+            WordTimingSample(wordIndex: 17, text: "alpha", startSeconds: 4.3, endSeconds: 4.5, passIndex: 1),
+            WordTimingSample(wordIndex: 18, text: "beta", startSeconds: 4.5, endSeconds: 4.7, passIndex: 1),
+            WordTimingSample(wordIndex: 19, text: "gamma", startSeconds: 4.7, endSeconds: 4.9, passIndex: 1),
+            WordTimingSample(wordIndex: 20, text: "delta", startSeconds: 4.9, endSeconds: 5.1, passIndex: 1),
+            // Multi-peel interior branching: non-terminal "Dante Studio's Pro" branch must not drop "Dante Studio" possessive
+            WordTimingSample(wordIndex: 21, text: "dante", startSeconds: 5.1, endSeconds: 5.3, passIndex: 1),
+            WordTimingSample(wordIndex: 22, text: "studio's", startSeconds: 5.3, endSeconds: 5.5, passIndex: 1),
+            WordTimingSample(wordIndex: 23, text: "workflow", startSeconds: 5.5, endSeconds: 5.7, passIndex: 1),
+            // Uppercase possessive & leading-wrapper canonical term
+            WordTimingSample(wordIndex: 24, text: "dantefx'S", startSeconds: 5.7, endSeconds: 5.9, passIndex: 1),
+            WordTimingSample(wordIndex: 25, text: "(g)i-dle,", startSeconds: 5.9, endSeconds: 6.1, passIndex: 1),
         ]
 
         let dictRecord = TakeTranscriptRecord(
             id: UUID(),
             scriptTitle: "Dictionary Canonicalization",
             createdAt: Date(timeIntervalSince1970: 1_700_000_000),
-            durationSeconds: 5.0,
+            durationSeconds: 7.0,
             targetWPM: 150,
             wordTimings: dictSamples,
             markers: [],
@@ -1175,8 +1193,39 @@ final class TakeExportTests: XCTestCase {
             "(NVIDIA's),",
             ".NET", "Inc.", "Yahoo!", "Dante's",
             "da", "vinci",
-            "davinci,", "resolve"
+            "davinci,", "resolve",
+            "Alpha", "Beta", "Gamma", "Delta",
+            "Dante", "Studio's", "workflow",
+            "DanteFX'S",
+            "(G)I-DLE,"
         ])
+
+        // Mutated/untrusted PronunciationEntry.term must still be sanitized before insertion into JSON
+        var mutatedEntry = PronunciationEntry(term: "CleanTerm", localeIdentifier: "en-US", scope: .personal)
+        mutatedEntry.term = "CleanTerm\u{202E}\u{0007}\u{2028}" + String(repeating: "\u{0301}", count: 25)
+        let untrustedDict = PronunciationDictionary(entries: [mutatedEntry])
+        let untrustedRec = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Untrusted Dictionary",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            durationSeconds: 1.0,
+            targetWPM: 150,
+            wordTimings: [
+                WordTimingSample(wordIndex: 0, text: "cleanterm" + String(repeating: "\u{0301}", count: 4), startSeconds: 0.1, endSeconds: 0.5, passIndex: 0)
+            ],
+            markers: [],
+            localeIdentifier: "en-US"
+        )
+        let sanitizedDictJSON = String(
+            decoding: try TranscriptJSONExporter.exportWordAlignedJSONData(
+                from: untrustedRec,
+                options: TranscriptExportOptions(pronunciationDictionary: untrustedDict)
+            ),
+            as: UTF8.self
+        )
+        XCTAssertFalse(sanitizedDictJSON.contains("\u{202E}"))
+        XCTAssertFalse(sanitizedDictJSON.contains("\u{0007}"))
+        XCTAssertFalse(sanitizedDictJSON.contains("\u{2028}"))
     }
 
     func testPremiereProStaticTranscriptV1StrictSchemaLanguageAndSpeakerValidation() throws {
@@ -1251,6 +1300,17 @@ final class TakeExportTests: XCTestCase {
             }
         }
 
+        // Direct buildPremiereDocument in .fullTake mode also clamps overlaps unconditionally
+        let fullTakePremiere = TranscriptJSONExporter.buildPremiereDocument(
+            from: record,
+            options: TranscriptExportOptions(mode: .fullTake)
+        )
+        for idx in 1..<fullTakePremiere.segments.count {
+            let prev = fullTakePremiere.segments[idx - 1]
+            let curr = fullTakePremiere.segments[idx]
+            XCTAssertGreaterThanOrEqual(curr.start + 0.0005, prev.start + prev.duration)
+        }
+
         // Verify exact decoded word values: duration 0.5, standalone punctuation type, and Host/HOST UUID match
         let decoded = try TranscriptJSONExporter.makeDecoder().decode(PremiereTranscriptDocument.self, from: data)
         XCTAssertEqual(decoded.segments[0].words[0].duration, 0.5, accuracy: 0.000001)
@@ -1258,7 +1318,7 @@ final class TakeExportTests: XCTestCase {
         XCTAssertEqual(decoded.segments[0].words[1].type, "punctuation")
         XCTAssertEqual(decoded.segments[0].speaker, decoded.segments[2].speaker)
 
-        // All 30 Adobe LanguageCode enum values + regional fallbacks + "??-??" unknown fallback
+        // All 30 Adobe LanguageCode enum values + regional/script/extension fallbacks + "??-??" unknown fallback
         XCTAssertEqual(PremiereLanguageCodeMapper.supportedCodes.count, 30)
         for code in PremiereLanguageCodeMapper.supportedCodes {
             if code == PremiereLanguageCodeMapper.unknownCode {
@@ -1268,12 +1328,21 @@ final class TakeExportTests: XCTestCase {
             }
         }
         XCTAssertEqual(PremiereLanguageCodeMapper.map("en-AU"), "en-us")
+        XCTAssertEqual(PremiereLanguageCodeMapper.map("en-Latn-US-x-gb"), "en-us")
+        XCTAssertEqual(PremiereLanguageCodeMapper.map("zh-Hans"), "cmn-hans")
+        XCTAssertEqual(PremiereLanguageCodeMapper.map("zh-Hant"), "cmn-hant")
+        XCTAssertEqual(PremiereLanguageCodeMapper.map("zh-CN"), "cmn-hans")
+        XCTAssertEqual(PremiereLanguageCodeMapper.map("zh-TW"), "cmn-hant")
         XCTAssertEqual(PremiereLanguageCodeMapper.map("zh-Hans-CN"), "cmn-hans")
         XCTAssertEqual(PremiereLanguageCodeMapper.map("zh-Hant-TW"), "cmn-hant")
         XCTAssertEqual(PremiereLanguageCodeMapper.map("zh-HK"), "zh-hk")
+        XCTAssertEqual(PremiereLanguageCodeMapper.map("pt"), "pt-br")
+        XCTAssertEqual(PremiereLanguageCodeMapper.map("pt-AO"), "pt-br")
         XCTAssertEqual(PremiereLanguageCodeMapper.map("pt-PT"), "pt-pt")
         XCTAssertEqual(PremiereLanguageCodeMapper.map("pt-BR"), "pt-br")
+        XCTAssertEqual(PremiereLanguageCodeMapper.map("no-NO"), "nb-no")
         XCTAssertEqual(PremiereLanguageCodeMapper.map("nb-NO"), "nb-no")
+        XCTAssertEqual(PremiereLanguageCodeMapper.map("tl-PH"), "fil-ph")
         XCTAssertEqual(PremiereLanguageCodeMapper.map("fil-PH"), "fil-ph")
         XCTAssertEqual(PremiereLanguageCodeMapper.map("tr-TR"), "tr-tr")
         XCTAssertEqual(PremiereLanguageCodeMapper.map("pl-PL"), "pl-pl")
@@ -1325,11 +1394,21 @@ final class TakeExportTests: XCTestCase {
         XCTAssertEqual(multiDoc.segments[0].speakerId, multiDoc.segments[2].speakerId)
         XCTAssertNotEqual(multiDoc.segments[0].speakerId, multiDoc.segments[1].speakerId)
 
-        // Verify metadata preservation across record transforms and KineticCaptionPlanner
+        // Verify metadata preservation across record transforms, estimatedRecord, and KineticCaptionPlanner
         let obsTagged = multiSpeakerRecord.withOBSOutputFilename("clip.mov").withScriptTitle("Renamed Podcast")
         XCTAssertEqual(obsTagged.localeIdentifier, "en-US")
         XCTAssertEqual(obsTagged.wordTimings.first?.speaker, "Host")
         XCTAssertEqual(obsTagged.wordTimings.first?.confidence ?? -1, 0.96, accuracy: 0.0001)
+
+        let localizedScript = DanteScript(
+            title: "Estimated Localized",
+            pages: ["Bonjour studio creators."],
+            targetWPM: 150,
+            localeIdentifier: "fr-FR"
+        )
+        let estimated = TakeTranscriptRecord.estimatedRecord(from: localizedScript)
+        XCTAssertEqual(estimated.scriptID, localizedScript.id)
+        XCTAssertEqual(estimated.localeIdentifier, "fr-FR")
 
         let kineticPlan = KineticCaptionPlanner.buildPlan(
             segments: [
@@ -1370,12 +1449,21 @@ final class TakeExportTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(cleanStarts[idx], cleanStarts[idx - 1])
         }
 
-        // 3. Legacy sidecar JSON without optional speaker / confidence / localeIdentifier decodes cleanly
-        let legacyJSON = """
+        // 3. Disk-level legacy sidecar JSON without speaker / confidence / localeIdentifier + mergeUpsert locale preservation
+        let legacyDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DanteLegacySidecar-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: legacyDir) }
+        let legacyPersistence = TakeHistoryPersistence(baseDirectoryURL: legacyDir)
+        let legacyID = try XCTUnwrap(UUID(uuidString: "22222222-3333-4444-5555-666666666666"))
+        let legacySidecarURL = legacyPersistence.sidecarPersistence.fileURL(
+            for: PersistedTakeEntry.canonicalSidecarKey(for: legacyID)
+        )
+        try FileManager.default.createDirectory(at: legacySidecarURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let legacyISOJSON = """
         {
-          "id": "22222222-3333-4444-5555-666666666666",
+          "id": "\(legacyID.uuidString)",
           "scriptTitle": "Legacy Sidecar",
-          "createdAt": 1700000000,
+          "createdAt": "2026-11-30T12:00:00Z",
           "durationSeconds": 4.0,
           "targetWPM": 150,
           "wordTimings": [
@@ -1384,13 +1472,46 @@ final class TakeExportTests: XCTestCase {
           "markers": []
         }
         """
-        let legacyRecord = try JSONDecoder().decode(TakeTranscriptRecord.self, from: Data(legacyJSON.utf8))
+        try Data(legacyISOJSON.utf8).write(to: legacySidecarURL)
+        let legacyRecord = try XCTUnwrap(legacyPersistence.loadRecord(for: legacyID))
         XCTAssertNil(legacyRecord.localeIdentifier)
         XCTAssertNil(legacyRecord.wordTimings.first?.speaker)
         XCTAssertNil(legacyRecord.wordTimings.first?.confidence)
         let legacyExport = TranscriptJSONExporter.buildWordAlignedDocument(from: legacyRecord)
         XCTAssertEqual(legacyExport.wordCount, 1)
         XCTAssertEqual(legacyExport.speakers.first?.name, "Speaker 1")
+
+        let upsertSummary = TakeSummary(
+            durationSeconds: 4.0,
+            averageWPM: 150,
+            targetWPM: 150,
+            spokenWordsCompleted: 1,
+            totalSpokenWords: 1,
+            completionRatio: 1.0,
+            retakeCount: 0,
+            longestPauseSeconds: 0.0
+        )
+        let stampedUpsert = TakeTranscriptRecord(
+            id: legacyID,
+            scriptTitle: "Upserted Take",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            durationSeconds: 4.0,
+            targetWPM: 150,
+            wordTimings: legacyRecord.wordTimings,
+            markers: [],
+            localeIdentifier: "es-ES"
+        )
+        let merged = TakeHistoryPersistence.mergeUpsert(
+            record: stampedUpsert,
+            summary: upsertSummary,
+            scriptID: nil,
+            obsAnchored: false,
+            obsOutputFilename: nil,
+            into: []
+        )
+        XCTAssertEqual(merged.effectiveRecord.localeIdentifier, "es-ES")
+        XCTAssertTrue(legacyPersistence.saveSidecar(merged.effectiveRecord, for: legacyID))
+        XCTAssertEqual(legacyPersistence.loadRecord(for: legacyID)?.localeIdentifier, "es-ES")
 
         // 4. Hostile inputs: NaN pass 1 must NOT clobber valid pass 0; non-finite/extreme timestamps clamp;
         //    control/RLO/line-separator/Zalgo characters sanitized; obsOutputFilename path NEVER leaks.
@@ -1415,8 +1536,10 @@ final class TakeExportTests: XCTestCase {
             obsOutputFilename: "/Users/victim/Desktop/../../../secret.mov",
             localeIdentifier: "en-US"
         )
-        let hostileWordJSON = try TranscriptJSONExporter.exportWordAlignedJSON(from: hostileRecord)
-        let hostilePremiereJSON = try TranscriptJSONExporter.exportPremiereProJSON(from: hostileRecord)
+        let hostileWordData = try TranscriptJSONExporter.exportWordAlignedJSONData(from: hostileRecord)
+        let hostilePremiereData = try TranscriptJSONExporter.exportPremiereProJSONData(from: hostileRecord)
+        let hostileWordJSON = String(decoding: hostileWordData, as: UTF8.self)
+        let hostilePremiereJSON = String(decoding: hostilePremiereData, as: UTF8.self)
         for payload in [hostileWordJSON, hostilePremiereJSON] {
             XCTAssertFalse(payload.contains("\u{0007}"))
             XCTAssertFalse(payload.contains("\u{202E}"))
@@ -1428,7 +1551,7 @@ final class TakeExportTests: XCTestCase {
 
         let hostileDoc = try TranscriptJSONExporter.makeDecoder().decode(
             WordAlignedTranscriptDocument.self,
-            from: Data(hostileWordJSON.utf8)
+            from: hostileWordData
         )
         let cleanHostileWords = hostileDoc.segments.flatMap(\.words)
         let survivorWord = try XCTUnwrap(cleanHostileWords.first { $0.wordIndex == 0 })
@@ -1560,7 +1683,7 @@ final class TakeExportTests: XCTestCase {
         XCTAssertEqual(persisted.record.localeIdentifier, "ko-KR")
         XCTAssertEqual(store.loadRecord(for: persisted.record.id)?.localeIdentifier, "ko-KR")
 
-        // 4. Constrained-width NSHostingView checks for TakesHistoryView (<= 396pt) & StudioTakeSummaryView (compact <= 278pt, full <= 384pt)
+        // 4. Non-tautological constrained-width NSHostingView checks (using maxWidth, not fixed width, so chip overflow fails)
         let worstCaseSummary = TakeSummary(
             durationSeconds: 9_171,
             averageWPM: 152,
@@ -1591,7 +1714,7 @@ final class TakeExportTests: XCTestCase {
                 roughCutSummary: worstCaseRoughCut,
                 compact: true
             )
-            .frame(width: 278)
+            .frame(maxWidth: 278)
         )
         compactSummaryHost.layoutSubtreeIfNeeded()
         XCTAssertLessThanOrEqual(compactSummaryHost.fittingSize.width, 278)
@@ -1607,7 +1730,7 @@ final class TakeExportTests: XCTestCase {
                 roughCutSummary: worstCaseRoughCut,
                 compact: false
             )
-            .frame(width: 384)
+            .frame(maxWidth: 384)
         )
         fullSummaryHost.layoutSubtreeIfNeeded()
         XCTAssertLessThanOrEqual(fullSummaryHost.fittingSize.width, 384)
@@ -1617,16 +1740,18 @@ final class TakeExportTests: XCTestCase {
         defer { uiDefaults?.removePersistentDomain(forName: uiSuiteName) }
         let isolatedSettings = NotchSettings(defaults: uiDefaults ?? .standard, notifyServices: false)
         _ = store.saveTake(record: sampleRecord, summary: worstCaseSummary, scriptID: scriptAID, obsAnchored: true)
-        let historyHost = NSHostingView(
+        let embeddedHistoryHost = NSHostingView(
             rootView: TakesHistoryView(
                 store: store,
                 settings: isolatedSettings,
                 scriptID: scriptAID,
                 scriptTitle: "Long Studio Episode Title",
+                presentationStyle: .embedded,
                 onRequestExport: { _, _, _, _, _ in }
             )
+            .frame(maxWidth: 396)
         )
-        historyHost.layoutSubtreeIfNeeded()
-        XCTAssertLessThanOrEqual(historyHost.fittingSize.width, 396)
+        embeddedHistoryHost.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(embeddedHistoryHost.fittingSize.width, 396)
     }
 }

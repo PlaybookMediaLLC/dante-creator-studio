@@ -570,7 +570,7 @@ class NotchOverlayController: NSObject {
             awaitingOBSStart: awaitingOBSStart,
             awaitingPreRoll: preRollDuration.isEnabled,
             initialMarkerKind: initialMarkerKind,
-            localeIdentifier: activeSessionSpeechLocaleIdentifier ?? settings.speechLocale
+            localeIdentifier: resolvedSpeechLocale
         )
 
         let screen: NSScreen
