@@ -273,6 +273,8 @@ final class SettingsModernizationTests: XCTestCase {
         settings.obsAutoStartTeleprompter = false
         settings.obsAutoStopTeleprompter = false
         settings.synthesisVoiceID = "af_bella"
+        settings.appleSynthesisVoiceID = "com.apple.voice.enhanced.en-US.Zoe"
+        settings.preferredSynthesisProvider = "apple"
         settings.synthesisSpeakingRate = 1.25
         settings.allowDirectorSpokenCues = true
         settings.screenCaptureCueDisclosureAccepted = true
@@ -325,6 +327,8 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertEqual(reloadedBeforeReset.rambleLocalLLMEndpoint, "http://192.168.1.44:11434/v1/chat/completions")
         XCTAssertEqual(reloadedBeforeReset.rambleLocalLLMModel, "qwen2.5:7b")
         XCTAssertEqual(reloadedBeforeReset.calibratedBaselineWPM, 176)
+        XCTAssertEqual(reloadedBeforeReset.appleSynthesisVoiceID, "com.apple.voice.enhanced.en-US.Zoe")
+        XCTAssertEqual(reloadedBeforeReset.preferredSynthesisProvider, "apple")
         XCTAssertEqual(reloadedBeforeReset.selectedCameraUID, "iphone-16-continuity")
         XCTAssertFalse(reloadedBeforeReset.framingPreviewShowCrosshair)
         XCTAssertFalse(reloadedBeforeReset.framingPreviewShowRuleOfThirds)
@@ -390,6 +394,8 @@ final class SettingsModernizationTests: XCTestCase {
         XCTAssertTrue(settings.obsAutoStartTeleprompter)
         XCTAssertTrue(settings.obsAutoStopTeleprompter)
         XCTAssertEqual(settings.synthesisVoiceID, "af_heart")
+        XCTAssertEqual(settings.appleSynthesisVoiceID, "")
+        XCTAssertEqual(settings.preferredSynthesisProvider, "automatic")
         XCTAssertEqual(settings.synthesisSpeakingRate, 1.0, accuracy: 0.001)
         XCTAssertFalse(settings.allowDirectorSpokenCues)
         XCTAssertFalse(settings.screenCaptureCueDisclosureAccepted)

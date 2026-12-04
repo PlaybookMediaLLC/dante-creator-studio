@@ -8,7 +8,10 @@
 //  - StageCueParser, PronunciationDictionary, DeliveryProfile, and TimedScrollSchedule parity on iOS
 //
 
+import AVFoundation
+import DanteSynthesisKit
 import Foundation
+import SwiftUI
 import Testing
 import UIKit
 @testable import TextreamiOS
@@ -341,4 +344,297 @@ struct PhaseBiOSTests {
         #expect(follower.activeSpeechAliases.isEmpty)
         #expect(follower.activeContextualTerms.isEmpty)
     }
+
+    // MARK: - #45 Audio Table-Read Rehearsal (iOS Capture Lockout, Route Policy, Streaming, Pooled Overlays, Swift 6 UI)
+
+    @Test
+    @MainActor
+    func audioRoutingCoordinatorCaptureLockoutAndStandaloneHeadphonePolicy() async {
+        let coord = AudioRoutingCoordinator()
+        coord.setMode(.playbackOnly)
+
+        var haltReasons: [String] = []
+        let token = coord.registerEmergencyHaltHandler { reason in
+            haltReasons.append(reason)
+        }
+        defer { coord.unregisterEmergencyHaltHandler(token) }
+
+        // Active capture recording locks out standalone Table Read AVAudioSession `.playback` (`SEC-3`, `TEST-3`)
+        coord.setCaptureRecordingActive(true)
+        let allowedDuringCapture = await coord.configureIOSPlaybackAudioSession(active: true)
+        #expect(allowedDuringCapture == false)
+
+        // Release capture recording -> standalone Table Read route policy allows headphone plug-in (`.newDeviceAvailable`)
+        // and halts ONLY on `.oldDeviceUnavailable` (unplug) while playback is active (`FAIL-3`)
+        coord.setCaptureRecordingActive(false)
+        haltReasons.removeAll()
+        _ = coord.beginSynthesisPlayback()
+        coord.handleAudioRouteChanged(iosRouteChangeReason: .newDeviceAvailable)
+        #expect(haltReasons.isEmpty)
+
+        coord.handleAudioRouteChanged(iosRouteChangeReason: .oldDeviceUnavailable)
+        #expect(haltReasons.count == 1)
+        coord.abortSynthesisPlaybackImmediately()
+    }
+
+    @Test
+    @MainActor
+    func tableReadIOSStreamingLiveWPMExternalReloadAndSwift6SharedUICompilation() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dante-ios-tr45-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let coord = AudioRoutingCoordinator()
+        let arbiter = SpeechResourceArbiter()
+        let mockEngine = PhaseBiOS45MockEngine()
+        let controller = TableReadController(
+            engine: mockEngine,
+            cache: NarrationSegmentCache(rootDirectory: tempDir),
+            routingCoordinator: coord,
+            arbiter: arbiter
+        )
+
+        var persistedWPM: Int?
+        controller.onTargetWPMChanged = { persistedWPM = $0 }
+
+        let scriptID = UUID()
+        controller.startTableRead(
+            scriptID: scriptID,
+            pages: ["# Intro\n\nWelcome **creators** [pause 1s] to Dante Studio."],
+            autoPlay: false,
+            targetWPM: 160,
+            activeHook: "Hook line for mobile rehearsal."
+        )
+        let deadline = Date().addingTimeInterval(3.0)
+        while (controller.lifecycle.isSynthesizing || controller.timeline == nil) && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(controller.timeline != nil)
+        #expect(controller.timeline?.segments.first?.pageIndex == SpeechSynthesisPlanner.activeHookPageIndex)
+        #expect(!controller.isPlayerEngineRunning)
+
+        // Live target WPM adjustment propagates to persistence callback
+        controller.adjustLiveTargetWPM(185, debounceNanoseconds: 10_000_000)
+        #expect(controller.lifecycle.targetWPM == 185)
+        #expect(persistedWPM == 185)
+
+        // External reload while paused invalidates cleanly without blocking sync (`SEC-6`)
+        controller.lifecycle.isPaused = true
+        controller.handleExternalReloadWhilePaused(
+            pages: ["Updated remotely from Mac."],
+            activeHook: "Hook line for mobile rehearsal."
+        )
+        #expect(controller.lifecycle.isExternalReloadStale)
+        #expect(controller.timeline?.isStale == true)
+
+        // Verify AppModel synthesis preferences round-trip cleanly with UserDefaults
+        let suiteName = "dante.ios.synthprefs.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let model = AppModel(defaults: defaults, filePersistence: nil)
+        defaults.set("com.apple.voice.premium.en-US.Zoe", forKey: "dante.ios.appleSynthesisVoiceID")
+        defaults.set("apple", forKey: "dante.ios.preferredSynthesisProvider")
+        #expect(model.refreshSynthesisPreferencesFromDefaults() == true)
+        #expect(model.refreshSynthesisPreferencesFromDefaults() == false)
+        #expect(model.appleSynthesisVoiceID == "com.apple.voice.premium.en-US.Zoe")
+        #expect(model.preferredSynthesisProvider == "apple")
+
+        // Verify all SharedSynthesis/UI views compile & instantiate cleanly under Swift 6 strict concurrency (`TEST-3`)
+        let dock = TableReadTransportBar(
+            tableRead: controller,
+            style: .compact,
+            localeIdentifier: "en-US",
+            preferredProvider: .constant("automatic"),
+            selectedKokoroVoiceID: .constant("af_heart"),
+            selectedAppleVoiceID: .constant(""),
+            isKeyboardFocused: false,
+            onStartRequested: {},
+            onRereadFromHere: {}
+        )
+        let panel = TableReadStudioPanel(
+            tableRead: controller,
+            pages: ["Hello iOS Studio."],
+            activeHook: nil,
+            localeIdentifier: "en-US",
+            canStart: true,
+            primaryButtonAccessibilityID: "iosRehearseTableReadButton",
+            preferredProvider: .constant("automatic"),
+            selectedKokoroVoiceID: .constant("af_heart"),
+            selectedAppleVoiceID: .constant(""),
+            onStartRequested: {},
+            onRereadFromHere: {},
+            onEditInWrite: { _, _ in }
+        )
+        let host = UIHostingController(rootView: VStack { dock; panel })
+        host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 640)
+        host.view.layoutIfNeeded()
+        #expect(host.view.frame.width == 390)
+    }
+
+    @Test
+    @MainActor
+    func iosNarrationSegmentCacheFileProtectionAndNonOwnerStopSafety() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dante-ios-cache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let cache = NarrationSegmentCache(rootDirectory: tempDir)
+
+        let meta = CachedSegmentAudio(
+            contentKey: "ios-protection-check",
+            sampleRateHz: 24_000,
+            pcmSampleCount: 240,
+            tokenIDs: nil,
+            predictedDurations: nil,
+            normalizedText: "Protected segment",
+            timingProvenance: .segmentEstimated,
+            droppedLeadingSilenceSamples: 0,
+            wordMarkers: [SpeechWordMarker(canonicalSampleOffset: 20, utf16Location: 0, utf16Length: 9)]
+        )
+        await cache.store(metadata: meta, pcmSamples: [Float](repeating: 0.02, count: 240))
+
+        // Verify directory and segment files exclude iCloud backup and carry iOS file protection
+        let dirValues = try tempDir.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        #expect(dirValues.isExcludedFromBackup == true)
+
+        let pcmURL = tempDir.appendingPathComponent("ios-protection-check.f32")
+        let metaURL = tempDir.appendingPathComponent("ios-protection-check.meta.json")
+        #expect(FileManager.default.fileExists(atPath: pcmURL.path))
+        #expect(FileManager.default.fileExists(atPath: metaURL.path))
+        let pcmValues = try pcmURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        let metaValues = try metaURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        #expect(pcmValues.isExcludedFromBackup == true)
+        #expect(metaValues.isExcludedFromBackup == true)
+        let pcmAttrs = try FileManager.default.attributesOfItem(atPath: pcmURL.path)
+        let metaAttrs = try FileManager.default.attributesOfItem(atPath: metaURL.path)
+        let expectedProtection = FileProtectionType.completeUntilFirstUserAuthentication
+        if let pcmProt = pcmAttrs[.protectionKey] as? FileProtectionType {
+            #expect(pcmProt == expectedProtection)
+        }
+        if let metaProt = metaAttrs[.protectionKey] as? FileProtectionType {
+            #expect(metaProt == expectedProtection)
+        }
+
+        // Calling stop() on an idle TableReadController that never owned iOS playback session must remain safe & idempotent
+        let coord = AudioRoutingCoordinator()
+        let arbiter = SpeechResourceArbiter()
+        let idleController = TableReadController(
+            engine: PhaseBiOS45MockEngine(),
+            cache: cache,
+            routingCoordinator: coord,
+            arbiter: arbiter
+        )
+        let recordingLease = try #require(arbiter.acquireLease(priority: .recording, label: "ios-camera-recording"))
+        idleController.stop()
+        #expect(arbiter.isRecordingOrLiveASRActive)
+        #expect(!idleController.lifecycle.isSessionVisible)
+        arbiter.releaseLease(recordingLease)
+    }
+
+    @Test
+    @MainActor
+    func bracketHighlightingTextEditorPooledOverlaysSurrogatePairAndOOBSafety() {
+        let sample = "Hello 👨‍👩‍👧‍👦 world! Welcome to Dante."
+        var boundText = sample
+        let editor = BracketHighlightingTextEditor(
+            text: Binding(get: { boundText }, set: { boundText = $0 }),
+            isFocused: .constant(false),
+            playbackHighlightRange: nil,
+            accessibilityLabel: "Script Editor",
+            accessibilityIdentifier: "testScriptEditor",
+            documentIdentity: "test-doc"
+        )
+        let coordinator = BracketHighlightingTextEditor.Coordinator(parent: editor)
+        let textView = UITextView(frame: CGRect(x: 0, y: 0, width: 360, height: 240))
+        textView.font = UIFont.preferredFont(forTextStyle: .body)
+        textView.text = sample
+        textView.selectedRange = NSRange(location: 3, length: 0)
+        textView.layoutIfNeeded()
+
+        let originalText = textView.textStorage.string
+        let originalSelection = textView.selectedRange
+
+        // Repeated highlight ticks reuse pooled UIViews without mutating textStorage or selectedRange (`PERF-6`)
+        coordinator.applyPlaybackTemporaryHighlight(to: textView, range: NSRange(location: 0, length: 5), increaseContrast: false)
+        let poolCountAfterFirst = coordinator.playbackOverlayViews.count
+        #expect(poolCountAfterFirst >= 1)
+
+        // Range splitting a UTF-16 emoji surrogate pair snaps cleanly via rangeOfComposedCharacterSequences without crashing
+        let nsSample = sample as NSString
+        let emojiRange = nsSample.range(of: "👨‍👩‍👧‍👦")
+        let splitSurrogate = NSRange(location: emojiRange.location, length: 1)
+        coordinator.applyPlaybackTemporaryHighlight(to: textView, range: splitSurrogate, increaseContrast: true)
+        #expect(coordinator.playbackOverlayViews.count <= max(2, poolCountAfterFirst + 1))
+
+        // Out-of-bounds range hides overlays safely instead of crashing
+        coordinator.applyPlaybackTemporaryHighlight(to: textView, range: NSRange(location: 999, length: 10), increaseContrast: false)
+        let allOverlaysHidden = coordinator.playbackOverlayViews.allSatisfy { $0.isHidden }
+        #expect(allOverlaysHidden)
+
+        // Clear highlight leaves textStorage and caret selection untouched
+        coordinator.applyPlaybackTemporaryHighlight(to: textView, range: nil, increaseContrast: false)
+        #expect(textView.textStorage.string == originalText)
+        #expect(textView.selectedRange == originalSelection)
+        coordinator.clearPlaybackOverlays()
+        #expect(coordinator.playbackOverlayViews.isEmpty)
+    }
+}
+
+private final class PhaseBiOS45MockEngine: SpeechSynthesisEngine, Sendable {
+    nonisolated let providerID: SpeechSynthesisProviderID = .appleSystemSpeech
+
+    func initialize() async throws {}
+
+    func capabilities() async -> SpeechSynthesisCapabilities {
+        SpeechSynthesisCapabilities(
+            providerID: .appleSystemSpeech,
+            supportedLocales: ["en-US"],
+            supportsCustomLexicon: true,
+            supportsPhonemeInput: false,
+            supportsSSML: false,
+            supportsPunctuationPauses: false,
+            supportsWordDurationTimings: false,
+            supportsIncrementalChunking: false,
+            nativeSampleRateHz: 24_000,
+            isOfflineReady: true,
+            fallbackReason: nil
+        )
+    }
+
+    func synthesize(_ request: SpeechSynthesisRequest) async throws -> SpeechSynthesisResult {
+        let samples = [Float](repeating: 0.04, count: 4_800)
+        let chunk = SpeechSynthesisChunk(
+            requestID: request.id,
+            chunkIndex: 0,
+            pcmSamples: samples,
+            sampleRateHz: 24_000,
+            normalizedText: request.input.rawText,
+            phonemes: nil,
+            droppedLeadingSilenceFrames: 0,
+            timingProvenance: .segmentEstimated,
+            isFinal: true
+        )
+        return SpeechSynthesisResult(
+            pcmSamples: samples,
+            sampleRateHz: 24_000,
+            channelCount: 1,
+            provider: .appleSystemSpeech,
+            modelRevision: "apple-avspeech-system-v2",
+            voiceID: request.voiceID,
+            chunks: [chunk],
+            timingProvenance: .segmentEstimated
+        )
+    }
+
+    nonisolated func synthesizeChunks(_ request: SpeechSynthesisRequest) -> BoundedSynthesisStream {
+        BoundedSynthesisStream(onCancel: {}) { continuation in
+            Task {
+                if let res = try? await self.synthesize(request), let first = res.chunks.first {
+                    continuation.yield(first)
+                }
+                continuation.finish()
+            }
+        }
+    }
+
+    nonisolated func cancel(requestID: UUID) {}
+    nonisolated func preempt(reason: PreemptionReason) {}
+    func unload() async {}
 }

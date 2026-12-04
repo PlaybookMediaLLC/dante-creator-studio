@@ -27,10 +27,6 @@ struct SpeechSynthesisSettingsView: View {
     @State private var showDeleteModelsConfirm = false
     @State private var showDeleteAllConfirm = false
 
-    private var kokoroVoices: [SpeechVoiceDescriptor] {
-        SpeechVoiceCatalog.kokoroEnglishVoices(from: modelManager.catalog)
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             SettingsPageHeader(
@@ -94,27 +90,27 @@ struct SpeechSynthesisSettingsView: View {
             // 2. Voice & Playback Defaults
             SettingsSection(
                 title: "Default voice & pacing",
-                subtitle: "Applies to Table-Read reference playback and Rehearsal Studio.",
+                subtitle: "Applies to Table Read and Rehearsal Studio. Table Read automatically uses each script's Target WPM.",
                 palette: palette
             ) {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Synthesis Voice")
+                            Text("Table Read Voice (100% Offline)")
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(palette.textPrimary)
-                            Text("Curated Apache-2.0 Kokoro English stock voices (zero voice cloning).")
+                            Text("Automatically picks your highest-quality installed offline Apple Neural voice (Premium/Enhanced) or downloaded Kokoro voice.")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(palette.textSecondary)
                         }
                         Spacer()
-                        Picker("Synthesis Voice", selection: $settings.synthesisVoiceID) {
-                            ForEach(kokoroVoices) { voice in
-                                Text("\(voice.displayName) · \(voice.accentLabel)").tag(voice.id)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: 240)
+                        SynthesisVoicePickerMenu(
+                            localeIdentifier: settings.speechLocale,
+                            preferredProvider: $settings.preferredSynthesisProvider,
+                            selectedKokoroVoiceID: $settings.synthesisVoiceID,
+                            selectedAppleVoiceID: $settings.appleSynthesisVoiceID,
+                            compact: false
+                        )
                     }
                     .padding(14)
 
@@ -122,10 +118,10 @@ struct SpeechSynthesisSettingsView: View {
 
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Reference Speaking Rate")
+                            Text("Reference Speaking Rate (Rehearsal & Voiceover)")
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(palette.textPrimary)
-                            Text("Target speed multiplier for synthetic read-throughs (0.75× – 1.50×).")
+                            Text("Fallback speed multiplier (0.75× – 1.50×). Table Read calibrates directly to each script's Target WPM (90 – 240 WPM).")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(palette.textSecondary)
                         }

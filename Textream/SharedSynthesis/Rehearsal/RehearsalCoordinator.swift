@@ -331,7 +331,7 @@ final class RehearsalCoordinator {
                 }
 
             case .sentenceShadowing:
-                let slices = StageCueParser.extractSpokenSlices(from: trimmed)
+                let slices = SpeechSynthesisPlanner.extractSpokenSlicesStrippingMarkup(from: trimmed)
                 for (sIdx, slice) in slices.enumerated() {
                     let units = SpeechSynthesisPlanner.splitIntoSentenceUnits(slice: slice)
                     for (uIdx, unit) in units.enumerated() {

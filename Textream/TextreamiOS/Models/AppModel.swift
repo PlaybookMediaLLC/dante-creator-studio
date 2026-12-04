@@ -66,6 +66,9 @@ final class AppModel {
         static let roughCutMinSilenceSeconds = "ios.roughCutMinSilenceSeconds"
         static let roughCutPrePadSeconds = "ios.roughCutPrePadSeconds"
         static let roughCutPostPadSeconds = "ios.roughCutPostPadSeconds"
+        static let synthesisVoiceID = "dante.ios.synthesisVoiceID"
+        static let appleSynthesisVoiceID = "dante.ios.appleSynthesisVoiceID"
+        static let preferredSynthesisProvider = "dante.ios.preferredSynthesisProvider"
     }
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -200,6 +203,38 @@ final class AppModel {
     }
     var showPhoneticHints: Bool {
         didSet { defaults.set(showPhoneticHints, forKey: Key.showPhoneticHints) }
+    }
+    var synthesisVoiceID: String {
+        didSet { defaults.set(synthesisVoiceID, forKey: Key.synthesisVoiceID) }
+    }
+    var appleSynthesisVoiceID: String {
+        didSet { defaults.set(appleSynthesisVoiceID, forKey: Key.appleSynthesisVoiceID) }
+    }
+    var preferredSynthesisProvider: String {
+        didSet { defaults.set(preferredSynthesisProvider, forKey: Key.preferredSynthesisProvider) }
+    }
+    /// Monotonically increments whenever an external linked-file reload updates the active script (`#45`, `SEC-6`).
+    var externalReloadRevision: Int = 0
+    /// Synchronizes cached synthesis voice/provider properties after `@AppStorage` edits in SettingsView.
+    @discardableResult
+    func refreshSynthesisPreferencesFromDefaults() -> Bool {
+        var didChange = false
+        let latestVoice = defaults.string(forKey: Key.synthesisVoiceID) ?? "af_heart"
+        if synthesisVoiceID != latestVoice {
+            synthesisVoiceID = latestVoice
+            didChange = true
+        }
+        let latestAppleVoice = defaults.string(forKey: Key.appleSynthesisVoiceID) ?? ""
+        if appleSynthesisVoiceID != latestAppleVoice {
+            appleSynthesisVoiceID = latestAppleVoice
+            didChange = true
+        }
+        let latestProvider = defaults.string(forKey: Key.preferredSynthesisProvider) ?? "automatic"
+        if preferredSynthesisProvider != latestProvider {
+            preferredSynthesisProvider = latestProvider
+            didChange = true
+        }
+        return didChange
     }
     var pronunciationDictionary: PronunciationDictionary {
         pronunciationStore.dictionary
@@ -563,6 +598,9 @@ final class AppModel {
         }
         speakabilityIncludePronunciationHints = defaults.object(forKey: Key.speakabilityIncludePronunciationHints) as? Bool ?? false
         showPhoneticHints = defaults.object(forKey: Key.showPhoneticHints) as? Bool ?? true
+        synthesisVoiceID = defaults.string(forKey: Key.synthesisVoiceID) ?? "af_heart"
+        appleSynthesisVoiceID = defaults.string(forKey: Key.appleSynthesisVoiceID) ?? ""
+        preferredSynthesisProvider = defaults.string(forKey: Key.preferredSynthesisProvider) ?? "automatic"
         iCloudSyncEnabled = defaults.object(forKey: Key.iCloudSyncEnabled) as? Bool ?? true
         lanSyncEnabled = defaults.object(forKey: Key.lanSyncEnabled) as? Bool ?? true
         preRollCountdown = PreRollCountdownDuration(
@@ -2059,6 +2097,7 @@ final class AppModel {
                 script = nextText
                 isSynchronizingLibrary = false
             }
+            externalReloadRevision &+= 1
         }
 
         persistLibrary(triggerSync: true, immediateDiskWrite: true)

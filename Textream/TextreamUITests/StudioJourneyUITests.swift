@@ -73,4 +73,29 @@ final class StudioJourneyUITests: XCTestCase {
 
         app.terminate()
     }
+
+    func testJ9TableReadRehearsePanelAndStageNavigationSmoke() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-DanteSkipOnboarding", "-DanteClassicMode", "-DanteInitialStage", "rehearse"]
+        app.launch()
+
+        let mainWindow = app.windows.firstMatch
+        XCTAssertTrue(mainWindow.waitForExistence(timeout: 12), "Main Studio window should appear in Rehearse stage")
+
+        // Rehearse primary home embeds TableReadStudioPanel with stable identifier (`#45`, `SIMP-5`)
+        let tableReadButton = app.buttons["macRehearseTableReadButton"]
+        XCTAssertTrue(tableReadButton.waitForExistence(timeout: 8), "Rehearse Table Read primary button should exist")
+
+        // Switch Rehearse -> Write -> Film cleanly without crashing
+        let writeStageButton = app.buttons["macStudioStage_write"]
+        if writeStageButton.waitForExistence(timeout: 4) {
+            writeStageButton.click()
+        }
+        let filmStageButton = app.buttons["macStudioStage_film"]
+        if filmStageButton.waitForExistence(timeout: 4) {
+            filmStageButton.click()
+        }
+
+        app.terminate()
+    }
 }
