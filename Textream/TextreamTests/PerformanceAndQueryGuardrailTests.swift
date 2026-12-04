@@ -551,7 +551,7 @@ final class PerformanceAndQueryGuardrailTests: XCTestCase {
         )
     }
 
-    // MARK: - 7. Audio Table-Read Performance & Memory Guardrails (`#45`, `PERF-1`, `PERF-2`, `PERF-5`, `TEST-4`)
+    // MARK: - 10. Audio Table-Read Performance & Memory Guardrails (`#45`, `PERF-1`, `PERF-2`, `PERF-5`, `TEST-4`)
 
     @MainActor
     func testTableReadPlanner10kWordsBinarySearchSlidingWindow24MBAndObservableClockIsolation() throws {
@@ -696,5 +696,117 @@ final class PerformanceAndQueryGuardrailTests: XCTestCase {
             controller.clock.currentSeconds = Double(tick) / 30.0
         }
         XCTAssertFalse(lifecycleInvalidated, "30 Hz clock updates must NEVER invalidate TableReadLifecycleState observers")
+    }
+
+    // MARK: - 9. TranscriptJSONExporter O(N log N + W) Throughput & Shared-Prefix Trie Scaling Guardrail (#59)
+
+    @MainActor
+    func testTranscriptJSONExporterThroughputAndLinearScaling() {
+        let scriptID = UUID()
+        // Adversarial 2,000-entry dictionary where every multi-word entry shares the first token "Apple"
+        // to prove bounded token-trie canonicalization stays O(W) instead of O(W * D).
+        let adversarialEntries: [PronunciationEntry] = (0..<PronunciationEntryLimits.maxDictionaryEntries).map { idx in
+            PronunciationEntry(
+                term: "Apple Term\(idx)",
+                localeIdentifier: "en-US",
+                scope: idx % 10 == 0 ? .project(scriptID) : .personal
+            )
+        }
+        let dictionary = PronunciationDictionary(entries: adversarialEntries)
+
+        func makeRecord(wordCount: Int) -> TakeTranscriptRecord {
+            var timings: [WordTimingSample] = []
+            timings.reserveCapacity(wordCount + wordCount / 10)
+            var t: Double = 0.2
+            var pass = 0
+            for i in 0..<wordCount {
+                if i > 0 && i % 40 == 0 {
+                    timings.append(WordTimingSample(
+                        wordIndex: i,
+                        text: "stumble",
+                        startSeconds: t,
+                        endSeconds: t + 0.25,
+                        passIndex: pass
+                    ))
+                    t += 0.4
+                    pass += 1
+                }
+                let wordText: String
+                if i % 6 == 0 {
+                    wordText = "apple"
+                } else if i % 6 == 1 {
+                    wordText = "term\((i / 6) % 200)"
+                } else if i % 14 == 13 {
+                    wordText = "sentence\(i % 50)."
+                } else {
+                    wordText = "token\(i % 97)"
+                }
+                timings.append(WordTimingSample(
+                    wordIndex: i,
+                    text: wordText,
+                    startSeconds: t,
+                    endSeconds: t + 0.28,
+                    passIndex: pass
+                ))
+                t += 0.30
+            }
+            return TakeTranscriptRecord(
+                id: UUID(),
+                scriptTitle: "Transcript Scaling \(wordCount)w",
+                createdAt: Date(timeIntervalSince1970: 1_760_000_000),
+                durationSeconds: t + 1.0,
+                targetWPM: 150,
+                wordTimings: timings,
+                markers: [TakeMarker(kind: .chapter, timestampSeconds: 0.0, label: "Opening", wordIndex: 0)],
+                scriptID: scriptID,
+                localeIdentifier: "en-US"
+            )
+        }
+
+        let smallRecord = makeRecord(wordCount: 2_000)
+        let largeRecord = makeRecord(wordCount: 20_000)
+        let cleanOptions = TranscriptExportOptions(
+            mode: .cleanPass,
+            pronunciationDictionary: dictionary,
+            prettyPrinted: false
+        )
+
+        // Warmup run to avoid one-time Swift/Foundation initialization noise
+        _ = TranscriptJSONExporter.renderWordAlignedUTF8Data(from: smallRecord, options: cleanOptions)
+
+        let smallStart = CFAbsoluteTimeGetCurrent()
+        let smallWordData = TranscriptJSONExporter.renderWordAlignedUTF8Data(from: smallRecord, options: cleanOptions)
+        let smallPremiereData = TranscriptJSONExporter.renderPremiereProUTF8Data(from: smallRecord, options: cleanOptions)
+        let smallElapsed = max(0.001, CFAbsoluteTimeGetCurrent() - smallStart)
+
+        let largeStart = CFAbsoluteTimeGetCurrent()
+        let largeWordData = TranscriptJSONExporter.renderWordAlignedUTF8Data(from: largeRecord, options: cleanOptions)
+        let largePremiereData = TranscriptJSONExporter.renderPremiereProUTF8Data(from: largeRecord, options: cleanOptions)
+        let largeElapsed = CFAbsoluteTimeGetCurrent() - largeStart
+
+        XCTAssertGreaterThan(smallWordData.count, 1_000)
+        XCTAssertGreaterThan(smallPremiereData.count, 1_000)
+        XCTAssertGreaterThan(largeWordData.count, smallWordData.count * 5)
+        XCTAssertGreaterThan(largePremiereData.count, smallPremiereData.count * 5)
+        let smallWordJSON = String(decoding: smallWordData, as: UTF8.self)
+        let largeWordJSON = String(decoding: largeWordData, as: UTF8.self)
+        XCTAssertTrue(smallWordJSON.contains("\"Apple\"") && smallWordJSON.contains("\"Term0\""))
+        XCTAssertTrue(largeWordJSON.contains("\"Apple\"") && largeWordJSON.contains("\"Term0\""))
+
+        #if DEBUG
+        let largeBudget = 4.00
+        #else
+        let largeBudget = 1.25
+        #endif
+        XCTAssertLessThan(
+            largeElapsed,
+            largeBudget,
+            "20k-word TranscriptJSONExporter + 2k shared-prefix dict regressed: \(largeElapsed * 1000)ms"
+        )
+        XCTAssertLessThan(
+            largeElapsed,
+            max(0.050, smallElapsed * 25.0),
+            "TranscriptJSONExporter scaling appears super-linear: 2k=\(smallElapsed * 1000)ms vs 20k=\(largeElapsed * 1000)ms"
+        )
     }
 }

@@ -70,6 +70,33 @@ nonisolated struct WordTimingSample: Codable, Equatable, Hashable, Sendable {
     let endSeconds: Double
     /// Incremented whenever the speaker rewinds/retakes so clean-pass export can keep the latest take per word.
     let passIndex: Int
+    /// Optional speaker role/name attributed to this word (omitted on legacy/single-speaker sidecars when `nil`).
+    let speaker: String?
+    /// Optional alignment/recognition confidence in `[0.0, 1.0]` (`nil` when unmeasured).
+    let confidence: Double?
+
+    init(
+        wordIndex: Int,
+        text: String,
+        startSeconds: Double,
+        endSeconds: Double,
+        passIndex: Int,
+        speaker: String? = nil,
+        confidence: Double? = nil
+    ) {
+        self.wordIndex = wordIndex
+        self.text = text
+        self.startSeconds = startSeconds
+        self.endSeconds = endSeconds
+        self.passIndex = passIndex
+        let trimmedSpeaker = speaker?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.speaker = (trimmedSpeaker?.isEmpty == false) ? trimmedSpeaker : nil
+        if let confidence, confidence.isFinite {
+            self.confidence = min(1.0, max(0.0, confidence))
+        } else {
+            self.confidence = nil
+        }
+    }
 }
 
 nonisolated struct TakeTranscriptRecord: Identifiable, Codable, Equatable, Hashable, Sendable {
@@ -83,6 +110,8 @@ nonisolated struct TakeTranscriptRecord: Identifiable, Codable, Equatable, Hasha
     let markers: [TakeMarker]
     let obsAnchored: Bool?
     let obsOutputFilename: String?
+    /// Optional BCP-47 speech/script locale recorded with this take (e.g. `"en-US"`, `"ja-JP"`).
+    let localeIdentifier: String?
 
     init(
         id: UUID,
@@ -94,7 +123,8 @@ nonisolated struct TakeTranscriptRecord: Identifiable, Codable, Equatable, Hasha
         markers: [TakeMarker],
         scriptID: UUID? = nil,
         obsAnchored: Bool? = nil,
-        obsOutputFilename: String? = nil
+        obsOutputFilename: String? = nil,
+        localeIdentifier: String? = nil
     ) {
         self.id = id
         self.scriptID = scriptID
@@ -106,6 +136,7 @@ nonisolated struct TakeTranscriptRecord: Identifiable, Codable, Equatable, Hasha
         self.markers = markers
         self.obsAnchored = obsAnchored
         self.obsOutputFilename = obsOutputFilename
+        self.localeIdentifier = ScriptLanguageVariants.normalizeLocaleIdentifier(localeIdentifier)
     }
 
     func withOBSOutputFilename(_ filename: String) -> TakeTranscriptRecord {
@@ -119,7 +150,8 @@ nonisolated struct TakeTranscriptRecord: Identifiable, Codable, Equatable, Hasha
             markers: markers,
             scriptID: scriptID,
             obsAnchored: obsAnchored,
-            obsOutputFilename: filename
+            obsOutputFilename: filename,
+            localeIdentifier: localeIdentifier
         )
     }
 
@@ -136,7 +168,8 @@ nonisolated struct TakeTranscriptRecord: Identifiable, Codable, Equatable, Hasha
             markers: markers,
             scriptID: scriptID,
             obsAnchored: obsAnchored,
-            obsOutputFilename: obsOutputFilename
+            obsOutputFilename: obsOutputFilename,
+            localeIdentifier: localeIdentifier
         )
     }
 
@@ -309,7 +342,9 @@ nonisolated struct TakeTranscriptRecord: Identifiable, Codable, Equatable, Hasha
             durationSeconds: estimatedDuration,
             targetWPM: script.targetWPM,
             wordTimings: timings,
-            markers: markers
+            markers: markers,
+            scriptID: script.id,
+            localeIdentifier: script.localeIdentifier
         )
     }
 }
@@ -487,7 +522,9 @@ nonisolated struct TakeTimelineRecorder: Sendable {
                     text: sample.text,
                     startSeconds: shiftedStart,
                     endSeconds: shiftedEnd,
-                    passIndex: sample.passIndex
+                    passIndex: sample.passIndex,
+                    speaker: sample.speaker,
+                    confidence: sample.confidence
                 )
             }
             recordedMarkers = recordedMarkers.compactMap { marker in
@@ -521,7 +558,9 @@ nonisolated struct TakeTimelineRecorder: Sendable {
                     text: sample.text,
                     startSeconds: shiftedStart,
                     endSeconds: max(shiftedStart + 0.08, shiftedEnd),
-                    passIndex: sample.passIndex
+                    passIndex: sample.passIndex,
+                    speaker: sample.speaker,
+                    confidence: sample.confidence
                 )
             }
             var droppedMarkerIDs: [UUID] = []
@@ -878,7 +917,8 @@ nonisolated struct TakeTimelineRecorder: Sendable {
         targetWPM: Int,
         scriptID: UUID? = nil,
         obsOutputFilename: String? = nil,
-        createdAt: Date = Date()
+        createdAt: Date = Date(),
+        localeIdentifier: String? = nil
     ) -> TakeTranscriptRecord {
         let elapsed = startedAt.map { max(0, timestamp - $0) } ?? 0
         let maxEnd = recordedTimings.reduce(0.0) { max($0, $1.endSeconds) }
@@ -894,7 +934,8 @@ nonisolated struct TakeTimelineRecorder: Sendable {
             markers: recordedMarkers,
             scriptID: scriptID,
             obsAnchored: isOBSAnchored ? true : nil,
-            obsOutputFilename: obsOutputFilename
+            obsOutputFilename: obsOutputFilename,
+            localeIdentifier: localeIdentifier
         )
     }
 
