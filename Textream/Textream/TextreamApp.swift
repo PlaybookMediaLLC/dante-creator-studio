@@ -33,6 +33,7 @@ extension Notification.Name {
     static let openFeatureGuide = Notification.Name("openFeatureGuide")
     static let triggerTableRead = Notification.Name("triggerTableRead")
     static let stopTableRead = Notification.Name("stopTableRead")
+    static let openRehearsalStudio = Notification.Name("openRehearsalStudio")
     static let openPronunciationEditor = Notification.Name("openPronunciationEditor")
     static let openVoiceoverStudio = Notification.Name("openVoiceoverStudio")
 }
@@ -584,6 +585,13 @@ struct TextreamApp: App {
                     NotificationCenter.default.post(name: .stopTableRead, object: nil)
                 }
                 .keyboardShortcut("l", modifiers: [.command, .option, .shift])
+                .disabled(service.isPrompterActive || settings.directorModeEnabled)
+
+                Button("Rehearsal Studio…") {
+                    appDelegate.showMainStudioWindow(dismissSettings: true)
+                    NotificationCenter.default.post(name: .openRehearsalStudio, object: nil)
+                }
+                .keyboardShortcut("r", modifiers: [.command, .option])
                 .disabled(service.isPrompterActive || settings.directorModeEnabled)
 
                 Button("Pronunciations…") {

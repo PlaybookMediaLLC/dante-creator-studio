@@ -496,10 +496,19 @@ actor NarrationSegmentCache {
         }
     }
 
+    static let maxMetadataBytes: Int = 2 * 1024 * 1024
+
     func load(contentKey: String) -> (metadata: CachedSegmentAudio, pcmSamples: [Float])? {
         guard Self.isValidContentKey(contentKey) else { return nil }
         let metaURL = metadataURL(for: contentKey)
         let pcmURL = pcmFileURL(for: contentKey)
+        guard let metaSize = (try? metaURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+              metaSize > 0, metaSize <= Self.maxMetadataBytes,
+              let pcmSize = (try? pcmURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+              pcmSize >= 0, pcmSize <= Self.maxSegmentPCMBytes,
+              pcmSize % MemoryLayout<Float>.size == 0 else {
+            return nil
+        }
         guard let metaData = try? Data(contentsOf: metaURL),
               let meta = try? JSONDecoder().decode(CachedSegmentAudio.self, from: metaData),
               meta.contentKey == contentKey,
@@ -512,7 +521,15 @@ actor NarrationSegmentCache {
             return nil
         }
         let sampleCount = pcmData.count / MemoryLayout<Float>.size
-        guard sampleCount == meta.pcmSampleCount else { return nil }
+        guard sampleCount == meta.pcmSampleCount,
+              meta.wordMarkers.allSatisfy({
+                  $0.canonicalSampleOffset >= 0
+                      && $0.canonicalSampleOffset <= sampleCount
+                      && $0.utf16Location >= 0
+                      && $0.utf16Length > 0
+              }) else {
+            return nil
+        }
         var samples = [Float](repeating: 0, count: sampleCount)
         _ = samples.withUnsafeMutableBytes { pcmData.copyBytes(to: $0) }
         guard samples.allSatisfy(\.isFinite) else { return nil }
@@ -525,7 +542,13 @@ actor NarrationSegmentCache {
 
     func store(metadata: CachedSegmentAudio, pcmSamples: [Float]) {
         guard Self.isValidContentKey(metadata.contentKey),
-              metadata.wordMarkers.count <= Self.maxMarkersPerSegment else {
+              metadata.wordMarkers.count <= Self.maxMarkersPerSegment,
+              metadata.wordMarkers.allSatisfy({
+                  $0.canonicalSampleOffset >= 0
+                      && $0.canonicalSampleOffset <= pcmSamples.count
+                      && $0.utf16Location >= 0
+                      && $0.utf16Length > 0
+              }) else {
             return
         }
         let pcmByteCount = pcmSamples.count * MemoryLayout<Float>.size
@@ -540,18 +563,15 @@ actor NarrationSegmentCache {
         let metaURL = metadataURL(for: metadata.contentKey)
 
         let pcmData = pcmSamples.withUnsafeBytes { Data($0) }
-        if let metaData = try? JSONEncoder().encode(metadata) {
-            try? pcmData.write(to: pcmURL, options: .atomic)
-            try? metaData.write(to: metaURL, options: .atomic)
+        if let metaData = try? JSONEncoder().encode(metadata), metaData.count <= Self.maxMetadataBytes {
             #if os(iOS)
-            try? fm.setAttributes(
-                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-                ofItemAtPath: pcmURL.path
-            )
-            try? fm.setAttributes(
-                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-                ofItemAtPath: metaURL.path
-            )
+            let writeOpts: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+            #else
+            let writeOpts: Data.WritingOptions = [.atomic]
+            #endif
+            try? pcmData.write(to: pcmURL, options: writeOpts)
+            try? metaData.write(to: metaURL, options: writeOpts)
+            #if os(iOS)
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             var protectedPCMURL = pcmURL

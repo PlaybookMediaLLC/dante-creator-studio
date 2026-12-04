@@ -63,7 +63,8 @@ final class NarrationAudioPlayer {
     private let routingCoordinator: AudioRoutingCoordinator
     private let teardownLock: OSAllocatedUnfairLock<TeardownState>
 
-    private var playbackGeneration: UInt64 = 0
+    internal private(set) var playbackGeneration: UInt64 = 0
+    internal var useOfflineManualRendering: Bool = false
     private var isDraining: Bool = false
 
     // Bounded sliding-window segment store
@@ -146,6 +147,9 @@ final class NarrationAudioPlayer {
         engine = activeEngine
         activeEngine.attach(playerNode)
         activeEngine.connect(playerNode, to: activeEngine.mainMixerNode, format: outputFormat)
+        if useOfflineManualRendering {
+            try? activeEngine.enableManualRenderingMode(.offline, format: outputFormat, maximumFrameCount: 4_096)
+        }
         isGraphConnected = true
 
         let observer = NotificationCenter.default.addObserver(
@@ -196,8 +200,15 @@ final class NarrationAudioPlayer {
         extracted.2?.cancel()
         extracted.3?.cancel()
         if let activeEngine = extracted.5 {
+            let wasRunning = activeEngine.isRunning
             extracted.4.stop()
             activeEngine.stop()
+            if wasRunning {
+                let coord = routingCoordinator
+                Task { @MainActor in
+                    coord.abortSynthesisPlaybackImmediately()
+                }
+            }
         }
     }
 
@@ -501,6 +512,11 @@ final class NarrationAudioPlayer {
         lastKnownCanonicalSampleOffset = 0
     }
 
+    /// Clears `isDraining` once an external `finishSynthesisPlaybackAndDrain` completes (`M-3`).
+    func markDrainCompleted() {
+        isDraining = false
+    }
+
     func stopImmediately(notifyReason: String?) {
         playbackGeneration &+= 1
         cancelTickTask()
@@ -508,7 +524,8 @@ final class NarrationAudioPlayer {
         pendingAutoPlayOnFirstSegment = false
         pendingScheduledBufferCount = 0
         isWaitingForStreamData = false
-        let wasActiveOrDraining = isPlaying || isPaused || isDraining
+        // Only abort coordinator gate if this player actively owns playback or an active drain (`M-3`)
+        let wasActiveOrDraining = isPlaying || isDraining
         if isGraphConnected {
             playerNode.stop()
         }
@@ -568,13 +585,23 @@ final class NarrationAudioPlayer {
         while nextSegmentToSchedule < segments.count && pendingScheduledBufferCount < Self.lookaheadSegmentCount {
             let idx = nextSegmentToSchedule
             guard let fullBuf = ensureResidentBufferSynchronously(forSegmentAt: idx) else {
-                // Evicted segment needs async disk re-hydration when it reaches the scheduling head
+                // Evicted segment needs async disk re-hydration when it reaches the scheduling head:
+                // stop playerNode & re-anchor clock cleanly so disk I/O latency never drifts highlights (`M-2`)
                 if pendingScheduledBufferCount == 0 {
+                    let reanchorSample = segments[idx].canonicalStartSample + intraOffset
+                    isWaitingForStreamData = true
+                    underrunResumeSample = reanchorSample
+                    anchorSampleOffset = reanchorSample
+                    lastKnownCanonicalSampleOffset = reanchorSample
+                    cancelTickTask()
+                    if isGraphConnected {
+                        playerNode.stop()
+                    }
                     rehydrateAndSchedule(
                         segmentIndex: idx,
                         intraSegmentCanonicalOffset: intraOffset,
                         generation: generation,
-                        startPlayerAfterSchedule: false,
+                        startPlayerAfterSchedule: true,
                         notifyStarted: false
                     )
                 }
@@ -602,7 +629,7 @@ final class NarrationAudioPlayer {
         }
     }
 
-    private func handleSegmentBufferPlayedBack(segmentIndex: Int, generation: UInt64) {
+    internal func handleSegmentBufferPlayedBack(segmentIndex: Int, generation: UInt64) {
         guard playbackGeneration == generation, isPlaying else { return }
         pendingScheduledBufferCount = max(0, pendingScheduledBufferCount - 1)
         activePlaybackSegmentIndex = max(activePlaybackSegmentIndex, segmentIndex + 1)
@@ -716,12 +743,20 @@ final class NarrationAudioPlayer {
         cancelRehydrationTask()
         let task = Task { @MainActor [weak self] in
             guard let self, self.playbackGeneration == generation else { return }
-            guard let loader, !contentKey.isEmpty, let pcm = await loader(contentKey) else {
+            guard let loader, !contentKey.isEmpty else {
                 self.stopImmediately(notifyReason: "Unable to reload narration segment from cache.")
                 return
             }
+            let loadedPCM = await loader(contentKey)
+            // Always verify task & generation BEFORE acting on nil so a stale task never aborts a newer session (`M-1`)
             guard !Task.isCancelled, self.playbackGeneration == generation,
-                  segmentIndex < self.segments.count else { return }
+                  segmentIndex < self.segments.count else {
+                return
+            }
+            guard let pcm = loadedPCM else {
+                self.stopImmediately(notifyReason: "Unable to reload narration segment from cache.")
+                return
+            }
 
             let buf = self.buildSegment48kBuffer(
                 canonicalPCM: pcm,
@@ -740,6 +775,7 @@ final class NarrationAudioPlayer {
             self.cachedBufferBytesTotal += bytes
             self.evictBuffersOverBudget(protectingFrom: self.activePlaybackSegmentIndex)
 
+            self.isWaitingForStreamData = false
             self.scheduleNextBufferedSegments(
                 generation: generation,
                 startIntraSegmentCanonicalOffset: intraSegmentCanonicalOffset

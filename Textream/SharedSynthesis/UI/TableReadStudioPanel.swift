@@ -30,7 +30,6 @@ struct TableReadStudioPanel: View {
     var onVoiceChanged: (() -> Void)? = nil
 
     private var palette: DantePalette { DantePalette(colorScheme: colorScheme) }
-    private var lifecycle: TableReadLifecycleState { tableRead.lifecycle }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {

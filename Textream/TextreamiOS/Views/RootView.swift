@@ -64,6 +64,7 @@ struct RootView: View {
     @State private var inspectedDiagnostic: SpeakabilityDiagnostic?
     @State private var editorHasSelection = false
     @State private var capturedSelectionRange: NSRange?
+    @State private var editorCaretLocation: Int = 0
     @State private var isShowingSpeakabilitySheet: Bool
     @State private var openSettingsAfterSpeakabilityDismiss = false
     @State private var formatUndoSummary: String?
@@ -400,13 +401,24 @@ struct RootView: View {
                     onStartRequested: { startIOSTableRead() },
                     onRereadFromHere: { rereadIOSTableReadFromHere() },
                     onEditInWrite: { pageIdx, utf16Loc in
-                        if pageIdx >= 0 && pageIdx < model.activePages.count {
-                            model.selectPage(at: pageIdx)
+                        let targetPage: Int
+                        let targetLoc: Int
+                        if pageIdx == SpeechSynthesisPlanner.activeHookPageIndex {
+                            targetPage = 0
+                            targetLoc = 0
+                        } else {
+                            targetPage = max(0, min(pageIdx, max(0, model.activePages.count - 1)))
+                            targetLoc = max(0, utf16Loc)
+                        }
+                        if targetPage < model.activePages.count {
+                            model.selectPage(at: targetPage)
                         }
                         activeStage = .write
                         speakabilityFocusRequest = SpeakabilityFocusRequest(
-                            utf16Range: NSRange(location: max(0, utf16Loc), length: 0),
-                            diagnosticHeadline: "Table Read"
+                            utf16Range: NSRange(location: targetLoc, length: 0),
+                            diagnosticHeadline: "Table Read",
+                            selectRange: false,
+                            targetPageIndex: targetPage
                         )
                     },
                     onVoiceChanged: { applyIOSVoicePreferencesAndRestartIfActive() }
@@ -601,8 +613,9 @@ struct RootView: View {
     private func withPrimaryPresentationModifiers<Content: View>(_ content: Content) -> some View {
         content
             .sheet(isPresented: $model.isShowingSettings, onDismiss: {
-                model.refreshSynthesisPreferencesFromDefaults()
-                applyIOSVoicePreferencesAndRestartIfActive()
+                if model.refreshSynthesisPreferencesFromDefaults() {
+                    applyIOSVoicePreferencesAndRestartIfActive()
+                }
                 if openStudioRemoteAfterSheetDismiss {
                     openStudioRemoteAfterSheetDismiss = false
                     model.isShowingStudioRemote = true
@@ -733,6 +746,8 @@ struct RootView: View {
                 )
             }
             .onAppear {
+                tableRead.targetWPM = model.activeTargetWPM
+                syncIOSTableReadConfiguration()
                 scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
                 let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
                 if !isRunningTests && !model.hasCompletedOnboarding {
@@ -858,7 +873,7 @@ struct RootView: View {
                         activeHook: model.activeHookText,
                         caretAnchor: TableReadStartAnchor(
                             pageIndex: model.currentPageIndex,
-                            rawUTF16Location: capturedSelectionRange?.location ?? 0
+                            rawUTF16Location: capturedSelectionRange?.location ?? editorCaretLocation
                         )
                     )
                 }
@@ -885,6 +900,8 @@ struct RootView: View {
             }
             .onChange(of: model.selectedScriptID) { _, _ in
                 tableRead.stop()
+                tableRead.targetWPM = model.activeTargetWPM
+                editorCaretLocation = 0
                 inspectedDiagnostic = nil
                 dismissFormatUndoBanner()
                 speakabilityFormatRequest = nil
@@ -895,7 +912,13 @@ struct RootView: View {
                 capturedSelectionRange = nil
                 scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
             }
+            .onChange(of: model.activeTargetWPM) { _, newWPM in
+                if !tableRead.lifecycle.isSynthesizing && tableRead.targetWPM != newWPM {
+                    tableRead.targetWPM = newWPM
+                }
+            }
             .onChange(of: model.selectedPageIndex) { _, newIndex in
+                editorCaretLocation = 0
                 inspectedDiagnostic = nil
                 dismissFormatUndoBanner()
                 speakabilityFormatRequest = nil
@@ -911,7 +934,9 @@ struct RootView: View {
             .onChange(of: model.isShowingSession) { _, showing in
                 updateLinkedFileDeferralState()
                 if showing {
-                    tableRead.stop()
+                    if tableRead.lifecycle.isSessionVisible {
+                        tableRead.stop()
+                    }
                     isShowingSpeakabilitySheet = false
                     inspectedDiagnostic = nil
                 }
@@ -921,6 +946,16 @@ struct RootView: View {
             }
             .onChange(of: tableRead.lifecycle.isSynthesizing) { _, _ in
                 updateLinkedFileDeferralState()
+            }
+            .onChange(of: tableRead.lifecycle.isEditPaused) { _, editPaused in
+                if editPaused {
+                    TableReadTransportBar.postVoiceOverAfterHalt("Paused for edit. Tap Re-read from Here to resume.")
+                }
+            }
+            .onChange(of: tableRead.lifecycle.errorMessage) { _, message in
+                if let message, !message.isEmpty {
+                    TableReadTransportBar.postVoiceOverAfterHalt(message)
+                }
             }
             .onChange(of: model.externalReloadRevision) { _, _ in
                 tableRead.handleExternalReloadWhilePaused(
@@ -1444,10 +1479,11 @@ struct RootView: View {
             }
 
             ZStack(alignment: .bottom) {
-                BracketHighlightingTextEditor(
+                TableReadAwareIOSEditor(
+                    tableRead: tableRead,
+                    currentPageIndex: model.currentPageIndex,
                     text: $model.script,
                     isFocused: $isInlineScriptEditorFocused,
-                    playbackHighlightRange: (tableRead.highlight.activePageIndex >= 0 && tableRead.highlight.activePageIndex == model.currentPageIndex) ? tableRead.highlight.activeHighlightRange : nil,
                     accessibilityLabel: "Script",
                     accessibilityIdentifier: "scriptEditor",
                     documentIdentity: editorDocumentIdentity,
@@ -1518,6 +1554,9 @@ struct RootView: View {
                         snippetDraftTrigger = nil
                         isInlineScriptEditorFocused = false
                         model.isShowingSnippetsSheet = true
+                    },
+                    onCaretLocationChanged: { location in
+                        editorCaretLocation = location
                     }
                 )
                 .padding(2)
@@ -1800,15 +1839,19 @@ struct RootView: View {
         guard model.canStart, canPresentAudioTools else { return }
         isInlineScriptEditorFocused = false
         syncIOSTableReadConfiguration()
+        let fallbackAnchor: TableReadStartAnchor? =
+            (tableRead.lifecycle.isExternalReloadStale || tableRead.hasCapturedEditResumeAnchor)
+            ? nil
+            : TableReadStartAnchor(
+                pageIndex: model.currentPageIndex,
+                rawUTF16Location: capturedSelectionRange?.location ?? editorCaretLocation
+            )
         tableRead.rereadFromHere(
             scriptID: model.selectedScriptID,
             pages: model.activePages,
             activeHook: model.activeHookText,
             dictionary: model.pronunciationDictionary,
-            anchor: TableReadStartAnchor(
-                pageIndex: model.currentPageIndex,
-                rawUTF16Location: capturedSelectionRange?.location ?? 0
-            )
+            anchor: fallbackAnchor
         )
     }
 
@@ -1826,7 +1869,8 @@ struct RootView: View {
             autoPlay: shouldPlay,
             targetWPM: model.activeTargetWPM,
             activeHook: model.activeHookText,
-            startAnchor: anchor
+            startAnchor: anchor,
+            preservePausedState: !shouldPlay
         )
     }
 
@@ -1911,7 +1955,7 @@ struct RootView: View {
             .padding(.vertical, allowWrapping ? 8 : 0)
             .frame(minWidth: 44, minHeight: 44)
             .background(
-                active ? palette.accentMuted : palette.surfaceHover,
+                active ? palette.accentSubtle : palette.surfaceHover,
                 in: RoundedRectangle(cornerRadius: 10, style: .continuous)
             )
             .overlay(
@@ -3675,6 +3719,75 @@ private struct ExpandedScriptEditor: View {
                 argument: "Switched to \(fullName). Word Tracking set to \(fullName)."
             )
         }
+    }
+}
+
+private struct TableReadAwareIOSEditor: View {
+    let tableRead: TableReadController
+    let currentPageIndex: Int
+    @Binding var text: String
+    @Binding var isFocused: Bool
+    let accessibilityLabel: String
+    let accessibilityIdentifier: String
+    let documentIdentity: String
+    let speakabilityDiagnostics: [SpeakabilityDiagnostic]
+    let speakabilitySourceUTF16Length: Int?
+    let speakabilityHighlightsEnabled: Bool
+    let formatRequest: SpeakabilityFormatCommand?
+    let undoRequestID: UUID?
+    let focusRequest: SpeakabilityFocusRequest?
+    let onSelectionHasTextChanged: ((Bool, NSRange?) -> Void)?
+    let onTapDiagnostic: ((SpeakabilityDiagnostic?) -> Void)?
+    let onConsumeFormatRequest: ((UUID) -> Void)?
+    let onFormatCompleted: ((SpokenLineFormatResult, Bool, Bool) -> Void)?
+    let onConsumeUndoRequest: ((UUID) -> Void)?
+    let onConsumeFocusRequest: ((UUID) -> Void)?
+    let onAccessibilityFormat: (() -> Void)?
+    let onAccessibilityInspect: (() -> Void)?
+    let onMarkedTextStateChanged: ((Bool) -> Void)?
+    let isSlashMenuOpen: Bool
+    let slashInsertRequest: SlashSnippetInsertCommand?
+    let onSlashMatchChanged: ((SlashCommandMatch?) -> Void)?
+    let onSlashKeyCommand: ((SlashCommandKeyEvent) -> Bool)?
+    let onConsumeSlashInsertRequest: ((UUID) -> Void)?
+    let onAccessibilityInsertSnippet: (() -> Void)?
+    let onCaretLocationChanged: ((Int) -> Void)?
+
+    var body: some View {
+        let highlight = tableRead.highlight
+        let activeRange: NSRange? = (highlight.activePageIndex >= 0 && highlight.activePageIndex == currentPageIndex)
+            ? highlight.activeHighlightRange
+            : nil
+        BracketHighlightingTextEditor(
+            text: $text,
+            isFocused: $isFocused,
+            playbackHighlightRange: activeRange,
+            accessibilityLabel: accessibilityLabel,
+            accessibilityIdentifier: accessibilityIdentifier,
+            documentIdentity: documentIdentity,
+            speakabilityDiagnostics: speakabilityDiagnostics,
+            speakabilitySourceUTF16Length: speakabilitySourceUTF16Length,
+            speakabilityHighlightsEnabled: speakabilityHighlightsEnabled,
+            formatRequest: formatRequest,
+            undoRequestID: undoRequestID,
+            focusRequest: focusRequest,
+            onSelectionHasTextChanged: onSelectionHasTextChanged,
+            onTapDiagnostic: onTapDiagnostic,
+            onConsumeFormatRequest: onConsumeFormatRequest,
+            onFormatCompleted: onFormatCompleted,
+            onConsumeUndoRequest: onConsumeUndoRequest,
+            onConsumeFocusRequest: onConsumeFocusRequest,
+            onAccessibilityFormat: onAccessibilityFormat,
+            onAccessibilityInspect: onAccessibilityInspect,
+            onMarkedTextStateChanged: onMarkedTextStateChanged,
+            isSlashMenuOpen: isSlashMenuOpen,
+            slashInsertRequest: slashInsertRequest,
+            onSlashMatchChanged: onSlashMatchChanged,
+            onSlashKeyCommand: onSlashKeyCommand,
+            onConsumeSlashInsertRequest: onConsumeSlashInsertRequest,
+            onAccessibilityInsertSnippet: onAccessibilityInsertSnippet,
+            onCaretLocationChanged: onCaretLocationChanged
+        )
     }
 }
 

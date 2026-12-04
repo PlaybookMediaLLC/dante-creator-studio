@@ -8,9 +8,8 @@
 import DanteSynthesisKit
 import Foundation
 
-@MainActor
-enum TableReadEngineResolver {
-    struct ResolvedSelection {
+nonisolated enum TableReadEngineResolver {
+    struct ResolvedSelection: Sendable {
         let engine: any SpeechSynthesisEngine
         let routeProfileTag: String
         let modelRevision: String
@@ -26,20 +25,27 @@ enum TableReadEngineResolver {
         selectedAppleVoiceID: String,
         injectedEngine: (any SpeechSynthesisEngine)?,
         existingActiveEngine: (any SpeechSynthesisEngine)?
-    ) -> ResolvedSelection {
+    ) async -> ResolvedSelection {
         if let injectedEngine {
-            let rev = injectedEngine.providerID == .fluidAudioKokoroV3 ? "kokoro-v3-pinned" : "apple-system-v2"
+            let isKokoro = injectedEngine.providerID == .fluidAudioKokoroV3
+            let rev = isKokoro ? "kokoro-v3-pinned" : "apple-system-v2"
+            let voiceKey = isKokoro
+                ? selectedKokoroVoiceID
+                : (selectedAppleVoiceID.isEmpty ? selectedKokoroVoiceID : selectedAppleVoiceID)
             return ResolvedSelection(
                 engine: injectedEngine,
                 routeProfileTag: injectedEngine.providerID.rawValue,
                 modelRevision: rev,
-                cacheVoiceKey: selectedKokoroVoiceID,
-                requestVoiceID: selectedKokoroVoiceID,
-                voiceDisplayLabel: selectedKokoroVoiceID
+                cacheVoiceKey: voiceKey,
+                requestVoiceID: voiceKey,
+                voiceDisplayLabel: voiceKey
             )
         }
 
-        let policy = LocalizedNarrationCoordinator.evaluatePolicy(for: localeIdentifier)
+        let policy = LocalizedNarrationCoordinator.evaluatePolicy(
+            localeIdentifier: localeIdentifier,
+            voiceID: selectedKokoroVoiceID
+        )
         let capability = SpeechSynthesisCapabilityRegistry.evaluate(
             hardware: .current(),
             isKokoroPackInstalled: true
@@ -51,45 +57,51 @@ enum TableReadEngineResolver {
            capability.kokoroEligible,
            policy.rolloutStatus.isKokoroEnabled,
            SpeechVoiceCatalog.isValidKokoroEnglishVoiceID(selectedKokoroVoiceID),
-           let routeProfile = capability.routeProfile,
-           SynthesisStorageController.shared.isOfflineClosureComplete(
-               routeProfile: routeProfile,
-               voiceID: selectedKokoroVoiceID,
-               catalog: .bundled
-           )
+           let routeProfile = capability.routeProfile
         {
-            let kokoro: FluidAudioSpeechEngine
-            if let existing = existingActiveEngine as? FluidAudioSpeechEngine, existing.routeProfile == routeProfile {
-                kokoro = existing
-            } else {
-                kokoro = FluidAudioSpeechEngine(
-                    storage: .shared,
+            let closureComplete = await Task.detached(priority: .userInitiated) {
+                SynthesisStorageController.shared.isOfflineClosureComplete(
                     routeProfile: routeProfile,
-                    catalog: .bundled,
-                    offlineOnly: true
+                    voiceID: selectedKokoroVoiceID,
+                    catalog: .bundled
+                )
+            }.value
+
+            if closureComplete {
+                let kokoro: FluidAudioSpeechEngine
+                if let existing = existingActiveEngine as? FluidAudioSpeechEngine, existing.routeProfile == routeProfile {
+                    kokoro = existing
+                } else {
+                    kokoro = FluidAudioSpeechEngine(
+                        storage: .shared,
+                        routeProfile: routeProfile,
+                        catalog: .bundled,
+                        offlineOnly: true
+                    )
+                }
+                let displayName = SpeechVoiceCatalog.kokoroEnglishVoices()
+                    .first(where: { $0.id == selectedKokoroVoiceID })?.displayName ?? selectedKokoroVoiceID
+                return ResolvedSelection(
+                    engine: kokoro,
+                    routeProfileTag: routeProfile.rawValue,
+                    modelRevision: "kokoro-v3-pinned",
+                    cacheVoiceKey: selectedKokoroVoiceID,
+                    requestVoiceID: selectedKokoroVoiceID,
+                    voiceDisplayLabel: "\(displayName) (Kokoro)"
                 )
             }
-            let displayName = SpeechVoiceCatalog.kokoroEnglishVoices()
-                .first(where: { $0.id == selectedKokoroVoiceID })?.displayName ?? selectedKokoroVoiceID
-            return ResolvedSelection(
-                engine: kokoro,
-                routeProfileTag: routeProfile.rawValue,
-                modelRevision: "kokoro-v3-pinned",
-                cacheVoiceKey: selectedKokoroVoiceID,
-                requestVoiceID: selectedKokoroVoiceID,
-                voiceDisplayLabel: "\(displayName) (Kokoro)"
-            )
         }
 
         let apple: AppleSpeechEngine = (existingActiveEngine as? AppleSpeechEngine) ?? AppleSpeechEngine()
-        let resolvedVoice = SpeechVoiceCatalog.bestAppleVoice(
-            preferredIdentifier: selectedAppleVoiceID.isEmpty ? nil : selectedAppleVoiceID,
+        let preferredApple = selectedAppleVoiceID.isEmpty ? nil : selectedAppleVoiceID
+        let resolvedDescriptor = await AppleVoiceCatalogStore.shared.bestVoiceDescriptor(
+            preferredIdentifier: preferredApple,
             localeIdentifier: localeIdentifier
         )
-        let resolvedID = resolvedVoice?.identifier ?? "apple-default-\(localeIdentifier)"
-        let tier = resolvedVoice.map(SpeechVoiceCatalog.qualityTier(for:)) ?? .standard
-        let label = resolvedVoice.map { voice in
-            tier == .standard ? voice.name : "\(voice.name) (\(tier.displayBadge))"
+        let resolvedID = resolvedDescriptor?.id ?? "apple-default-\(localeIdentifier)"
+        let tier = resolvedDescriptor?.qualityTier ?? .standard
+        let label = resolvedDescriptor.map { desc in
+            desc.qualityTier == .standard ? desc.displayName : "\(desc.displayName) (\(desc.qualityTier.displayBadge))"
         } ?? "Apple Neural"
 
         return ResolvedSelection(
@@ -97,7 +109,7 @@ enum TableReadEngineResolver {
             routeProfileTag: "apple-system-v2",
             modelRevision: "apple-system-v2",
             cacheVoiceKey: "\(resolvedID)|\(tier.rawValue)",
-            requestVoiceID: resolvedVoice?.identifier ?? "",
+            requestVoiceID: resolvedDescriptor?.id ?? "",
             voiceDisplayLabel: label
         )
     }

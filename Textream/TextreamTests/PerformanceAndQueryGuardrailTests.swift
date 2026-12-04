@@ -693,8 +693,7 @@ final class PerformanceAndQueryGuardrailTests: XCTestCase {
         }
         for tick in 1...60 {
             controller.clock.currentSampleOffset = Int64(tick * 800)
-            controller.clock.elapsedSeconds = Double(tick) / 30.0
-            controller.clock.progress = Double(tick) / 60.0
+            controller.clock.currentSeconds = Double(tick) / 30.0
         }
         XCTAssertFalse(lifecycleInvalidated, "30 Hz clock updates must NEVER invalidate TableReadLifecycleState observers")
     }

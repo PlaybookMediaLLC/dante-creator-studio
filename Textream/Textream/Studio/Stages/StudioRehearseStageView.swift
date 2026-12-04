@@ -12,7 +12,6 @@ import SwiftUI
 
 struct StudioRehearseStageView: View {
     let scriptTitle: String
-    let scriptText: String
     let pages: [String]
     let activeHook: String?
     let localeIdentifier: String

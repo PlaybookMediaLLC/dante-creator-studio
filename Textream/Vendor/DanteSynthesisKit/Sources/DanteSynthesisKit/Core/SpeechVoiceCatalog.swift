@@ -175,33 +175,44 @@ public enum SpeechVoiceCatalog {
     }
 
     /// Selects the highest-quality allowed Apple system voice for `localeIdentifier`, honoring
-    /// `preferredIdentifier` only when it is installed and passes Personal/Novelty/Eloquence filtering.
+    /// `preferredIdentifier` only when it is installed, passes Personal/Novelty/Eloquence filtering,
+    /// AND matches the primary language subtag of `localeIdentifier` (`M-6`, `M-7`).
     public static func bestAppleVoice(
         preferredIdentifier: String? = nil,
         localeIdentifier: String,
         availableVoices: [AVSpeechSynthesisVoice]? = nil
     ) -> AVSpeechSynthesisVoice? {
-        let allowed = (availableVoices ?? AVSpeechSynthesisVoice.speechVoices())
-            .filter(isAllowedAppleSystemVoice)
+        let normalizedTarget = normalizeLocaleTag(localeIdentifier)
+        let targetPrimary = primaryLanguageSubtag(normalizedTarget)
 
+        func matchesTargetLanguage(_ voice: AVSpeechSynthesisVoice) -> Bool {
+            guard !targetPrimary.isEmpty else { return true }
+            let norm = normalizeLocaleTag(voice.language)
+            return norm == normalizedTarget || primaryLanguageSubtag(norm) == targetPrimary
+        }
+
+        // Fast path: resolve direct preferred identifier without enumerating speechVoices() XPC (`M-6`)
         if let preferredIdentifier, !preferredIdentifier.isEmpty {
-            if let direct = allowed.first(where: { $0.identifier == preferredIdentifier }) {
-                return direct
-            }
-            if availableVoices == nil,
-               let resolved = AVSpeechSynthesisVoice(identifier: preferredIdentifier),
-               isAllowedAppleSystemVoice(resolved)
+            if let availableVoices {
+                if let direct = availableVoices.first(where: {
+                    $0.identifier == preferredIdentifier
+                        && isAllowedAppleSystemVoice($0)
+                        && matchesTargetLanguage($0)
+                }) {
+                    return direct
+                }
+            } else if let resolved = AVSpeechSynthesisVoice(identifier: preferredIdentifier),
+                      isAllowedAppleSystemVoice(resolved),
+                      matchesTargetLanguage(resolved)
             {
                 return resolved
             }
         }
 
-        let normalizedTarget = normalizeLocaleTag(localeIdentifier)
-        let targetPrimary = primaryLanguageSubtag(normalizedTarget)
-        let matching = allowed.filter { voice in
-            let norm = normalizeLocaleTag(voice.language)
-            return norm == normalizedTarget || primaryLanguageSubtag(norm) == targetPrimary
-        }
+        let allowed = (availableVoices ?? AVSpeechSynthesisVoice.speechVoices())
+            .filter(isAllowedAppleSystemVoice)
+
+        let matching = allowed.filter(matchesTargetLanguage)
 
         let defaultForLocale = AVSpeechSynthesisVoice(language: localeIdentifier)
             .flatMap { isAllowedAppleSystemVoice($0) ? $0 : nil }
@@ -340,14 +351,13 @@ public actor AppleVoiceCatalogStore {
         preferredIdentifier: String?,
         localeIdentifier: String
     ) -> SpeechVoiceDescriptor? {
-        let all = voices(localePrefix: nil)
+        let rankedForLocale = voices(localePrefix: localeIdentifier)
         if let preferredIdentifier, !preferredIdentifier.isEmpty,
-           let direct = all.first(where: { $0.id == preferredIdentifier })
+           let direct = rankedForLocale.first(where: { $0.id == preferredIdentifier })
         {
             return direct
         }
-        let rankedForLocale = voices(localePrefix: localeIdentifier)
-        return rankedForLocale.first ?? all.first
+        return rankedForLocale.first ?? voices(localePrefix: nil).first
     }
 
     public func invalidateCache() {

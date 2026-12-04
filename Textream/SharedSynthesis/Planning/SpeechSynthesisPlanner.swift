@@ -358,15 +358,32 @@ nonisolated enum SpeechSynthesisPlanner {
         }
 
         let bracketStructure = StageCueParser.scanBracketStructure(in: rawText)
-        let stageCueRanges = bracketStructure.stageCueUTF16Ranges
-        func isInsideStageCue(_ utf16Offset: Int) -> Bool {
-            stageCueRanges.contains { utf16Offset >= $0.location && utf16Offset < ($0.location + $0.length) }
+        let stageCueRanges = bracketStructure.stageCueUTF16Ranges.sorted { $0.location < $1.location }
+        func isFullyInsideStageCue(_ range: NSRange) -> Bool {
+            guard !stageCueRanges.isEmpty else { return false }
+            let tokStart = range.location
+            let tokEnd = range.location + range.length
+            var lo = 0
+            var hi = stageCueRanges.count - 1
+            var candidate = -1
+            while lo <= hi {
+                let mid = (lo + hi) >> 1
+                if stageCueRanges[mid].location <= tokStart {
+                    candidate = mid
+                    lo = mid + 1
+                } else {
+                    hi = mid - 1
+                }
+            }
+            guard candidate >= 0 else { return false }
+            let cue = stageCueRanges[candidate]
+            return cue.location <= tokStart && tokEnd <= (cue.location + cue.length)
         }
 
         var headingRanges: [NSRange] = []
         var boldDelimiterRanges: [NSRange] = []
         for token in tokens {
-            guard token.nsRange.length > 0, !isInsideStageCue(token.nsRange.location) else { continue }
+            guard token.nsRange.length > 0, !isFullyInsideStageCue(token.nsRange) else { continue }
             switch token.kind {
             case .headingPrefix, .headingContent:
                 headingRanges.append(token.nsRange)
@@ -420,6 +437,23 @@ nonisolated enum SpeechSynthesisPlanner {
             return false
         }
 
+        func overlapsAnyBoldDelimiter(start: Int, end: Int) -> Bool {
+            var lo = 0
+            var hi = boldDelimiterRanges.count - 1
+            var firstCandidate = boldDelimiterRanges.count
+            while lo <= hi {
+                let mid = (lo + hi) >> 1
+                let r = boldDelimiterRanges[mid]
+                if r.location + r.length > start {
+                    firstCandidate = mid
+                    hi = mid - 1
+                } else {
+                    lo = mid + 1
+                }
+            }
+            return firstCandidate < boldDelimiterRanges.count && boldDelimiterRanges[firstCandidate].location < end
+        }
+
         var cleanedSlices: [SpokenSourceSlice] = []
         cleanedSlices.reserveCapacity(baseSlices.count)
 
@@ -437,11 +471,8 @@ nonisolated enum SpeechSynthesisPlanner {
                 let spanEnd = max(spanStart, min(rawTotal, span.rawUTF16Location + span.rawUTF16Length))
                 guard spanEnd > spanStart else { continue }
 
-                // Fast path: no bold delimiter overlaps this word span
-                let overlapsBold = boldDelimiterRanges.contains { r in
-                    r.location < spanEnd && (r.location + r.length) > spanStart
-                }
-                guard overlapsBold else {
+                // Fast path: O(log B) check whether any bold delimiter overlaps this word span
+                guard overlapsAnyBoldDelimiter(start: spanStart, end: spanEnd) else {
                     cleanedSpans.append(span)
                     continue
                 }
@@ -641,9 +672,10 @@ nonisolated enum SpeechSynthesisPlanner {
                     if let alias = entry.synthesisSpokenAlias, !alias.isEmpty {
                         if !isEnglish || !isSingleWord || englishIPA[entry.term] == nil {
                             userSpokenRewrites.append((entry.term, alias))
+                        } else {
+                            // Kokoro uses `englishIPA`, while Apple fallback receives spoken alias once without double expansion (`M-8`)
+                            appleOverrides[entry.term] = alias
                         }
-                        // Prefer spoken alias on AppleSpeechEngine fallback over Misaki IPA
-                        appleOverrides[entry.term] = alias
                     }
                 }
 

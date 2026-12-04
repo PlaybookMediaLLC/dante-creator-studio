@@ -20,6 +20,7 @@
 
 import DanteSynthesisKit
 import Foundation
+import os
 import XCTest
 @testable import Textream
 
@@ -625,35 +626,66 @@ final class PhaseBRehearsalTests: XCTestCase {
         )
         XCTAssertGreaterThanOrEqual(units.count, 2)
 
-        // Active hook lives at sentinel pageIndex = -1 (`COR-4`)
+        // Active hook lives at sentinel pageIndex = -1 (`COR-4`), split into 2 units by `[pause 1s]`
         let hookUnits = units.filter { $0.pageIndex == SpeechSynthesisPlanner.activeHookPageIndex }
-        XCTAssertEqual(hookUnits.count, 1)
-        XCTAssertFalse(hookUnits[0].synthesisText.contains("**"))
-        XCTAssertFalse(hookUnits[0].synthesisText.contains("[pause"))
-        XCTAssertTrue(hookUnits[0].synthesisText.contains("guessing"))
+        XCTAssertEqual(hookUnits.count, 2)
+        let hookSynthesisText = hookUnits.map(\.synthesisText).joined(separator: " ")
+        XCTAssertFalse(hookSynthesisText.contains("**"))
+        XCTAssertFalse(hookSynthesisText.contains("[pause"))
+        XCTAssertTrue(hookSynthesisText.contains("guessing"))
+        XCTAssertTrue(hookSynthesisText.contains("right now."))
+        XCTAssertGreaterThan(hookUnits[0].explicitTrailingSilenceSeconds, 0.9)
 
-        // Body omits ATX `# Intro Chapter` & `## Section [0:45]`, strips paired `**`, keeps `unbelievable`, `C#`, `#hashtag`, `[LOCKED:]` text
-        let bodyText = units.filter { $0.pageIndex == 0 }.map(\.synthesisText).joined(separator: " ")
+        // Body omits ATX `# Intro Chapter` & `## Section [0:45]`, strips paired `**`, keeps `unbelievable`, `#hashtag`, `[LOCKED:]` text,
+        // and rewrites `C#` -> `C sharp` in synthesisText while preserving `C#` in originalSpokenText
+        let bodyUnits = units.filter { $0.pageIndex == 0 }
+        let bodyText = bodyUnits.map(\.synthesisText).joined(separator: " ")
+        let bodyOriginalText = bodyUnits.map(\.originalSpokenText).joined(separator: " ")
         XCTAssertFalse(bodyText.contains("Intro Chapter"))
         XCTAssertFalse(bodyText.contains("Section"))
         XCTAssertFalse(bodyText.contains("**"))
         XCTAssertTrue(bodyText.contains("creators"))
         XCTAssertTrue(bodyText.contains("Dante."))
         XCTAssertTrue(bodyText.contains("unbelievable"))
-        XCTAssertTrue(bodyText.contains("C#"))
+        XCTAssertTrue(bodyText.contains("C sharp"))
+        XCTAssertTrue(bodyOriginalText.contains("C#"))
         XCTAssertTrue(bodyText.contains("#hashtag"))
         XCTAssertTrue(bodyText.contains("Stay"))
         XCTAssertTrue(bodyText.contains("focused."))
 
         // Exact UTF-16 word spans map back cleanly to the uncollapsed raw page (`COR-1`, `SIMP-4`)
         let nsRaw = rawPage as NSString
-        for unit in units where unit.pageIndex == 0 {
+        for unit in bodyUnits {
             for mapping in unit.wordMappings {
                 let rawSlice = nsRaw.substring(with: mapping.rawUTF16Range)
                 XCTAssertFalse(rawSlice.isEmpty)
                 XCTAssertFalse(rawSlice.contains("# Intro"))
             }
         }
+
+        // Heading with leading stage cue `# [0:45] Intro` is stripped cleanly without leaking cues (`M-10`)
+        let cueHeadingUnits = try SpeechSynthesisPlanner.plan(
+            pages: ["# [0:45] Intro\n\nReal spoken line."],
+            scriptID: UUID(),
+            dictionary: PronunciationDictionary()
+        )
+        let cueHeadingText = cueHeadingUnits.map(\.synthesisText).joined(separator: " ")
+        XCTAssertFalse(cueHeadingText.contains("Intro"))
+        XCTAssertFalse(cueHeadingText.contains("0:45"))
+        XCTAssertTrue(cueHeadingText.contains("Real spoken line."))
+
+        // Double-rewrite guard (`M-8`): spoken alias applied to synthesisText MUST NOT also populate appleLexiconOverrides
+        let dict = PronunciationDictionary(entries: [
+            PronunciationEntry(term: "Next", asrRecognitionAliases: [], synthesisSpokenAlias: "Next J S")
+        ])
+        let aliasUnits = try SpeechSynthesisPlanner.plan(
+            pages: ["Build with Next today."],
+            scriptID: UUID(),
+            dictionary: dict
+        )
+        let firstAliasUnit = try XCTUnwrap(aliasUnits.first)
+        XCTAssertTrue(firstAliasUnit.synthesisText.contains("Next J S"))
+        XCTAssertNil(firstAliasUnit.appleLexiconOverrides["Next"])
 
         // Legacy StageCueParser.extractSpokenSlices remains unchanged for callers that expect raw markup preserved
         let rawSlices = StageCueParser.extractSpokenSlices(from: "# Heading\n\nKeep **bold**.")
@@ -829,7 +861,7 @@ final class PhaseBRehearsalTests: XCTestCase {
         let loadedTraversal = await cache.load(contentKey: "../escape-attempt")
         XCTAssertNil(loadedTraversal)
 
-        // Non-finite PCM (NaN / Inf) rejected on store & load
+        // Non-finite PCM (NaN, +Inf, -Inf) rejected on store & load
         let nanMeta = CachedSegmentAudio(
             contentKey: "valid-nan-key",
             sampleRateHz: 24_000,
@@ -844,6 +876,47 @@ final class PhaseBRehearsalTests: XCTestCase {
         let loadedNaN = await cache.load(contentKey: "valid-nan-key")
         XCTAssertNil(loadedNaN)
 
+        await cache.store(metadata: nanMeta, pcmSamples: [0.1, Float.infinity, -Float.infinity, 0.3])
+        let loadedInf = await cache.load(contentKey: "valid-nan-key")
+        XCTAssertNil(loadedInf)
+
+        // Oversize >16 MB PCM file on disk rejected before reading (`SEC-5`)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let oversizeKey = "oversize-pcm-segment"
+        let oversizeMeta = CachedSegmentAudio(
+            contentKey: oversizeKey,
+            sampleRateHz: 24_000,
+            pcmSampleCount: (NarrationSegmentCache.maxSegmentPCMBytes / MemoryLayout<Float>.size) + 1,
+            tokenIDs: nil,
+            predictedDurations: nil,
+            normalizedText: "Too big",
+            timingProvenance: .segmentEstimated,
+            droppedLeadingSilenceSamples: 0
+        )
+        try JSONEncoder().encode(oversizeMeta).write(to: tempDir.appendingPathComponent("\(oversizeKey).meta.json"))
+        try Data(count: NarrationSegmentCache.maxSegmentPCMBytes + 4).write(to: tempDir.appendingPathComponent("\(oversizeKey).f32"))
+        let loadedOversize = await cache.load(contentKey: oversizeKey)
+        XCTAssertNil(loadedOversize)
+
+        // Marker count > 8,192 cap rejected on store & load
+        let tooManyMarkers = (0..<8_193).map {
+            SpeechWordMarker(canonicalSampleOffset: Int64($0), utf16Location: $0, utf16Length: 1)
+        }
+        let markerOverflowMeta = CachedSegmentAudio(
+            contentKey: "marker-overflow-key",
+            sampleRateHz: 24_000,
+            pcmSampleCount: 100,
+            tokenIDs: nil,
+            predictedDurations: nil,
+            normalizedText: "Overflow",
+            timingProvenance: .segmentEstimated,
+            droppedLeadingSilenceSamples: 0,
+            wordMarkers: tooManyMarkers
+        )
+        await cache.store(metadata: markerOverflowMeta, pcmSamples: [Float](repeating: 0.01, count: 100))
+        let loadedMarkerOverflow = await cache.load(contentKey: "marker-overflow-key")
+        XCTAssertNil(loadedMarkerOverflow)
+
         // Valid v2 entry with wordMarkers persists & reloads cleanly
         let goodMeta = CachedSegmentAudio(
             contentKey: "valid-v2-markers",
@@ -851,10 +924,10 @@ final class PhaseBRehearsalTests: XCTestCase {
             pcmSampleCount: 1_200,
             tokenIDs: nil,
             predictedDurations: nil,
-            wordMarkers: [SpeechWordMarker(canonicalSampleOffset: 200, utf16Location: 0, utf16Length: 4)],
             normalizedText: "Test",
             timingProvenance: .segmentEstimated,
-            droppedLeadingSilenceSamples: 0
+            droppedLeadingSilenceSamples: 0,
+            wordMarkers: [SpeechWordMarker(canonicalSampleOffset: 200, utf16Location: 0, utf16Length: 4)]
         )
         await cache.store(metadata: goodMeta, pcmSamples: [Float](repeating: 0.05, count: 1_200))
         let loadedGood = await cache.load(contentKey: "valid-v2-markers")
@@ -863,10 +936,196 @@ final class PhaseBRehearsalTests: XCTestCase {
 
         // Legacy v1 JSON (missing `wordMarkers` field) decodes resiliently with `wordMarkers == []`
         let legacyJSON = """
-        {"contentKey":"legacy-v1","sampleRateHz":24000,"pcmSampleCount":100,"timingProvenance":"segment_estimated","droppedLeadingSilenceSamples":0}
+        {"contentKey":"legacy-v1","sampleRateHz":24000,"pcmSampleCount":100,"timingProvenance":"segmentEstimated","droppedLeadingSilenceSamples":0}
         """
         let decodedLegacy = try JSONDecoder().decode(CachedSegmentAudio.self, from: Data(legacyJSON.utf8))
         XCTAssertEqual(decodedLegacy.wordMarkers, [])
+    }
+
+    func testTableReadEngineResolverRoutingNonEnglishAppleProviderAndInvalidKokoroVoice() async {
+        // Non-English locale routes cleanly to Apple System Speech even when Kokoro is preferred
+        let nonEnglish = await TableReadEngineResolver.resolve(
+            localeIdentifier: "fr-FR",
+            preferredProvider: "kokoro",
+            selectedKokoroVoiceID: SpeechVoiceCatalog.defaultKokoroEnglishVoiceID,
+            selectedAppleVoiceID: "",
+            injectedEngine: nil,
+            existingActiveEngine: nil
+        )
+        XCTAssertEqual(nonEnglish.engine.providerID, .appleSystemSpeech)
+        XCTAssertEqual(nonEnglish.routeProfileTag, "apple-system-v2")
+
+        // Explicit "apple" provider forces Apple System Speech
+        let explicitApple = await TableReadEngineResolver.resolve(
+            localeIdentifier: "en-US",
+            preferredProvider: "apple",
+            selectedKokoroVoiceID: SpeechVoiceCatalog.defaultKokoroEnglishVoiceID,
+            selectedAppleVoiceID: "",
+            injectedEngine: nil,
+            existingActiveEngine: nil
+        )
+        XCTAssertEqual(explicitApple.engine.providerID, .appleSystemSpeech)
+
+        // Invalid Kokoro voice ID falls back cleanly to Apple System Speech
+        let invalidKokoro = await TableReadEngineResolver.resolve(
+            localeIdentifier: "en-US",
+            preferredProvider: "kokoro",
+            selectedKokoroVoiceID: "not_a_real_kokoro_voice",
+            selectedAppleVoiceID: "",
+            injectedEngine: nil,
+            existingActiveEngine: nil
+        )
+        XCTAssertEqual(invalidKokoro.engine.providerID, .appleSystemSpeech)
+    }
+
+    @MainActor
+    func testNarrationAudioPlayerStreamingUnderrunKeepsAudioInputGateClosedUntilFinalized() async throws {
+        let coord = AudioRoutingCoordinator()
+        let player = NarrationAudioPlayer(routingCoordinator: coord)
+        player.useOfflineManualRendering = true
+
+        var finishedCount = 0
+        player.onPlaybackFinished = { finishedCount += 1 }
+
+        player.beginStreamingSession(sampleRateHz: 24_000, autoPlay: true, initialStartSample: 0)
+        try player.appendStreamedSegment(
+            canonicalPCM: [Float](repeating: 0.04, count: 4_800),
+            leadingSilenceSamples: 0,
+            trailingSilenceSamples: 0,
+            contentKey: "stream-seg-0"
+        )
+        XCTAssertTrue(player.isPlaying)
+        XCTAssertTrue(player.isEngineRunning)
+        XCTAssertFalse(coord.isMicCaptureAllowed, "AudioInputGate must be CLOSED while playing")
+
+        // Segment 0 completes while stream is NOT finalized -> enters underrun wait with gate STILL CLOSED
+        player.handleSegmentBufferPlayedBack(segmentIndex: 0, generation: player.playbackGeneration)
+        XCTAssertTrue(player.isWaitingForStreamData)
+        XCTAssertTrue(player.isPlaying)
+        XCTAssertFalse(coord.isMicCaptureAllowed, "AudioInputGate must stay CLOSED during streaming underrun")
+        XCTAssertEqual(finishedCount, 0)
+
+        // Segment 1 arrives -> exits underrun cleanly
+        try player.appendStreamedSegment(
+            canonicalPCM: [Float](repeating: 0.04, count: 4_800),
+            leadingSilenceSamples: 0,
+            trailingSilenceSamples: 0,
+            contentKey: "stream-seg-1"
+        )
+        XCTAssertFalse(player.isWaitingForStreamData)
+        XCTAssertTrue(player.isPlaying)
+
+        // Finalize stream and complete segment 1 -> AVAudioEngine stops and AudioInputGate drains open
+        player.finalizeStreamingSession()
+        player.handleSegmentBufferPlayedBack(segmentIndex: 1, generation: player.playbackGeneration)
+        XCTAssertFalse(player.isPlaying)
+        XCTAssertFalse(player.isEngineRunning, "AVAudioEngine must stop on natural completion (PERF-3)")
+        try await waitUntil(timeoutSeconds: 2.0) { finishedCount == 1 && coord.isMicCaptureAllowed }
+    }
+
+    @MainActor
+    func testTableReadActivePlaybackAndSynthesisPreemptionAndDeinitLeaseTeardown() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dante-tr45-preempt-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let cache = NarrationSegmentCache(rootDirectory: tempDir)
+        let coord = AudioRoutingCoordinator()
+        let arbiter = SpeechResourceArbiter()
+        let fastEngine = PhaseB45RecordingMockEngine()
+
+        // 1. Active playback preemption MUST stop NarrationAudioPlayer, open AudioInputGate, and NOT fire onSynthesisFailed (`B-2`)
+        let playingController = TableReadController(
+            engine: fastEngine,
+            cache: cache,
+            routingCoordinator: coord,
+            arbiter: arbiter
+        )
+        playingController.player.useOfflineManualRendering = true
+        var playingSynthFailedCount = 0
+        playingController.onSynthesisFailed = { _ in playingSynthFailedCount += 1 }
+
+        playingController.startTableRead(
+            scriptID: UUID(),
+            pages: ["Active playback preemption test sentence."],
+            autoPlay: true,
+            targetWPM: 150
+        )
+        try await waitUntil { playingController.lifecycle.isPlaying && !playingController.lifecycle.isSynthesizing }
+        XCTAssertTrue(playingController.isPlayerEngineRunning)
+        XCTAssertFalse(coord.isMicCaptureAllowed)
+
+        let recLease = try XCTUnwrap(arbiter.acquireLease(priority: .recording, label: "camera-preempt"))
+        try await waitUntil { !playingController.lifecycle.isPlaying && !playingController.isPlayerEngineRunning }
+        XCTAssertTrue(coord.isMicCaptureAllowed, "Arbiter preemption MUST stop NarrationAudioPlayer and release AudioInputGate (B-2)")
+        XCTAssertEqual(playingSynthFailedCount, 0, "Preempting active playback (not synthesis) must not fire onSynthesisFailed")
+        arbiter.releaseLease(recLease)
+
+        // 2a. Active synthesis preemption MUST cancel slow engine, halt synthesis, and fire onSynthesisFailed once
+        let slowEngine = PhaseB45SlowMockEngine()
+        let synthController = TableReadController(
+            engine: slowEngine,
+            cache: cache,
+            routingCoordinator: coord,
+            arbiter: arbiter
+        )
+        var slowSynthFailedCount = 0
+        synthController.onSynthesisFailed = { _ in slowSynthFailedCount += 1 }
+        synthController.startTableRead(
+            scriptID: UUID(),
+            pages: ["Slow synthesis preemption sentence."],
+            autoPlay: false,
+            targetWPM: 150
+        )
+        try await waitUntil { synthController.lifecycle.isSynthesizing && slowEngine.hasStartedSynthesis }
+        let recLease2 = try XCTUnwrap(arbiter.acquireLease(priority: .recording, label: "camera-preempt-synth"))
+        try await waitUntil { !synthController.lifecycle.isSynthesizing && slowEngine.wasCancelled }
+        XCTAssertEqual(slowSynthFailedCount, 1, "Preempting active synthesis should report onSynthesisFailed")
+        arbiter.releaseLease(recLease2)
+
+        // 2b. Deinit while actively playing MUST release held SpeechResourceLease and open AudioInputGate (`B-3`)
+        do {
+            let ephemeralController = TableReadController(
+                engine: fastEngine,
+                cache: cache,
+                routingCoordinator: coord,
+                arbiter: arbiter
+            )
+            ephemeralController.player.useOfflineManualRendering = true
+            ephemeralController.startTableRead(
+                scriptID: UUID(),
+                pages: ["Active playback deinit teardown sentence."],
+                autoPlay: true,
+                targetWPM: 150
+            )
+            try await waitUntil { ephemeralController.lifecycle.isPlaying && !ephemeralController.lifecycle.isSynthesizing }
+            XCTAssertFalse(coord.isMicCaptureAllowed)
+        }
+        // After controller deinit, `.batchSynthesis` lease acquisition MUST succeed immediately (no leaked lease!)
+        let batchLease = arbiter.acquireLease(priority: .batchSynthesis, label: "post-deinit-check")
+        XCTAssertNotNil(batchLease, "TableReadController.deinit MUST release held SpeechResourceLease (B-3)")
+        if let batchLease { arbiter.releaseLease(batchLease) }
+        try await waitUntil(timeoutSeconds: 2.0) { coord.isMicCaptureAllowed }
+
+        // 3. Paused live WPM debounce preserves paused state and refreshes timeline without auto-playing (`AC-2`)
+        let pausedController = TableReadController(
+            engine: fastEngine,
+            cache: cache,
+            routingCoordinator: coord,
+            arbiter: arbiter
+        )
+        pausedController.startTableRead(
+            scriptID: UUID(),
+            pages: ["Paused WPM live re-synthesis test."],
+            autoPlay: false,
+            targetWPM: 150,
+            preservePausedState: true
+        )
+        try await waitUntil { !pausedController.lifecycle.isSynthesizing && pausedController.lifecycle.isPaused }
+        pausedController.adjustLiveTargetWPM(195, debounceNanoseconds: 20_000_000)
+        try await Task.sleep(for: .milliseconds(80))
+        try await waitUntil { !pausedController.lifecycle.isSynthesizing }
+        XCTAssertEqual(pausedController.lifecycle.targetWPM, 195)
+        XCTAssertTrue(pausedController.lifecycle.isPaused, "Paused live WPM change must preserve paused state")
+        XCTAssertFalse(pausedController.lifecycle.isPlaying)
     }
 
     @MainActor
@@ -950,16 +1209,16 @@ final class PhaseBRehearsalTests: XCTestCase {
         _ = coord.beginSynthesisPlayback()
         coord.finishSynthesisPlaybackAndDrain(outputLatency: 0.18)
         XCTAssertTrue(coord.isAcousticDrainPending)
-        XCTAssertFalse(coord.isMicrophoneCaptureAllowed)
+        XCTAssertFalse(coord.isMicCaptureAllowed)
 
         var handoffCompleted = false
         controller.handoffToTeleprompter { handoffCompleted = true }
         XCTAssertFalse(handoffCompleted, "Handoff must wait for pending acoustic drain")
         XCTAssertTrue(controller.lifecycle.isHandoffPending)
-        XCTAssertFalse(coord.isMicrophoneCaptureAllowed, "Handoff must NOT prematurely open AudioInputGate via abortSynthesisPlaybackImmediately")
+        XCTAssertFalse(coord.isMicCaptureAllowed, "Handoff must NOT prematurely open AudioInputGate via abortSynthesisPlaybackImmediately")
 
         try await waitUntil(timeoutSeconds: 2.0) { handoffCompleted }
-        XCTAssertTrue(coord.isMicrophoneCaptureAllowed)
+        XCTAssertTrue(coord.isMicCaptureAllowed)
         XCTAssertFalse(controller.lifecycle.isHandoffPending)
 
         // SpeechResourceArbiter recording lease blocks Table Read resurrection without firing spurious onSynthesisFailed when idle
@@ -983,6 +1242,92 @@ final class PhaseBRehearsalTests: XCTestCase {
         }
         XCTAssertTrue(condition(), "Timed out waiting for condition")
     }
+}
+
+private final class PhaseB45SlowMockEngine: SpeechSynthesisEngine, Sendable {
+    nonisolated let providerID: SpeechSynthesisProviderID = .appleSystemSpeech
+
+    private struct State: Sendable {
+        var started = false
+        var cancelled = false
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    nonisolated var hasStartedSynthesis: Bool {
+        state.withLock { $0.started }
+    }
+
+    nonisolated var wasCancelled: Bool {
+        state.withLock { $0.cancelled }
+    }
+
+    func initialize() async throws {}
+
+    func capabilities() async -> SpeechSynthesisCapabilities {
+        SpeechSynthesisCapabilities(
+            providerID: .appleSystemSpeech,
+            supportedLocales: ["en-US"],
+            supportsCustomLexicon: true,
+            supportsPhonemeInput: false,
+            supportsSSML: false,
+            supportsPunctuationPauses: false,
+            supportsWordDurationTimings: false,
+            supportsIncrementalChunking: false,
+            nativeSampleRateHz: 24_000,
+            isOfflineReady: true,
+            fallbackReason: nil
+        )
+    }
+
+    func synthesize(_ request: SpeechSynthesisRequest) async throws -> SpeechSynthesisResult {
+        state.withLock { $0.started = true }
+        try await Task.sleep(for: .seconds(5))
+        let samples = [Float](repeating: 0.02, count: 2_400)
+        let chunk = SpeechSynthesisChunk(
+            requestID: request.id,
+            chunkIndex: 0,
+            pcmSamples: samples,
+            sampleRateHz: 24_000,
+            normalizedText: request.input.rawText,
+            phonemes: nil,
+            droppedLeadingSilenceFrames: 0,
+            timingProvenance: .segmentEstimated,
+            isFinal: true
+        )
+        return SpeechSynthesisResult(
+            pcmSamples: samples,
+            sampleRateHz: 24_000,
+            channelCount: 1,
+            provider: .appleSystemSpeech,
+            modelRevision: "slow-mock-v1",
+            voiceID: request.voiceID,
+            chunks: [chunk],
+            timingProvenance: .segmentEstimated
+        )
+    }
+
+    nonisolated func synthesizeChunks(_ request: SpeechSynthesisRequest) -> BoundedSynthesisStream {
+        BoundedSynthesisStream(onCancel: { [weak self] in
+            self?.state.withLock { $0.cancelled = true }
+        }) { continuation in
+            Task {
+                if let res = try? await self.synthesize(request), let first = res.chunks.first {
+                    continuation.yield(first)
+                }
+                continuation.finish()
+            }
+        }
+    }
+
+    nonisolated func cancel(requestID: UUID) {
+        state.withLock { $0.cancelled = true }
+    }
+
+    nonisolated func preempt(reason: PreemptionReason) {
+        state.withLock { $0.cancelled = true }
+    }
+
+    func unload() async {}
 }
 
 private final class PhaseB45RecordingMockEngine: SpeechSynthesisEngine, Sendable {

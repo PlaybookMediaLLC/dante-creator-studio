@@ -7,6 +7,7 @@ import AppKit
 import AVFoundation
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import CryptoKit
 import Foundation
 import Speech
 import SwiftUI
@@ -531,6 +532,30 @@ struct ContentView: View {
                   pageIndex >= 0, pageIndex < service.pages.count,
                   pageIndex != service.currentPageIndex else { return }
             service.currentPageIndex = pageIndex
+        }
+        .onChange(of: activeTargetWPM) { _, newWPM in
+            if !tableRead.lifecycle.isSynthesizing && tableRead.targetWPM != newWPM {
+                tableRead.targetWPM = newWPM
+            }
+        }
+        .onChange(of: settings.synthesisVoiceID) { _, _ in
+            applyTableReadVoicePreferencesAndRestartIfActive()
+        }
+        .onChange(of: settings.appleSynthesisVoiceID) { _, _ in
+            applyTableReadVoicePreferencesAndRestartIfActive()
+        }
+        .onChange(of: settings.preferredSynthesisProvider) { _, _ in
+            applyTableReadVoicePreferencesAndRestartIfActive()
+        }
+        .onChange(of: tableRead.lifecycle.isEditPaused) { _, editPaused in
+            if editPaused {
+                TableReadTransportBar.postVoiceOverAfterHalt("Paused for edit. Press Re-read from Here to resume.")
+            }
+        }
+        .onChange(of: tableRead.lifecycle.errorMessage) { _, message in
+            if let message, !message.isEmpty {
+                TableReadTransportBar.postVoiceOverAfterHalt(message)
+            }
         }
         #if !APP_STORE
         .modifier(UpdateDropdownDismissalModifier(
@@ -1193,6 +1218,11 @@ struct ContentView: View {
                 tableRead.stop()
                 TableReadTransportBar.postVoiceOverAfterHalt("Stopped Table Read")
             }
+            .onReceive(NotificationCenter.default.publisher(for: .openRehearsalStudio)) { _ in
+                guard !isRunning, !settings.directorModeEnabled else { return }
+                tableRead.stop()
+                showRehearsalStudio = true
+            }
             .onReceive(NotificationCenter.default.publisher(for: .openPronunciationEditor)) { _ in
                 guard !isRunning, !settings.directorModeEnabled else { return }
                 tableRead.stop()
@@ -1291,13 +1321,30 @@ struct ContentView: View {
             }
             .onChange(of: tableRead.lifecycle.isPlaying) { _, _ in
                 updateLinkedFileDeferralState()
+                if !tableRead.lifecycle.isPlaying && !tableRead.lifecycle.isSynthesizing
+                    && !service.isPrompterActive && !isRecording && pendingRemoteReload {
+                    applyRemoteReloadIfNeeded()
+                    tableRead.handleExternalReloadWhilePaused(
+                        pages: service.pages,
+                        activeHook: service.activeHookText
+                    )
+                }
             }
             .onChange(of: tableRead.lifecycle.isSynthesizing) { _, _ in
                 updateLinkedFileDeferralState()
+                if !tableRead.lifecycle.isPlaying && !tableRead.lifecycle.isSynthesizing
+                    && !service.isPrompterActive && !isRecording && pendingRemoteReload {
+                    applyRemoteReloadIfNeeded()
+                    tableRead.handleExternalReloadWhilePaused(
+                        pages: service.pages,
+                        activeHook: service.activeHookText
+                    )
+                }
             }
             .onChange(of: library.remoteReloadRevision) { _, _ in
                 guard service.currentFileURL == nil else { return }
-                if service.isPrompterActive || isRecording {
+                if service.isPrompterActive || isRecording
+                    || tableRead.lifecycle.isPlaying || tableRead.lifecycle.isSynthesizing {
                     pendingRemoteReload = true
                 } else {
                     applyRemoteReloadIfNeeded()
@@ -1322,6 +1369,7 @@ struct ContentView: View {
             }
             .onChange(of: service.currentFileURL) { _, fileURL in
                 tableRead.stop()
+                tableRead.targetWPM = activeTargetWPM
                 if fileURL != nil {
                     pendingRemoteReload = false
                 }
@@ -1332,6 +1380,7 @@ struct ContentView: View {
             }
             .onChange(of: service.activeScriptID) { _, _ in
                 tableRead.stop()
+                tableRead.targetWPM = activeTargetWPM
                 speakabilityFormatRequest = nil
                 speakabilityFocusRequest = nil
                 dismissFormatFeedbackBanner()
@@ -1433,10 +1482,15 @@ struct ContentView: View {
             }
             library.onActiveScriptUpdatedRemotely = { updated in
                 guard service.currentFileURL == nil else { return }
-                if service.isPrompterActive || isRecording {
+                if service.isPrompterActive || isRecording
+                    || tableRead.lifecycle.isPlaying || tableRead.lifecycle.isSynthesizing {
                     pendingRemoteReload = true
                 } else {
                     loadScriptIntoEditor(updated, preservePageIndex: true)
+                    tableRead.handleExternalReloadWhilePaused(
+                        pages: service.pages,
+                        activeHook: service.activeHookText
+                    )
                 }
             }
             service.onBeforeRemoteScriptLaunch = { [self] in
@@ -1523,6 +1577,8 @@ struct ContentView: View {
             }
             #endif
         }
+        tableRead.targetWPM = activeTargetWPM
+        syncTableReadConfiguration()
         scheduleSpeakabilityAnalysis(for: service.currentPageText, immediate: true)
     }
 
@@ -1781,7 +1837,6 @@ struct ContentView: View {
                 }()
                 StudioRehearseStageView(
                     scriptTitle: activeEditorTitle,
-                    scriptText: service.currentPageText,
                     pages: service.pages,
                     activeHook: service.activeHookText,
                     localeIdentifier: effectiveSpeechLocaleIdentifier,
@@ -1797,13 +1852,24 @@ struct ContentView: View {
                     onStartTableRead: { startTableReadPlayback() },
                     onRereadFromHere: { rereadTableReadFromHere() },
                     onEditInWriteAt: { pageIdx, utf16Loc in
-                        if pageIdx >= 0 && pageIdx < service.pages.count {
-                            service.currentPageIndex = pageIdx
+                        let targetPage: Int
+                        let targetLoc: Int
+                        if pageIdx == SpeechSynthesisPlanner.activeHookPageIndex {
+                            targetPage = 0
+                            targetLoc = 0
+                        } else {
+                            targetPage = max(0, min(pageIdx, max(0, service.pages.count - 1)))
+                            targetLoc = max(0, utf16Loc)
+                        }
+                        if targetPage < service.pages.count {
+                            service.currentPageIndex = targetPage
                         }
                         selectStudioStage(.write)
                         speakabilityFocusRequest = SpeakabilityFocusRequest(
-                            utf16Range: NSRange(location: max(0, utf16Loc), length: 0),
-                            diagnosticHeadline: "Table Read"
+                            utf16Range: NSRange(location: targetLoc, length: 0),
+                            diagnosticHeadline: "Table Read",
+                            selectRange: false,
+                            targetPageIndex: targetPage
                         )
                     },
                     onVoicePreferenceChanged: { applyTableReadVoicePreferencesAndRestartIfActive() },
@@ -1919,12 +1985,9 @@ struct ContentView: View {
             return activeID
         }
         if let fileURL = service.currentFileURL {
-            // Deterministic external-file UUID so segment caching stays isolated from library scripts (`FAIL-8`)
-            let data = Data(fileURL.standardizedFileURL.path.utf8)
-            var bytes = [UInt8](repeating: 0, count: 16)
-            for (i, b) in data.enumerated() {
-                bytes[i % 16] ^= b
-            }
+            // Collision-resistant deterministic external-file UUID via SHA-256 (`FAIL-8`)
+            let digest = SHA256.hash(data: Data(fileURL.standardizedFileURL.path.utf8))
+            let bytes = Array(digest.prefix(16))
             return UUID(uuid: (
                 bytes[0], bytes[1], bytes[2], bytes[3],
                 bytes[4], bytes[5], bytes[6], bytes[7],
@@ -1950,6 +2013,8 @@ struct ContentView: View {
         service.activeTargetWPM = clamped
         if service.currentFileURL == nil {
             library.updateActiveMetadata(targetWPM: clamped)
+        } else {
+            externalFileTargetWPM = clamped
         }
     }
 
@@ -1997,18 +2062,27 @@ struct ContentView: View {
         filmAudioMeter.stop()
         if isRecording { stopRecording() }
         syncTableReadConfiguration()
+        let fallbackAnchor: TableReadStartAnchor? =
+            (tableRead.lifecycle.isExternalReloadStale || tableRead.hasCapturedEditResumeAnchor)
+            ? nil
+            : TableReadStartAnchor(pageIndex: service.currentPageIndex, rawUTF16Location: editorCaretPosition)
         tableRead.rereadFromHere(
             scriptID: resolvedTableReadScriptID(),
             pages: service.pages,
             activeHook: service.activeHookText,
             dictionary: library.pronunciationDictionary,
-            anchor: TableReadStartAnchor(pageIndex: service.currentPageIndex, rawUTF16Location: editorCaretPosition)
+            anchor: fallbackAnchor
         )
     }
 
     private func applyTableReadVoicePreferencesAndRestartIfActive() {
+        let changed = tableRead.localeIdentifier != effectiveSpeechLocaleIdentifier
+            || tableRead.selectedVoiceID != settings.synthesisVoiceID
+            || tableRead.selectedAppleVoiceID != settings.appleSynthesisVoiceID
+            || tableRead.preferredProvider != settings.preferredSynthesisProvider
         syncTableReadConfiguration()
-        guard tableRead.lifecycle.isPlaying || tableRead.lifecycle.isPaused || tableRead.lifecycle.isSynthesizing else {
+        guard changed,
+              tableRead.lifecycle.isPlaying || tableRead.lifecycle.isPaused || tableRead.lifecycle.isSynthesizing else {
             return
         }
         let anchor = tableRead.currentPlaybackAnchor()
@@ -2020,7 +2094,8 @@ struct ContentView: View {
             autoPlay: shouldPlay,
             targetWPM: activeTargetWPM,
             activeHook: service.activeHookText,
-            startAnchor: anchor
+            startAnchor: anchor,
+            preservePausedState: !shouldPlay
         )
     }
 
@@ -3740,11 +3815,12 @@ struct ContentView: View {
                     Spacer(minLength: 0)
                     GeometryReader { editorGeo in
                         ZStack(alignment: .topLeading) {
-                            HighlightingTextEditor(
+                            TableReadAwareMacEditor(
+                                tableRead: tableRead,
+                                currentPageIndex: service.currentPageIndex,
                                 text: currentText,
                                 font: settings.editorFont,
                                 highlightRange: dictationHighlightRange,
-                                playbackHighlightRange: (tableRead.highlight.activePageIndex >= 0 && tableRead.highlight.activePageIndex == service.currentPageIndex) ? tableRead.highlight.activeHighlightRange : nil,
                                 caretPosition: $dictationCaretPosition,
                                 editorCaretPosition: $editorCaretPosition,
                                 onUserSelectionChange: {
@@ -4856,9 +4932,41 @@ struct ContentView: View {
                 && !settings.directorModeEnabled
                 && !isRunning
                 && !isRecording
-            let isTableReadActive = tableRead.lifecycle.isPlaying || tableRead.lifecycle.isSynthesizing
+            let isTableReadPlaying = tableRead.lifecycle.isPlaying
+            let isTableReadSynthesizing = tableRead.lifecycle.isSynthesizing && !isTableReadPlaying
+            let isTableReadNeedsReread = (tableRead.lifecycle.isEditPaused || tableRead.lifecycle.isExternalReloadStale) && !isTableReadPlaying && !isTableReadSynthesizing
+            let isTableReadPaused = tableRead.lifecycle.isPaused && !isTableReadPlaying && !isTableReadSynthesizing && !isTableReadNeedsReread
+            let isTableReadActive = isTableReadPlaying || isTableReadSynthesizing
             let isTableReadVisible = tableRead.lifecycle.isSessionVisible
             let canStopOrStartTableRead = isTableReadVisible || (canTriggerAudioTools && hasAnyContent)
+            let tableReadIcon: String = {
+                if isTableReadPlaying { return "pause.circle.fill" }
+                if isTableReadSynthesizing { return "stop.circle.fill" }
+                if isTableReadNeedsReread { return "arrow.clockwise.circle.fill" }
+                if isTableReadPaused { return "play.circle.fill" }
+                return "speaker.wave.2"
+            }()
+            let tableReadFullLabel: String = {
+                if isTableReadPlaying { return "Pause Read" }
+                if isTableReadSynthesizing { return "Stop Read" }
+                if isTableReadNeedsReread { return "Re-read" }
+                if isTableReadPaused { return "Resume Read" }
+                return "Table Read"
+            }()
+            let tableReadCompactLabel: String = {
+                if isTableReadPlaying { return "Pause" }
+                if isTableReadSynthesizing { return "Stop" }
+                if isTableReadNeedsReread { return "Re-read" }
+                if isTableReadPaused { return "Resume" }
+                return "Read"
+            }()
+            let tableReadAccessibilityLabel: String = {
+                if isTableReadPlaying { return "Pause Table Read" }
+                if isTableReadSynthesizing { return "Stop Table Read" }
+                if isTableReadNeedsReread { return "Re-read from Here" }
+                if isTableReadPaused { return "Resume Table Read" }
+                return "Table Read"
+            }()
             let toggleTableReadAction: () -> Void = {
                 guard canStopOrStartTableRead else { return }
                 toggleTableReadPlayback()
@@ -4891,12 +4999,12 @@ struct ContentView: View {
                     // Table Read (⌥⌘L — avoids macOS Option+Space non-breaking space typing hijack)
                     Button(action: toggleTableReadAction) {
                         HStack(spacing: 5) {
-                            Image(systemName: isTableReadActive ? "stop.circle.fill" : "speaker.wave.2")
+                            Image(systemName: tableReadIcon)
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(isTableReadActive ? palette.accentText : palette.textSecondary)
-                            Text(isTableReadActive ? "Stop Read" : "Table Read")
+                                .foregroundStyle(isTableReadVisible ? palette.accentText : palette.textSecondary)
+                            Text(tableReadFullLabel)
                                 .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(isTableReadActive ? palette.accentText : palette.textSecondary)
+                                .foregroundStyle(isTableReadVisible ? palette.accentText : palette.textSecondary)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
@@ -4911,6 +5019,7 @@ struct ContentView: View {
                     .buttonStyle(.plain)
                     .disabled(!canStopOrStartTableRead)
                     .opacity(canStopOrStartTableRead ? 1 : 0.45)
+                    .accessibilityLabel(tableReadAccessibilityLabel)
                     .help("Table Read with synchronized word highlighting (⌥⌘L)")
 
                     // Pronunciations quick-fix (⇧⌘P)
@@ -4992,12 +5101,12 @@ struct ContentView: View {
                 HStack(spacing: 6) {
                     Button(action: toggleTableReadAction) {
                         HStack(spacing: 5) {
-                            Image(systemName: isTableReadActive ? "stop.circle.fill" : "speaker.wave.2")
+                            Image(systemName: tableReadIcon)
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(isTableReadActive ? palette.accentText : palette.textSecondary)
-                            Text(isTableReadActive ? "Stop" : "Read")
+                                .foregroundStyle(isTableReadVisible ? palette.accentText : palette.textSecondary)
+                            Text(tableReadCompactLabel)
                                 .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(isTableReadActive ? palette.accentText : palette.textSecondary)
+                                .foregroundStyle(isTableReadVisible ? palette.accentText : palette.textSecondary)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
@@ -5012,6 +5121,7 @@ struct ContentView: View {
                     .buttonStyle(.plain)
                     .disabled(!canStopOrStartTableRead)
                     .opacity(canStopOrStartTableRead ? 1 : 0.45)
+                    .accessibilityLabel(tableReadAccessibilityLabel)
                     .help("Table Read with synchronized word highlighting (⌥⌘L)")
 
                     Menu {
@@ -5047,8 +5157,8 @@ struct ContentView: View {
 
                 Menu {
                     Button(
-                        isTableReadActive ? "Stop Table Read (⌥⌘L)" : "Table Read (⌥⌘L)",
-                        systemImage: isTableReadActive ? "stop.circle.fill" : "speaker.wave.2",
+                        "\(tableReadAccessibilityLabel) (⌥⌘L)",
+                        systemImage: tableReadIcon,
                         action: toggleTableReadAction
                     )
                     .disabled(!canStopOrStartTableRead)
@@ -5058,9 +5168,9 @@ struct ContentView: View {
                         .disabled(!hasAnyContent)
                     Button("Pronunciation Dictionary (⇧⌘P)", systemImage: "character.phonetic", action: openPronunciationsAction)
                 } label: {
-                    Image(systemName: isTableReadActive ? "stop.circle.fill" : "speaker.wave.2")
+                    Image(systemName: tableReadIcon)
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(isTableReadActive ? palette.accentText : palette.textSecondary)
+                        .foregroundStyle(isTableReadVisible ? palette.accentText : palette.textSecondary)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 5)
                         .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -5081,10 +5191,10 @@ struct ContentView: View {
                 Button(action: toggleTableReadAction) {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 5) {
-                            Image(systemName: tableRead.lifecycle.isPlaying ? "pause.circle.fill" : "speaker.wave.2")
+                            Image(systemName: tableReadIcon)
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(isTableReadVisible ? palette.accentText : palette.textSecondary)
-                            Text(tableRead.lifecycle.isPlaying ? "Pause Read" : "Table Read")
+                            Text(tableReadFullLabel)
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(isTableReadVisible ? palette.accentText : palette.textPrimary)
                                 .lineLimit(1)
@@ -5092,17 +5202,17 @@ struct ContentView: View {
                         }
 
                         HStack(spacing: 4) {
-                            Image(systemName: tableRead.lifecycle.isPlaying ? "pause.circle.fill" : "speaker.wave.2")
+                            Image(systemName: tableReadIcon)
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(isTableReadVisible ? palette.accentText : palette.textSecondary)
-                            Text(tableRead.lifecycle.isPlaying ? "Pause" : "Read")
+                            Text(tableReadCompactLabel)
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(isTableReadVisible ? palette.accentText : palette.textPrimary)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
 
-                        Image(systemName: tableRead.lifecycle.isPlaying ? "pause.circle.fill" : "speaker.wave.2")
+                        Image(systemName: tableReadIcon)
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(isTableReadVisible ? palette.accentText : palette.textSecondary)
                     }
@@ -5120,7 +5230,7 @@ struct ContentView: View {
                 .buttonStyle(.plain)
                 .disabled(!canStopOrStartTableRead)
                 .opacity(canStopOrStartTableRead ? 1 : 0.45)
-                .accessibilityLabel(tableRead.lifecycle.isPlaying ? "Pause Table Read" : "Table Read")
+                .accessibilityLabel(tableReadAccessibilityLabel)
                 .accessibilityIdentifier("macWriteFooterTableReadButton")
                 .help("Listen to your script read aloud offline at Target WPM (⌥⌘L)")
             }
@@ -7004,6 +7114,75 @@ private struct UpdateDropdownDismissalModifier: ViewModifier {
     }
 }
 #endif
+
+private struct TableReadAwareMacEditor: View {
+    let tableRead: TableReadController
+    let currentPageIndex: Int
+    @Binding var text: String
+    let font: NSFont
+    let highlightRange: NSRange?
+    @Binding var caretPosition: Int?
+    @Binding var editorCaretPosition: Int
+    let onUserSelectionChange: (() -> Void)?
+    let onDropImportURLs: (([URL]) -> Void)?
+    let documentIdentity: String
+    let speakabilityDiagnostics: [SpeakabilityDiagnostic]
+    let speakabilitySourceUTF16Length: Int?
+    let speakabilityHighlightsEnabled: Bool
+    let isDictating: Bool
+    let formatRequest: SpeakabilityFormatCommand?
+    let focusRequest: SpeakabilityFocusRequest?
+    let onSelectionHasTextChanged: ((Bool) -> Void)?
+    let onConsumeFormatRequest: ((UUID) -> Void)?
+    let onFormatCompleted: ((SpokenLineFormatResult, Bool) -> Void)?
+    let onConsumeFocusRequest: ((UUID) -> Void)?
+    let onMarkedTextStateChanged: ((Bool) -> Void)?
+    let isSlashMenuOpen: Bool
+    let slashInsertRequest: SlashSnippetInsertCommand?
+    let onSlashMatchChanged: ((SlashCommandMatch?, CGRect?) -> Void)?
+    let onSlashKeyCommand: ((SlashCommandKeyEvent) -> Bool)?
+    let onConsumeSlashInsertRequest: ((UUID) -> Void)?
+    let hasPendingStructuralUndo: Bool
+    let editorFocusRequestID: UUID?
+    let onConsumeEditorFocusRequest: ((UUID) -> Void)?
+
+    var body: some View {
+        let highlight = tableRead.highlight
+        let activeRange: NSRange? = (highlight.activePageIndex >= 0 && highlight.activePageIndex == currentPageIndex)
+            ? highlight.activeHighlightRange
+            : nil
+        HighlightingTextEditor(
+            text: $text,
+            font: font,
+            highlightRange: highlightRange,
+            playbackHighlightRange: activeRange,
+            caretPosition: $caretPosition,
+            editorCaretPosition: $editorCaretPosition,
+            onUserSelectionChange: onUserSelectionChange,
+            onDropImportURLs: onDropImportURLs,
+            documentIdentity: documentIdentity,
+            speakabilityDiagnostics: speakabilityDiagnostics,
+            speakabilitySourceUTF16Length: speakabilitySourceUTF16Length,
+            speakabilityHighlightsEnabled: speakabilityHighlightsEnabled,
+            isDictating: isDictating,
+            formatRequest: formatRequest,
+            focusRequest: focusRequest,
+            onSelectionHasTextChanged: onSelectionHasTextChanged,
+            onConsumeFormatRequest: onConsumeFormatRequest,
+            onFormatCompleted: onFormatCompleted,
+            onConsumeFocusRequest: onConsumeFocusRequest,
+            onMarkedTextStateChanged: onMarkedTextStateChanged,
+            isSlashMenuOpen: isSlashMenuOpen,
+            slashInsertRequest: slashInsertRequest,
+            onSlashMatchChanged: onSlashMatchChanged,
+            onSlashKeyCommand: onSlashKeyCommand,
+            onConsumeSlashInsertRequest: onConsumeSlashInsertRequest,
+            hasPendingStructuralUndo: hasPendingStructuralUndo,
+            editorFocusRequestID: editorFocusRequestID,
+            onConsumeEditorFocusRequest: onConsumeEditorFocusRequest
+        )
+    }
+}
 
 #Preview {
     ContentView()

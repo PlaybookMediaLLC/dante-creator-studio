@@ -96,6 +96,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
     var onSlashKeyCommand: ((SlashCommandKeyEvent) -> Bool)? = nil
     var onConsumeSlashInsertRequest: ((UUID) -> Void)? = nil
     var onAccessibilityInsertSnippet: (() -> Void)? = nil
+    var onCaretLocationChanged: ((Int) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -178,6 +179,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
         private var lastHandledSlashInsertRequestID: UUID?
         private var lastReportedHasSelection: Bool?
         private var lastReportedSelectionRange: NSRange?
+        private var lastReportedCaretLocation: Int?
         private var fallbackUndoSnapshot: FallbackUndoSnapshot?
         private var appliedPlaybackRange: NSRange?
         private var lastPlaybackLayoutSignature: String?
@@ -426,7 +428,7 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
                     self?.parent.onTapDiagnostic?(nil)
                 }
             }
-            reportSelectionState(hasSelection: hasSelection, selectionRange: selectionToReport)
+            reportSelectionState(hasSelection: hasSelection, selectionRange: selectionToReport, caretLocation: selected.location)
             reportSlashMatch(for: textView)
         }
 
@@ -447,7 +449,13 @@ struct BracketHighlightingTextEditor: UIViewRepresentable {
             }
         }
 
-        private func reportSelectionState(hasSelection: Bool, selectionRange: NSRange?) {
+        private func reportSelectionState(hasSelection: Bool, selectionRange: NSRange?, caretLocation: Int) {
+            if lastReportedCaretLocation != caretLocation {
+                lastReportedCaretLocation = caretLocation
+                DispatchQueue.main.async { [weak self] in
+                    self?.parent.onCaretLocationChanged?(caretLocation)
+                }
+            }
             guard lastReportedHasSelection != hasSelection || lastReportedSelectionRange != selectionRange else {
                 return
             }

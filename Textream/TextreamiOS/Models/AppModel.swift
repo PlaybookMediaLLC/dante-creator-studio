@@ -216,19 +216,25 @@ final class AppModel {
     /// Monotonically increments whenever an external linked-file reload updates the active script (`#45`, `SEC-6`).
     var externalReloadRevision: Int = 0
     /// Synchronizes cached synthesis voice/provider properties after `@AppStorage` edits in SettingsView.
-    func refreshSynthesisPreferencesFromDefaults() {
+    @discardableResult
+    func refreshSynthesisPreferencesFromDefaults() -> Bool {
+        var didChange = false
         let latestVoice = defaults.string(forKey: Key.synthesisVoiceID) ?? "af_heart"
         if synthesisVoiceID != latestVoice {
             synthesisVoiceID = latestVoice
+            didChange = true
         }
         let latestAppleVoice = defaults.string(forKey: Key.appleSynthesisVoiceID) ?? ""
         if appleSynthesisVoiceID != latestAppleVoice {
             appleSynthesisVoiceID = latestAppleVoice
+            didChange = true
         }
         let latestProvider = defaults.string(forKey: Key.preferredSynthesisProvider) ?? "automatic"
         if preferredSynthesisProvider != latestProvider {
             preferredSynthesisProvider = latestProvider
+            didChange = true
         }
+        return didChange
     }
     var pronunciationDictionary: PronunciationDictionary {
         pronunciationStore.dictionary

@@ -105,6 +105,10 @@ final class TableReadController {
         var registrationToken: UUID?
         var activeEngine: (any SpeechSynthesisEngine)?
         var isSynthesizing: Bool = false
+        var activeLease: SpeechResourceLease?
+        var activeRequestID: UUID?
+        var synthesisTask: Task<Void, Never>?
+        var wpmDebounceTask: Task<Void, Never>?
     }
 
     private struct SessionSourceSnapshot {
@@ -116,7 +120,7 @@ final class TableReadController {
         let sourceRevisionHash: String
     }
 
-    @ObservationIgnored private let player: NarrationAudioPlayer
+    @ObservationIgnored internal let player: NarrationAudioPlayer
     @ObservationIgnored private let cache: NarrationSegmentCache
     @ObservationIgnored private let routingCoordinator: AudioRoutingCoordinator
     @ObservationIgnored private let arbiter: SpeechResourceArbiter
@@ -135,9 +139,12 @@ final class TableReadController {
     @ObservationIgnored private var isScrubbing: Bool = false
     @ObservationIgnored private var wasPlayingBeforeScrub: Bool = false
     @ObservationIgnored private var sessionGeneration: UInt64 = 0
+    @ObservationIgnored private var ownsIOSPlaybackAudioSession: Bool = false
+    @ObservationIgnored private var lastAutoPlayRequested: Bool = true
 
     var isPlayerEngineRunning: Bool { player.isEngineRunning }
     var playerCachedBufferBytes: Int { player.cachedBufferBytes }
+    var hasCapturedEditResumeAnchor: Bool { editResumeAnchor != nil }
 
     init(
         engine: (any SpeechSynthesisEngine)? = nil,
@@ -151,7 +158,16 @@ final class TableReadController {
         self.routingCoordinator = routingCoordinator
         self.arbiter = arbiter
         self.arbiterLock = OSAllocatedUnfairLock(
-            initialState: ArbiterTeardownState(arbiter: arbiter, registrationToken: nil, activeEngine: engine, isSynthesizing: false)
+            initialState: ArbiterTeardownState(
+                arbiter: arbiter,
+                registrationToken: nil,
+                activeEngine: engine,
+                isSynthesizing: false,
+                activeLease: nil,
+                activeRequestID: nil,
+                synthesisTask: nil,
+                wpmDebounceTask: nil
+            )
         )
         self.player = NarrationAudioPlayer(routingCoordinator: routingCoordinator)
 
@@ -205,11 +221,28 @@ final class TableReadController {
     }
 
     deinit {
-        let extracted = arbiterLock.withLock { st -> (SpeechResourceArbiter, UUID?) in
+        let extracted = arbiterLock.withLock { st -> (SpeechResourceArbiter, UUID?, SpeechResourceLease?, (any SpeechSynthesisEngine)?, UUID?, Task<Void, Never>?, Task<Void, Never>?) in
             let t = st.registrationToken
+            let lease = st.activeLease
+            let eng = st.activeEngine
+            let reqID = st.activeRequestID
+            let sTask = st.synthesisTask
+            let wTask = st.wpmDebounceTask
             st.registrationToken = nil
+            st.activeLease = nil
             st.activeEngine = nil
-            return (st.arbiter, t)
+            st.activeRequestID = nil
+            st.synthesisTask = nil
+            st.wpmDebounceTask = nil
+            return (st.arbiter, t, lease, eng, reqID, sTask, wTask)
+        }
+        extracted.5?.cancel()
+        extracted.6?.cancel()
+        if let reqID = extracted.4 {
+            extracted.3?.cancel(requestID: reqID)
+        }
+        if let lease = extracted.2 {
+            extracted.0.releaseLease(lease)
         }
         if let token = extracted.1 {
             extracted.0.unregisterSynthesisHandlers(token)
@@ -227,9 +260,11 @@ final class TableReadController {
         autoPlay: Bool = true,
         targetWPM requestedWPM: Int? = nil,
         activeHook: String? = nil,
-        startAnchor: TableReadStartAnchor? = nil
+        startAnchor: TableReadStartAnchor? = nil,
+        preservePausedState: Bool = false
     ) {
-        stop()
+        stop(deactivateIOSAudioSession: false)
+        lastAutoPlayRequested = autoPlay
         if let requestedWPM {
             targetWPM = SpeechRateCalibration.clampedTargetWPM(requestedWPM)
         }
@@ -259,7 +294,7 @@ final class TableReadController {
 
         sessionGeneration &+= 1
         let gen = sessionGeneration
-        synthesisTask = Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] in
             guard let self else { return }
             await self.buildTimelineAndOptionallyPlay(
                 generation: gen,
@@ -269,17 +304,21 @@ final class TableReadController {
                 dictionary: dictionary,
                 selection: selection,
                 autoPlay: autoPlay,
-                startAnchor: startAnchor
+                startAnchor: startAnchor,
+                preservePausedState: preservePausedState
             )
         }
+        setSynthesisTask(task)
     }
 
     func togglePlayPause() {
         if lifecycle.isPlaying {
+            sessionGeneration &+= 1
             player.pause()
             lifecycle.isPlaying = false
             lifecycle.isPaused = true
             releaseLeaseIfHeld()
+            deactivateIOSPlaybackSessionIfOwned()
             return
         }
 
@@ -307,9 +346,11 @@ final class TableReadController {
                 lifecycle.errorMessage = "Table Read is paused while recording or live speech tracking is active."
                 return
             }
-            activeLease = lease
+            setActiveLease(lease)
         }
 
+        // Bump sessionGeneration before async iOS session activation so double-taps or edits cancel stale tasks (`M-5`)
+        sessionGeneration &+= 1
         let gen = sessionGeneration
         let resumeSample: Int64
         if let loop = abLoopRange {
@@ -325,13 +366,19 @@ final class TableReadController {
 
         Task { @MainActor [weak self] in
             guard let self, self.sessionGeneration == gen else { return }
-            let sessionReady = await self.routingCoordinator.configureIOSPlaybackAudioSession(active: true)
+            let sessionReady = await self.routingCoordinator.configureIOSPlaybackAudioSession(
+                active: true,
+                arbiter: self.arbiter
+            )
             guard self.sessionGeneration == gen,
                   !self.routingCoordinator.isCaptureRecordingActive,
+                  !self.lifecycle.isEditPaused,
+                  !self.lifecycle.isExternalReloadStale,
                   sessionReady else {
                 self.releaseLeaseIfHeld()
                 return
             }
+            self.ownsIOSPlaybackAudioSession = true
             do {
                 try self.player.play(fromCanonicalSample: resumeSample)
                 self.lifecycle.isPlaying = true
@@ -339,6 +386,7 @@ final class TableReadController {
                 self.lifecycle.errorMessage = nil
             } catch {
                 self.releaseLeaseIfHeld()
+                self.deactivateIOSPlaybackSessionIfOwned()
                 self.lifecycle.errorMessage = error.localizedDescription
             }
         }
@@ -406,20 +454,21 @@ final class TableReadController {
         targetWPM = clamped
         onTargetWPMChanged?(clamped)
 
-        wpmDebounceTask?.cancel()
-        wpmDebounceTask = nil
+        setWPMDebounceTask(nil)
         guard lifecycle.isPlaying || lifecycle.isPaused || lifecycle.isSynthesizing,
               let snapshot = lastSourceSnapshot else {
             return
         }
-        let shouldAutoPlay = lifecycle.isPlaying || lifecycle.isSynthesizing
-        let anchor = currentPlaybackAnchor()
+        let shouldAutoPlay = lifecycle.isPlaying || (lifecycle.isSynthesizing && lastAutoPlayRequested)
+        let shouldPreservePaused = !shouldAutoPlay && lifecycle.isPaused
+        let fallbackAnchor = currentPlaybackAnchor()
         let gen = sessionGeneration
-        wpmDebounceTask = Task { @MainActor [weak self] in
+        let debounceTask = Task { @MainActor [weak self] in
             if debounceNanoseconds > 0 {
                 try? await Task.sleep(nanoseconds: debounceNanoseconds)
             }
             guard !Task.isCancelled, let self, self.sessionGeneration == gen else { return }
+            let freshAnchor = self.currentPlaybackAnchor() ?? fallbackAnchor
             self.startTableRead(
                 scriptID: snapshot.scriptID,
                 pages: snapshot.pages,
@@ -428,9 +477,11 @@ final class TableReadController {
                 autoPlay: shouldAutoPlay,
                 targetWPM: clamped,
                 activeHook: snapshot.activeHook,
-                startAnchor: anchor
+                startAnchor: freshAnchor,
+                preservePausedState: shouldPreservePaused
             )
         }
+        setWPMDebounceTask(debounceTask)
     }
 
     /// Re-plans the full script (hitting cached segments) and starts playing from `anchor`
@@ -462,12 +513,25 @@ final class TableReadController {
         activeHook: String? = nil,
         caretAnchor: TableReadStartAnchor? = nil
     ) {
+        guard !lifecycle.isExternalReloadStale else { return }
         guard lifecycle.isPlaying || lifecycle.isSynthesizing || lifecycle.isPaused else { return }
         let newHash = Self.sourceRevisionHash(pages: pages, activeHook: activeHook)
         let activeHash = timeline?.sourceRevisionHash ?? synthesizingSourceRevisionHash
         guard activeHash != newHash else { return }
 
+        sessionGeneration &+= 1
+        setWPMDebounceTask(nil)
         let savedAnchor = caretAnchor ?? currentPlaybackAnchor()
+        if let prev = lastSourceSnapshot {
+            lastSourceSnapshot = SessionSourceSnapshot(
+                scriptID: prev.scriptID,
+                pages: pages,
+                activeHook: activeHook,
+                dictionary: prev.dictionary,
+                selection: prev.selection,
+                sourceRevisionHash: newHash
+            )
+        }
         if lifecycle.isSynthesizing {
             cancelInFlightSynthesis()
             setSynthesizing(false)
@@ -477,6 +541,7 @@ final class TableReadController {
             lifecycle.isPlaying = false
             lifecycle.isPaused = true
             releaseLeaseIfHeld()
+            deactivateIOSPlaybackSessionIfOwned()
         }
         if var current = timeline, !current.isStale {
             current.isStale = true
@@ -494,11 +559,24 @@ final class TableReadController {
         guard lifecycle.isPaused, !lifecycle.isPlaying, !lifecycle.isSynthesizing else { return }
         let newHash = Self.sourceRevisionHash(pages: pages, activeHook: activeHook)
         guard timeline?.sourceRevisionHash != newHash else { return }
+        sessionGeneration &+= 1
+        setWPMDebounceTask(nil)
+        if let prev = lastSourceSnapshot {
+            lastSourceSnapshot = SessionSourceSnapshot(
+                scriptID: prev.scriptID,
+                pages: pages,
+                activeHook: activeHook,
+                dictionary: prev.dictionary,
+                selection: prev.selection,
+                sourceRevisionHash: newHash
+            )
+        }
         if var current = timeline {
             current.isStale = true
             timeline = current
         }
         highlight.activeHighlightRange = nil
+        lifecycle.isEditPaused = false
         lifecycle.isExternalReloadStale = true
         lifecycle.statusMessage = "Script updated"
     }
@@ -524,10 +602,9 @@ final class TableReadController {
         return nil
     }
 
-    func stop() {
+    func stop(deactivateIOSAudioSession: Bool = true) {
         sessionGeneration &+= 1
-        wpmDebounceTask?.cancel()
-        wpmDebounceTask = nil
+        setWPMDebounceTask(nil)
         clearScrubState()
         cancelInFlightSynthesis()
         player.stopImmediately(notifyReason: nil)
@@ -538,18 +615,18 @@ final class TableReadController {
         lifecycle.isExternalReloadStale = false
         lifecycle.isHandoffPending = false
         lifecycle.isStreaming = false
+        lifecycle.synthesisProgress = 0
         lifecycle.statusMessage = nil
         lifecycle.errorMessage = nil
         pendingHandoffCallbacks.removeAll()
         highlight.activeHighlightRange = nil
         highlight.activeSegmentID = nil
+        updateClock(sample: 0, sampleRateHz: timeline?.sampleRateHz ?? 24_000)
         synthesizingSourceRevisionHash = nil
         editResumeAnchor = nil
         releaseLeaseIfHeld()
-        if routingCoordinator.mode == .playbackOnly {
-            Task { @MainActor [weak self] in
-                await self?.routingCoordinator.configureIOSPlaybackAudioSession(active: false)
-            }
+        if deactivateIOSAudioSession {
+            deactivateIOSPlaybackSessionIfOwned()
         }
     }
 
@@ -563,8 +640,8 @@ final class TableReadController {
             return
         }
         sessionGeneration &+= 1
-        wpmDebounceTask?.cancel()
-        wpmDebounceTask = nil
+        let handoffGen = sessionGeneration
+        setWPMDebounceTask(nil)
         clearScrubState()
         cancelInFlightSynthesis()
         setSynthesizing(false)
@@ -584,13 +661,15 @@ final class TableReadController {
         highlight.activeHighlightRange = nil
         highlight.activeSegmentID = nil
         updateClock(sample: 0, sampleRateHz: timeline?.sampleRateHz ?? 24_000)
+        ownsIOSPlaybackAudioSession = false
         releaseLeaseIfHeld()
 
         if needsDrain {
             lifecycle.isHandoffPending = true
             pendingHandoffCallbacks = [onReadyForTeleprompter]
             routingCoordinator.finishSynthesisPlaybackAndDrain { [weak self] in
-                guard let self else { return }
+                guard let self, self.sessionGeneration == handoffGen else { return }
+                self.player.markDrainCompleted()
                 let callbacks = self.pendingHandoffCallbacks
                 self.pendingHandoffCallbacks.removeAll()
                 self.lifecycle.isHandoffPending = false
@@ -611,7 +690,8 @@ final class TableReadController {
         dictionary: PronunciationDictionary,
         selection: TableReadSelectionMode,
         autoPlay: Bool,
-        startAnchor: TableReadStartAnchor?
+        startAnchor: TableReadStartAnchor?,
+        preservePausedState: Bool
     ) async {
         setSynthesizing(true)
         lifecycle.synthesisProgress = 0
@@ -631,9 +711,15 @@ final class TableReadController {
             onSynthesisFailed?(msg)
             return
         }
-        activeLease = lease
+        setActiveLease(lease)
 
-        let resolved = resolveEngine(for: localeIdentifier)
+        let resolved = await resolveEngine(for: localeIdentifier)
+        guard !Task.isCancelled && sessionGeneration == generation else {
+            setSynthesizing(false)
+            lifecycle.isStreaming = false
+            releaseLeaseIfHeld()
+            return
+        }
         activeEngine = resolved.engine
         arbiterLock.withLock { $0.activeEngine = resolved.engine }
         lifecycle.activeProviderID = resolved.engine.providerID
@@ -755,7 +841,10 @@ final class TableReadController {
 
         // Configure iOS `.playback` audio session serialized via `AudioRoutingCoordinator` BEFORE playing (`SEC-3`, `FAIL-3`)
         if autoPlay {
-            let sessionOK = await routingCoordinator.configureIOSPlaybackAudioSession(active: true)
+            let sessionOK = await routingCoordinator.configureIOSPlaybackAudioSession(
+                active: true,
+                arbiter: arbiter
+            )
             guard !Task.isCancelled && sessionGeneration == generation else {
                 setSynthesizing(false)
                 lifecycle.isStreaming = false
@@ -771,6 +860,7 @@ final class TableReadController {
                 onSynthesisFailed?(msg)
                 return
             }
+            ownsIOSPlaybackAudioSession = true
         }
 
         let canonicalSampleRateHz = 24_000
@@ -796,6 +886,7 @@ final class TableReadController {
                 setSynthesizing(false)
                 lifecycle.isStreaming = false
                 releaseLeaseIfHeld()
+                deactivateIOSPlaybackSessionIfOwned()
                 return
             }
 
@@ -825,12 +916,6 @@ final class TableReadController {
                 builtSegments.append(seg)
                 runningSamples += totalSil
                 overallProvenance = .segmentEstimated
-                try? player.appendStreamedSegment(
-                    canonicalPCM: [],
-                    leadingSilenceSamples: leadingSilenceSamples,
-                    trailingSilenceSamples: trailingSilenceSamples,
-                    contentKey: seg.contentKey
-                )
                 publishProgressiveTimeline(
                     scriptID: scriptID,
                     revHash: revHash,
@@ -840,6 +925,38 @@ final class TableReadController {
                     provenance: overallProvenance,
                     progress: Double(idx + 1) / Double(boundedUnits.count)
                 )
+                do {
+                    try player.appendStreamedSegment(
+                        canonicalPCM: [],
+                        leadingSilenceSamples: leadingSilenceSamples,
+                        trailingSilenceSamples: trailingSilenceSamples,
+                        contentKey: seg.contentKey
+                    )
+                    if initialPlayImmediately && player.isPlaying && !startedPlayback {
+                        startedPlayback = true
+                        lifecycle.isPlaying = true
+                        lifecycle.isPaused = false
+                        lifecycle.statusMessage = nil
+                    } else if autoPlay && !startedPlayback, let anchorIdx = targetAnchorUnitIdx, idx == anchorIdx {
+                        let anchorSample = Self.sampleOffset(for: startAnchor, in: seg)
+                        try player.play(fromCanonicalSample: anchorSample)
+                        startedPlayback = true
+                        lifecycle.isPlaying = true
+                        lifecycle.isPaused = false
+                        lifecycle.statusMessage = nil
+                        updateClock(sample: anchorSample, sampleRateHz: canonicalSampleRateHz)
+                        updateHighlight(forSample: anchorSample)
+                    }
+                } catch {
+                    setSynthesizing(false)
+                    lifecycle.isStreaming = false
+                    player.stopImmediately(notifyReason: nil)
+                    releaseLeaseIfHeld()
+                    deactivateIOSPlaybackSessionIfOwned()
+                    lifecycle.errorMessage = error.localizedDescription
+                    onSynthesisFailed?(error.localizedDescription)
+                    return
+                }
                 continue
             }
 
@@ -882,11 +999,14 @@ final class TableReadController {
                 droppedLeadingSamples = cached.metadata.droppedLeadingSilenceSamples
             } else {
                 cacheMissesLastRun += 1
+                if !startedPlayback && boundedUnits.count > 1 {
+                    lifecycle.statusMessage = "Preparing narration… \(idx + 1)/\(boundedUnits.count)"
+                }
                 let lexicon = resolved.engine.providerID == .fluidAudioKokoroV3
                     ? unit.englishLexiconOverrides
                     : unit.appleLexiconOverrides
                 let requestID = UUID()
-                activeRequestID = requestID
+                setActiveRequestID(requestID)
                 let request = SpeechSynthesisRequest(
                     id: requestID,
                     input: .plainText(unit.synthesisText),
@@ -899,7 +1019,7 @@ final class TableReadController {
                 )
                 do {
                     let result = try await resolved.engine.synthesize(request)
-                    activeRequestID = nil
+                    setActiveRequestID(nil)
                     let normalizedSamples = result.sampleRateHz == canonicalSampleRateHz
                         ? result.pcmSamples
                         : NarrationAudioPlayer.resampleSamples(result.pcmSamples, fromSampleRateHz: result.sampleRateHz, toSampleRateHz: canonicalSampleRateHz)
@@ -934,11 +1054,12 @@ final class TableReadController {
                     )
                     await cache.store(metadata: meta, pcmSamples: segPCM)
                 } catch {
-                    activeRequestID = nil
+                    setActiveRequestID(nil)
                     setSynthesizing(false)
                     lifecycle.isStreaming = false
                     player.stopImmediately(notifyReason: nil)
                     releaseLeaseIfHeld()
+                    deactivateIOSPlaybackSessionIfOwned()
                     if !Task.isCancelled && sessionGeneration == generation {
                         lifecycle.errorMessage = error.localizedDescription
                         onSynthesisFailed?(error.localizedDescription)
@@ -951,6 +1072,7 @@ final class TableReadController {
                 setSynthesizing(false)
                 lifecycle.isStreaming = false
                 releaseLeaseIfHeld()
+                deactivateIOSPlaybackSessionIfOwned()
                 return
             }
 
@@ -1063,13 +1185,27 @@ final class TableReadController {
                 lifecycle.isPaused = false
             } catch {
                 releaseLeaseIfHeld()
+                deactivateIOSPlaybackSessionIfOwned()
                 lifecycle.errorMessage = error.localizedDescription
                 onSynthesisFailed?(error.localizedDescription)
             }
         } else if !autoPlay {
             releaseLeaseIfHeld()
+            if preservePausedState && runningSamples > 0 {
+                let pausedSample: Int64
+                if let anchorIdx = targetAnchorUnitIdx, builtSegments.indices.contains(anchorIdx) {
+                    pausedSample = Self.sampleOffset(for: startAnchor, in: builtSegments[anchorIdx])
+                } else {
+                    pausedSample = 0
+                }
+                try? player.seek(toCanonicalSample: pausedSample)
+                updateClock(sample: pausedSample, sampleRateHz: canonicalSampleRateHz)
+                updateHighlight(forSample: pausedSample)
+                lifecycle.isPaused = true
+            }
         } else if runningSamples == 0 {
             releaseLeaseIfHeld()
+            deactivateIOSPlaybackSessionIfOwned()
             onPlaybackFinishedAndDrained?()
         }
     }
@@ -1098,8 +1234,8 @@ final class TableReadController {
         lifecycle.totalSeconds = max(lifecycle.totalSeconds, updated.durationSeconds)
     }
 
-    private func resolveEngine(for locale: String) -> TableReadEngineResolver.ResolvedSelection {
-        let resolved = TableReadEngineResolver.resolve(
+    private func resolveEngine(for locale: String) async -> TableReadEngineResolver.ResolvedSelection {
+        let resolved = await TableReadEngineResolver.resolve(
             localeIdentifier: locale,
             preferredProvider: preferredProvider,
             selectedKokoroVoiceID: selectedVoiceID,
@@ -1118,6 +1254,39 @@ final class TableReadController {
         arbiterLock.withLock { $0.isSynthesizing = active }
     }
 
+    private func setActiveLease(_ lease: SpeechResourceLease?) {
+        activeLease = lease
+        arbiterLock.withLock { $0.activeLease = lease }
+    }
+
+    private func setActiveRequestID(_ requestID: UUID?) {
+        activeRequestID = requestID
+        arbiterLock.withLock { $0.activeRequestID = requestID }
+    }
+
+    private func setSynthesisTask(_ task: Task<Void, Never>?) {
+        synthesisTask?.cancel()
+        synthesisTask = task
+        arbiterLock.withLock { $0.synthesisTask = task }
+    }
+
+    private func setWPMDebounceTask(_ task: Task<Void, Never>?) {
+        wpmDebounceTask?.cancel()
+        wpmDebounceTask = task
+        arbiterLock.withLock { $0.wpmDebounceTask = task }
+    }
+
+    private func deactivateIOSPlaybackSessionIfOwned() {
+        guard ownsIOSPlaybackAudioSession else { return }
+        ownsIOSPlaybackAudioSession = false
+        guard routingCoordinator.mode == .playbackOnly else { return }
+        let coord = routingCoordinator
+        let arb = arbiter
+        Task { @MainActor in
+            await coord.configureIOSPlaybackAudioSession(active: false, arbiter: arb)
+        }
+    }
+
     private func clearScrubState() {
         isScrubbing = false
         wasPlayingBeforeScrub = false
@@ -1125,11 +1294,10 @@ final class TableReadController {
 
     private func cancelInFlightSynthesis() {
         if let reqID = activeRequestID {
-            activeRequestID = nil
+            setActiveRequestID(nil)
             activeEngine?.cancel(requestID: reqID)
         }
-        synthesisTask?.cancel()
-        synthesisTask = nil
+        setSynthesisTask(nil)
     }
 
     private func handlePlayerPlaybackStarted() {
@@ -1197,29 +1365,35 @@ final class TableReadController {
         lifecycle.isStreaming = false
         highlight.activeHighlightRange = nil
         releaseLeaseIfHeld()
+        deactivateIOSPlaybackSessionIfOwned()
         onPlaybackFinishedAndDrained?()
     }
 
     private func handlePlaybackHalted(_ reason: String) {
-        // Always cancel in-flight streaming synthesis so late chunks cannot resurrect audio (`SEC-2`)
+        // Always cancel in-flight streaming synthesis so late chunks cannot resurrect audio (`SEC-2`),
+        // and clear any pending handoff so audio interruption never deadlocks `isHandoffPending` (`M-4`).
         sessionGeneration &+= 1
-        wpmDebounceTask?.cancel()
-        wpmDebounceTask = nil
+        setWPMDebounceTask(nil)
         clearScrubState()
         cancelInFlightSynthesis()
         setSynthesizing(false)
         lifecycle.isPlaying = false
         lifecycle.isPaused = false
         lifecycle.isStreaming = false
+        lifecycle.isHandoffPending = false
+        pendingHandoffCallbacks.removeAll()
         highlight.activeHighlightRange = nil
         lifecycle.statusMessage = reason
         releaseLeaseIfHeld()
+        deactivateIOSPlaybackSessionIfOwned()
     }
 
     private func handleArbiterPreemption(reason: PreemptionReason, wasSynthesizing: Bool) {
-        let wasActive = lifecycle.isPlaying || lifecycle.isSynthesizing
+        let wasActive = lifecycle.isPlaying || lifecycle.isSynthesizing || player.isPlaying
         guard wasActive else { return }
         let message = SpeechSynthesisError.resourcePreempted(reason).localizedDescription
+        // Strictly stop AVAudioPlayerNode & AVAudioEngine and release AudioInputGate on arbiter preemption (`B-2`, `#101a`)
+        player.stopImmediately(notifyReason: nil)
         handlePlaybackHalted(message)
         // Fire `onSynthesisFailed` strictly when actively synthesizing so `.liveASR` never aborts a Rehearsal human turn (`FAIL-4`)
         if wasSynthesizing {
@@ -1230,7 +1404,7 @@ final class TableReadController {
 
     private func releaseLeaseIfHeld() {
         if let lease = activeLease {
-            activeLease = nil
+            setActiveLease(nil)
             arbiter.releaseLease(lease)
         }
     }

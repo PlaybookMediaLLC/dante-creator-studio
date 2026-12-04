@@ -179,9 +179,12 @@ final class WCAGContrastTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(SRGB(light.textPrimary).contrastRatio(against: lightElevated), 7.0)
 
         // Word highlight wash composited over surface keeps textPrimary >= 4.5:1 in both appearances
-        let darkHighlightBg = SRGB(dark.accentText).withAlpha(0.22).composited(over: SRGB(dark.surface))
-        let lightHighlightBg = SRGB(light.accentText).withAlpha(0.22).composited(over: SRGB(light.surface))
-        XCTAssertGreaterThanOrEqual(SRGB(dark.textPrimary).contrastRatio(against: darkHighlightBg), 4.5)
-        XCTAssertGreaterThanOrEqual(SRGB(light.textPrimary).contrastRatio(against: lightHighlightBg), 4.5)
+        // across standard (0.22) and Increased Contrast (0.35) modes (`M8`)
+        for washAlpha in [0.22, 0.35] {
+            let darkHighlightBg = SRGB(dark.accentText).withAlpha(washAlpha).composited(over: SRGB(dark.surface))
+            let lightHighlightBg = SRGB(light.accentText).withAlpha(washAlpha).composited(over: SRGB(light.surface))
+            XCTAssertGreaterThanOrEqual(SRGB(dark.textPrimary).contrastRatio(against: darkHighlightBg), 4.5)
+            XCTAssertGreaterThanOrEqual(SRGB(light.textPrimary).contrastRatio(against: lightHighlightBg), 4.5)
+        }
     }
 }

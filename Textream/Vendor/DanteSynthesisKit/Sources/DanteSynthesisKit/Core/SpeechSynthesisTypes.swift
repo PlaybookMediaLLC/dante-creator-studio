@@ -179,6 +179,16 @@ public struct SpeechWordMarker: Codable, Equatable, Hashable, Sendable {
         self.utf16Location = max(0, utf16Location)
         self.utf16Length = max(0, utf16Length)
     }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let offset = try container.decode(Int.self, forKey: .canonicalSampleOffset)
+        let loc = try container.decode(Int.self, forKey: .utf16Location)
+        let len = try container.decode(Int.self, forKey: .utf16Length)
+        self.canonicalSampleOffset = max(0, offset)
+        self.utf16Location = max(0, loc)
+        self.utf16Length = max(0, len)
+    }
 }
 
 /// Quality tier of an installed offline voice, ordered standard < enhanced < premium.
@@ -233,8 +243,9 @@ public enum SpeechRateCalibration: Sendable {
         forTargetWPM targetWPM: Int,
         baselineWPM: Double = Self.baselineWPM
     ) -> Double {
+        let safeBaseline = (baselineWPM.isFinite && baselineWPM >= 1.0) ? baselineWPM : Self.baselineWPM
         let clamped = Double(clampedTargetWPM(targetWPM))
-        let ratio = clamped / max(1.0, baselineWPM)
+        let ratio = clamped / safeBaseline
         return min(SpeechSynthesisRequest.maxSpeakingRate, max(SpeechSynthesisRequest.minSpeakingRate, ratio))
     }
 
@@ -242,8 +253,10 @@ public enum SpeechRateCalibration: Sendable {
         forSpeakingRate speakingRate: Double,
         baselineWPM: Double = Self.baselineWPM
     ) -> Int {
-        let clamped = min(SpeechSynthesisRequest.maxSpeakingRate, max(SpeechSynthesisRequest.minSpeakingRate, speakingRate))
-        return clampedTargetWPM(Int((clamped * max(1.0, baselineWPM)).rounded()))
+        let safeRate = speakingRate.isFinite ? speakingRate : 1.0
+        let safeBaseline = (baselineWPM.isFinite && baselineWPM >= 1.0) ? baselineWPM : Self.baselineWPM
+        let clamped = min(SpeechSynthesisRequest.maxSpeakingRate, max(SpeechSynthesisRequest.minSpeakingRate, safeRate))
+        return clampedTargetWPM(Int((clamped * safeBaseline).rounded()))
     }
 
     public static func appleUtteranceRate(

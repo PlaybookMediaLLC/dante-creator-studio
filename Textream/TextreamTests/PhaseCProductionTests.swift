@@ -240,14 +240,12 @@ final class PhaseCProductionTests: XCTestCase {
             engine: markerEngine,
             assetStore: store
         )
-        XCTAssertEqual(rev.timingProvenance, .segmentEstimated)
         XCTAssertTrue(rev.segments.allSatisfy { $0.timingProvenance == .segmentEstimated })
 
         var opts = VoiceoverExportOptions()
         opts.includeWAV = false
         opts.includeM4A = false
-        opts.includeSRT = false
-        opts.includeVTT = false
+        opts.includeCaptions = false
         opts.includeFCPXML = false
         opts.includeTranscriptJSON = true
         let bundle = try await VoiceoverExporter.exportBundle(

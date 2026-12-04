@@ -21,26 +21,10 @@ struct SynthesisVoicePickerMenu: View {
     var onSelectionChanged: (() -> Void)? = nil
 
     @State private var appleVoices: [SpeechVoiceDescriptor] = []
+    @State private var installedKokoroVoices: [SpeechVoiceDescriptor] = []
     @State private var isLoadingVoices: Bool = false
 
     private var palette: DantePalette { DantePalette(colorScheme: colorScheme) }
-
-    private var installedKokoroVoices: [SpeechVoiceDescriptor] {
-        let policy = LocalizedNarrationCoordinator.evaluatePolicy(for: localeIdentifier)
-        guard policy.rolloutStatus.isKokoroEnabled else { return [] }
-        let capability = SpeechSynthesisCapabilityRegistry.evaluate(
-            hardware: .current(),
-            isKokoroPackInstalled: true
-        )
-        guard capability.kokoroEligible, let routeProfile = capability.routeProfile else { return [] }
-        return SpeechVoiceCatalog.kokoroEnglishVoices().filter { voice in
-            SynthesisStorageController.shared.isOfflineClosureComplete(
-                routeProfile: routeProfile,
-                voiceID: voice.id,
-                catalog: .bundled
-            )
-        }
-    }
 
     private var premiumAppleVoices: [SpeechVoiceDescriptor] {
         appleVoices.filter { $0.qualityTier == .premium }
@@ -70,13 +54,13 @@ struct SynthesisVoicePickerMenu: View {
             let suffix = match.qualityTier == .standard ? "" : " (\(match.qualityTier.displayBadge))"
             return compact ? match.displayName : "\(match.displayName)\(suffix)"
         }
-        if preferredProvider == "automatic" {
-            if let kokoro = installedKokoroVoices.first(where: { $0.id == selectedKokoroVoiceID }) {
-                return compact ? kokoro.displayName : "Auto · \(kokoro.displayName)"
-            }
-            if let best = appleVoices.first {
-                return compact ? best.displayName : "Auto · \(best.displayName)"
-            }
+        if preferredProvider == "automatic",
+           let kokoro = installedKokoroVoices.first(where: { $0.id == selectedKokoroVoiceID })
+        {
+            return compact ? kokoro.displayName : "Auto · \(kokoro.displayName)"
+        }
+        if let best = appleVoices.first {
+            return compact ? best.displayName : "Auto · \(best.displayName)"
         }
         return "Auto (Offline)"
     }
@@ -184,8 +168,31 @@ struct SynthesisVoicePickerMenu: View {
         .accessibilityIdentifier("tableReadVoicePicker")
         .task(id: localeIdentifier) {
             isLoadingVoices = true
-            let loaded = await AppleVoiceCatalogStore.shared.voices(localePrefix: localeIdentifier)
-            appleVoices = loaded
+            let targetLocale = localeIdentifier
+            let preferredKokoro = selectedKokoroVoiceID
+            async let loadedApple = AppleVoiceCatalogStore.shared.voices(localePrefix: targetLocale)
+            async let loadedKokoro: [SpeechVoiceDescriptor] = Task.detached(priority: .utility) {
+                let policy = LocalizedNarrationCoordinator.evaluatePolicy(
+                    localeIdentifier: targetLocale,
+                    voiceID: preferredKokoro
+                )
+                guard policy.rolloutStatus.isKokoroEnabled else { return [] }
+                let capability = SpeechSynthesisCapabilityRegistry.evaluate(
+                    hardware: .current(),
+                    isKokoroPackInstalled: true
+                )
+                guard capability.kokoroEligible, let routeProfile = capability.routeProfile else { return [] }
+                return SpeechVoiceCatalog.kokoroEnglishVoices().filter { voice in
+                    SynthesisStorageController.shared.isOfflineClosureComplete(
+                        routeProfile: routeProfile,
+                        voiceID: voice.id,
+                        catalog: .bundled
+                    )
+                }
+            }.value
+
+            appleVoices = await loadedApple
+            installedKokoroVoices = await loadedKokoro
             isLoadingVoices = false
         }
     }

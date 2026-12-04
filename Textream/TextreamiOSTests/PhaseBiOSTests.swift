@@ -433,7 +433,8 @@ struct PhaseBiOSTests {
         let model = AppModel(defaults: defaults, filePersistence: nil)
         defaults.set("com.apple.voice.premium.en-US.Zoe", forKey: "dante.ios.appleSynthesisVoiceID")
         defaults.set("apple", forKey: "dante.ios.preferredSynthesisProvider")
-        model.refreshSynthesisPreferencesFromDefaults()
+        #expect(model.refreshSynthesisPreferencesFromDefaults() == true)
+        #expect(model.refreshSynthesisPreferencesFromDefaults() == false)
         #expect(model.appleSynthesisVoiceID == "com.apple.voice.premium.en-US.Zoe")
         #expect(model.preferredSynthesisProvider == "apple")
 
@@ -467,6 +468,60 @@ struct PhaseBiOSTests {
         host.view.frame = CGRect(x: 0, y: 0, width: 390, height: 640)
         host.view.layoutIfNeeded()
         #expect(host.view.frame.width == 390)
+    }
+
+    @Test
+    @MainActor
+    func iosNarrationSegmentCacheFileProtectionAndNonOwnerStopSafety() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dante-ios-cache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let cache = NarrationSegmentCache(rootDirectory: tempDir)
+
+        let meta = CachedSegmentAudio(
+            contentKey: "ios-protection-check",
+            sampleRateHz: 24_000,
+            pcmSampleCount: 240,
+            tokenIDs: nil,
+            predictedDurations: nil,
+            normalizedText: "Protected segment",
+            timingProvenance: .segmentEstimated,
+            droppedLeadingSilenceSamples: 0,
+            wordMarkers: [SpeechWordMarker(canonicalSampleOffset: 20, utf16Location: 0, utf16Length: 9)]
+        )
+        await cache.store(metadata: meta, pcmSamples: [Float](repeating: 0.02, count: 240))
+
+        // Verify directory excludes iCloud backup and persisted segment files carry iOS file protection
+        let dirValues = try tempDir.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        #expect(dirValues.isExcludedFromBackup == true)
+
+        let pcmURL = tempDir.appendingPathComponent("ios-protection-check.f32")
+        let metaURL = tempDir.appendingPathComponent("ios-protection-check.meta.json")
+        #expect(FileManager.default.fileExists(atPath: pcmURL.path))
+        #expect(FileManager.default.fileExists(atPath: metaURL.path))
+        let pcmAttrs = try FileManager.default.attributesOfItem(atPath: pcmURL.path)
+        let metaAttrs = try FileManager.default.attributesOfItem(atPath: metaURL.path)
+        let expectedProtection = FileProtectionType.completeUntilFirstUserAuthentication
+        if let pcmProt = pcmAttrs[.protectionKey] as? FileProtectionType {
+            #expect(pcmProt == expectedProtection)
+        }
+        if let metaProt = metaAttrs[.protectionKey] as? FileProtectionType {
+            #expect(metaProt == expectedProtection)
+        }
+
+        // Calling stop() on an idle TableReadController that never owned iOS playback session must remain safe & idempotent
+        let coord = AudioRoutingCoordinator()
+        let arbiter = SpeechResourceArbiter()
+        let idleController = TableReadController(
+            engine: PhaseBiOS45MockEngine(),
+            cache: cache,
+            routingCoordinator: coord,
+            arbiter: arbiter
+        )
+        let recordingLease = try #require(arbiter.acquireLease(priority: .recording, label: "ios-camera-recording"))
+        idleController.stop()
+        #expect(arbiter.isRecordingOrLiveASRActive)
+        #expect(!idleController.lifecycle.isSessionVisible)
+        arbiter.releaseLease(recordingLease)
     }
 
     @Test

@@ -12,6 +12,7 @@ import SwiftUI
 struct SpeechSynthesisSettingsView: View {
     @State private var modelManager = SynthesisModelManager.shared
     @State private var routingCoordinator = AudioRoutingCoordinator.shared
+    @AppStorage("ios.speechLocale") private var speechLocaleIdentifier = Locale.current.identifier
     @AppStorage("dante.ios.synthesisVoiceID") private var selectedVoiceID = SpeechVoiceCatalog.defaultKokoroEnglishVoiceID
     @AppStorage("dante.ios.appleSynthesisVoiceID") private var appleSynthesisVoiceID = ""
     @AppStorage("dante.ios.preferredSynthesisProvider") private var preferredSynthesisProvider = "automatic"
@@ -56,7 +57,7 @@ struct SpeechSynthesisSettingsView: View {
             Section {
                 LabeledContent("Table Read Voice") {
                     SynthesisVoicePickerMenu(
-                        localeIdentifier: Locale.current.identifier,
+                        localeIdentifier: speechLocaleIdentifier,
                         preferredProvider: $preferredSynthesisProvider,
                         selectedKokoroVoiceID: $selectedVoiceID,
                         selectedAppleVoiceID: $appleSynthesisVoiceID,

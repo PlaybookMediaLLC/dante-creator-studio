@@ -302,6 +302,15 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
         updateWritingDirection(textView, text: text)
 
+        if let req = focusRequest, context.coordinator.lastHandledFocusRequestID != req.id {
+            context.coordinator.lastHandledFocusRequestID = req.id
+            let shouldAnimateFindIndicator = !reduceMotion
+            DispatchQueue.main.async { [weak coordinator = context.coordinator, weak textView] in
+                guard let coordinator, let textView else { return }
+                coordinator.performFocus(req, on: textView, showFindIndicator: shouldAnimateFindIndicator)
+            }
+        }
+
         if let reqID = editorFocusRequestID {
             context.coordinator.pendingEditorFocusRequestID = reqID
             DispatchQueue.main.async { [weak coordinator = context.coordinator, weak textView] in
@@ -520,6 +529,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         var isUpdating = false
         var needsHighlightingAfterMarkedText = false
         private var appliedPlaybackRange: NSRange?
+        private var lastPlaybackAppearanceSignature: String?
 
         /// Dedicated per-editor undo manager isolated from Rename/Search/Quick Composer fields
         /// and guaranteed non-nil in headless XCTest runs.
@@ -835,6 +845,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         func clearPlaybackTemporaryHighlight(on textView: NSTextView, fullStorage: Bool = false) {
             guard let prev = appliedPlaybackRange else { return }
             appliedPlaybackRange = nil
+            lastPlaybackAppearanceSignature = nil
             guard let layoutManager = textView.layoutManager,
                   let textStorage = textView.textStorage else { return }
             let storageLen = textStorage.length
@@ -933,7 +944,12 @@ struct HighlightingTextEditor: NSViewRepresentable {
                 sanitizedRange = nil
             }
 
-            if sanitizedRange == appliedPlaybackRange {
+            let effectiveIncreaseContrast = lastIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            let appearanceSignature = "\(String(describing: lastColorScheme))|\(effectiveIncreaseContrast)"
+            let rangeChanged = sanitizedRange != appliedPlaybackRange
+            let appearanceChanged = sanitizedRange != nil && lastPlaybackAppearanceSignature != appearanceSignature
+
+            if !rangeChanged && !appearanceChanged {
                 return
             }
 
@@ -943,6 +959,9 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
             paintPlaybackTemporaryAttributes(on: layoutManager, range: activeRange, textView: textView)
             appliedPlaybackRange = activeRange
+            lastPlaybackAppearanceSignature = appearanceSignature
+
+            guard rangeChanged else { return }
 
             // Scroll only when the active word exits the comfortable visible margin band (`PERF-6`)
             if let textContainer = textView.textContainer {

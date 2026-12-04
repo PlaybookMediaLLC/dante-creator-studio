@@ -27,10 +27,6 @@ struct SpeechSynthesisSettingsView: View {
     @State private var showDeleteModelsConfirm = false
     @State private var showDeleteAllConfirm = false
 
-    private var kokoroVoices: [SpeechVoiceDescriptor] {
-        SpeechVoiceCatalog.kokoroEnglishVoices(from: modelManager.catalog)
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             SettingsPageHeader(
@@ -115,31 +111,6 @@ struct SpeechSynthesisSettingsView: View {
                             selectedAppleVoiceID: $settings.appleSynthesisVoiceID,
                             compact: false
                         )
-                    }
-                    .padding(14)
-
-                    SettingsRowDivider(palette: palette)
-
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Kokoro Stock Voice (Optional Pack)")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(palette.textPrimary)
-                            Text("Curated Apache-2.0 Kokoro English stock voices used on Apple Silicon when the local pack is installed.")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(palette.textSecondary)
-                        }
-                        Spacer()
-                        Picker("Kokoro Stock Voice", selection: $settings.synthesisVoiceID) {
-                            if !kokoroVoices.contains(where: { $0.id == SpeechVoiceCatalog.defaultKokoroEnglishVoiceID }) {
-                                Text("Heart · American English").tag(SpeechVoiceCatalog.defaultKokoroEnglishVoiceID)
-                            }
-                            ForEach(kokoroVoices) { voice in
-                                Text("\(voice.displayName) · \(voice.accentLabel)").tag(voice.id)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: 240)
                     }
                     .padding(14)
 

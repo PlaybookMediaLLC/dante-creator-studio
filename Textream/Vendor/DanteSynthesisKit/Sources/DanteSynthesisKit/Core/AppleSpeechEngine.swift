@@ -234,8 +234,13 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
 
     public nonisolated func cancel(requestID: UUID) {
         let extracted = lock.withLockUnchecked { st -> (AVSpeechSynthesizer?, ActiveRenderHandle?) in
-            st.cancelledRequestIDs.insert(requestID)
-            guard st.activeRequestID == requestID else { return (nil, nil) }
+            guard st.activeRequestID == requestID else {
+                if st.cancelledRequestIDs.count > 256 {
+                    st.cancelledRequestIDs.removeAll(keepingCapacity: true)
+                }
+                st.cancelledRequestIDs.insert(requestID)
+                return (nil, nil)
+            }
             st.generation &+= 1
             st.activeRequestID = nil
             let render = st.activeRenderHandle
@@ -286,7 +291,11 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
 
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                let (oldSynth, freshSynth, prevCont) = lock.withLockUnchecked { st -> (AVSpeechSynthesizer?, AVSpeechSynthesizer, CheckedContinuation<Void, Error>?) in
+                let (oldSynth, freshSynth, prevCont, prevRender) = lock.withLockUnchecked { st -> (AVSpeechSynthesizer?, AVSpeechSynthesizer, CheckedContinuation<Void, Error>?, ActiveRenderHandle?) in
+                    st.generation &+= 1
+                    st.activeRequestID = nil
+                    let render = st.activeRenderHandle
+                    st.activeRenderHandle = nil
                     let prev = st.liveContinuation
                     let prevSynth = st.synthesizer
                     prevSynth?.delegate = nil
@@ -297,10 +306,11 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
                     st.liveContinuation = continuation
                     st.liveWordCallback = onWordRange
                     st.activeLiveUtteranceID = utteranceID
-                    return (prevSynth, fresh, prev)
+                    return (prevSynth, fresh, prev, render)
                 }
                 // Strictly outside OSAllocatedUnfairLock to avoid re-entrant delegate deadlock
                 oldSynth?.stopSpeaking(at: .immediate)
+                prevRender?.finish(.failure(SpeechSynthesisError.cancelled))
                 prevCont?.resume(throwing: SpeechSynthesisError.cancelled)
                 freshSynth.speak(utterance)
             }
@@ -310,7 +320,11 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
     }
 
     public nonisolated func stopLivePlayback() {
-        let (oldSynth, cont) = lock.withLockUnchecked { st -> (AVSpeechSynthesizer?, CheckedContinuation<Void, Error>?) in
+        let (oldSynth, cont, render) = lock.withLockUnchecked { st -> (AVSpeechSynthesizer?, CheckedContinuation<Void, Error>?, ActiveRenderHandle?) in
+            st.generation &+= 1
+            st.activeRequestID = nil
+            let prevRender = st.activeRenderHandle
+            st.activeRenderHandle = nil
             let prev = st.liveContinuation
             st.liveContinuation = nil
             st.liveWordCallback = nil
@@ -318,9 +332,10 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
             let old = st.synthesizer
             old?.delegate = nil
             st.synthesizer = nil
-            return (old, prev)
+            return (old, prev, prevRender)
         }
         oldSynth?.stopSpeaking(at: .immediate)
+        render?.finish(.failure(SpeechSynthesisError.cancelled))
         cont?.resume(throwing: SpeechSynthesisError.cancelled)
     }
 
@@ -655,6 +670,7 @@ public final class AppleSpeechEngine: NSObject, AVSpeechSynthesizerDelegate, Liv
                             st.generation == generation && st.activeRequestID == requestID
                         }
                         guard stillValid else {
+                            synth.stopSpeaking(at: .immediate)
                             handle.finish(.failure(SpeechSynthesisError.cancelled))
                             return
                         }

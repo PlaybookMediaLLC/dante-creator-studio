@@ -28,7 +28,6 @@ struct TableReadTransportBar: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let tableRead: TableReadController
     let style: Style
@@ -64,35 +63,46 @@ struct TableReadTransportBar: View {
         .accessibilityLabel("Table Read Controls")
     }
 
-    // MARK: - Compact Write Dock (`38pt` macOS / `44pt` iOS)
+    // MARK: - Compact Write Dock (`38pt+` macOS / `44pt+` iOS)
 
     private var compactDockRow: some View {
-        HStack(spacing: 8) {
-            playPauseButton(compact: true)
-            stopButton(compact: true)
-
-            if lifecycle.isSynthesizing && !lifecycle.isPlaying {
-                HStack(spacing: 6) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(lifecycle.statusMessage ?? "Preparing…")
+        Group {
+            if let error = lifecycle.errorMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.statusDanger)
+                    Text(error)
                         .font(.caption)
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    stopButton(compact: true)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            } else if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        playPauseButton(compact: true)
+                        stopButton(compact: true)
+                        Spacer(minLength: 4)
+                        compactPaceAndVoiceButton
+                    }
+                    compactCenterContent
+                }
+                .padding(.vertical, 6)
             } else {
-                TableReadScrubberLeaf(
-                    tableRead: tableRead,
-                    compact: true
-                )
+                HStack(spacing: 8) {
+                    playPauseButton(compact: true)
+                    stopButton(compact: true)
+                    compactCenterContent
+                    compactPaceAndVoiceButton
+                }
             }
-
-            compactPaceAndVoiceButton
         }
         .padding(.horizontal, 10)
         #if os(macOS)
-        .frame(height: 38)
+        .frame(minHeight: 38)
         #else
         .frame(minHeight: 44)
         .padding(.vertical, 2)
@@ -106,6 +116,26 @@ struct TableReadTransportBar: View {
                 )
         )
         .accessibilityIdentifier("tableReadCompactDock")
+    }
+
+    @ViewBuilder
+    private var compactCenterContent: some View {
+        if lifecycle.isSynthesizing && !lifecycle.isPlaying {
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(lifecycle.statusMessage ?? "Preparing…")
+                    .font(.caption)
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            TableReadScrubberLeaf(
+                tableRead: tableRead,
+                compact: true
+            )
+        }
     }
 
     private var compactPaceAndVoiceButton: some View {
@@ -127,6 +157,7 @@ struct TableReadTransportBar: View {
             .padding(.vertical, 5)
             #endif
             .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Pace and Voice")
@@ -152,61 +183,144 @@ struct TableReadTransportBar: View {
     }
 
     private var slimKeyboardPill: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "pause.circle.fill")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(palette.accentText)
-            Text(lifecycle.isEditPaused ? "Paused · Re-read from Here" : "Table Read Paused")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(palette.textPrimary)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            Button("Re-read") {
-                onRereadFromHere()
+        let needsReread = lifecycle.isEditPaused || lifecycle.isExternalReloadStale
+        let statusIcon: String = {
+            if lifecycle.isPlaying { return "speaker.wave.2.fill" }
+            if needsReread { return "arrow.triangle.2.circlepath" }
+            return "pause.circle.fill"
+        }()
+        let statusTitle: String = {
+            if lifecycle.isPlaying { return "Table Read Playing" }
+            if lifecycle.isExternalReloadStale { return "Script updated" }
+            if lifecycle.isEditPaused { return "Paused after edit" }
+            return "Table Read Paused"
+        }()
+        let actionTitle: String = {
+            if lifecycle.isPlaying { return "Pause" }
+            if needsReread { return "Re-read" }
+            return "Resume"
+        }()
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: statusIcon)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.accentText)
+                        Text(statusTitle)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack(spacing: 8) {
+                        slimKeyboardPrimaryAction(title: actionTitle, needsReread: needsReread)
+                        stopButton(compact: true)
+                    }
+                }
+                .padding(.vertical, 6)
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: statusIcon)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.accentText)
+                    Text(statusTitle)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    slimKeyboardPrimaryAction(title: actionTitle, needsReread: needsReread)
+                    stopButton(compact: true)
+                }
             }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(palette.accentText)
-            .frame(minWidth: 44, minHeight: 36)
-            .buttonStyle(.plain)
-
-            stopButton(compact: true)
         }
         .padding(.horizontal, 12)
         .frame(minHeight: 44)
         .background(palette.elevatedSurface, in: Capsule())
-        .overlay(Capsule().strokeBorder(palette.borderStrong, lineWidth: 1))
+        .overlay(
+            Capsule().strokeBorder(
+                palette.borderStrong,
+                lineWidth: colorSchemeContrast == .increased ? 1.5 : 1
+            )
+        )
         .accessibilityIdentifier("tableReadKeyboardPill")
+    }
+
+    private func slimKeyboardPrimaryAction(title: String, needsReread: Bool) -> some View {
+        Button {
+            if lifecycle.isPlaying {
+                tableRead.togglePlayPause()
+                Self.postVoiceOverAfterHalt("Paused Table Read")
+            } else if needsReread {
+                onRereadFromHere()
+            } else {
+                tableRead.togglePlayPause()
+            }
+        } label: {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(palette.accentText)
+                .padding(.horizontal, 8)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(needsReread && !canStart)
     }
 
     private var editRecoveryBanner: some View {
         let title = lifecycle.isExternalReloadStale ? "Script updated" : "Paused after edit"
-        return HStack(spacing: 10) {
-            Image(systemName: "arrow.triangle.2.circlepath")
+        let rereadButton = Button {
+            onRereadFromHere()
+        } label: {
+            Text("Re-read from Here")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(palette.accentText)
-            Text(title)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(palette.textSecondary)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            Button {
-                onRereadFromHere()
-            } label: {
-                Text("Re-read from Here")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.accentText)
-                    .padding(.horizontal, 10)
-                    #if os(iOS)
-                    .frame(minHeight: 44)
-                    #else
-                    .padding(.vertical, 5)
-                    #endif
-                    .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("tableReadRereadFromHereButton")
+                .padding(.horizontal, 10)
+                #if os(iOS)
+                .frame(minHeight: 44)
+                #else
+                .padding(.vertical, 5)
+                #endif
+                .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canStart)
+        .opacity(canStart ? 1 : 0.45)
+        .accessibilityIdentifier("tableReadRereadFromHereButton")
 
-            stopButton(compact: true)
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.accentText)
+                        Text(title)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack(spacing: 8) {
+                        rereadButton
+                        stopButton(compact: true)
+                    }
+                }
+                .padding(.vertical, 6)
+            } else {
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.accentText)
+                    Text(title)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    rereadButton
+                    stopButton(compact: true)
+                }
+            }
         }
         .padding(.horizontal, 10)
         #if os(macOS)
@@ -242,19 +356,39 @@ struct TableReadTransportBar: View {
                     )
                 }
             } else {
-                HStack(spacing: 8) {
-                    playPauseButton(compact: false)
-                    stopButton(compact: false)
-                    Spacer(minLength: 4)
-                    wpmStepperControls
-                    SynthesisVoicePickerMenu(
-                        localeIdentifier: localeIdentifier,
-                        preferredProvider: $preferredProvider,
-                        selectedKokoroVoiceID: $selectedKokoroVoiceID,
-                        selectedAppleVoiceID: $selectedAppleVoiceID,
-                        compact: true,
-                        onSelectionChanged: onVoiceChanged
-                    )
+                // Single-row on macOS/iPad; clean 2-row reflow on narrow iPhone portrait (`B6`)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        playPauseButton(compact: false)
+                        stopButton(compact: false)
+                        Spacer(minLength: 4)
+                        wpmStepperControls
+                        SynthesisVoicePickerMenu(
+                            localeIdentifier: localeIdentifier,
+                            preferredProvider: $preferredProvider,
+                            selectedKokoroVoiceID: $selectedKokoroVoiceID,
+                            selectedAppleVoiceID: $selectedAppleVoiceID,
+                            compact: true,
+                            onSelectionChanged: onVoiceChanged
+                        )
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            playPauseButton(compact: false)
+                            stopButton(compact: false)
+                            Spacer(minLength: 4)
+                            SynthesisVoicePickerMenu(
+                                localeIdentifier: localeIdentifier,
+                                preferredProvider: $preferredProvider,
+                                selectedKokoroVoiceID: $selectedKokoroVoiceID,
+                                selectedAppleVoiceID: $selectedAppleVoiceID,
+                                compact: true,
+                                onSelectionChanged: onVoiceChanged
+                            )
+                        }
+                        wpmStepperControls
+                    }
                 }
             }
 
@@ -460,6 +594,7 @@ struct TableReadTransportBar: View {
 
 private struct TableReadScrubberLeaf: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let tableRead: TableReadController
@@ -485,10 +620,15 @@ private struct TableReadScrubberLeaf: View {
     }
 
     var body: some View {
+        let isHighContrast = colorSchemeContrast == .increased
+        let unfilledTrackColor = palette.textTertiary.opacity(isHighContrast ? 0.55 : 0.35)
+        let bufferedTrackColor = palette.textSecondary.opacity(isHighContrast ? 0.78 : 0.52)
+
         HStack(spacing: 8) {
             Text(Self.formatTime(displayedSeconds))
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(palette.textSecondary)
+                .lineLimit(1)
                 .frame(minWidth: 34, alignment: .trailing)
 
             GeometryReader { geo in
@@ -498,14 +638,14 @@ private struct TableReadScrubberLeaf: View {
 
                 ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(palette.borderSubtle)
-                        .frame(height: 5)
+                        .fill(unfilledTrackColor)
+                        .frame(height: isHighContrast ? 6 : 5)
                     Capsule()
-                        .fill(palette.borderStrong)
-                        .frame(width: width * bufferedFrac, height: 5)
+                        .fill(bufferedTrackColor)
+                        .frame(width: width * bufferedFrac, height: isHighContrast ? 6 : 5)
                     Capsule()
                         .fill(palette.accentText)
-                        .frame(width: width * progressFrac, height: 5)
+                        .frame(width: width * progressFrac, height: isHighContrast ? 6 : 5)
                     Circle()
                         .fill(palette.accentText)
                         .frame(width: compact ? 11 : 13, height: compact ? 11 : 13)
@@ -533,6 +673,7 @@ private struct TableReadScrubberLeaf: View {
                         }
                 )
             }
+            .environment(\.layoutDirection, .leftToRight)
             #if os(iOS)
             .frame(minHeight: 44)
             #else
@@ -551,6 +692,7 @@ private struct TableReadScrubberLeaf: View {
             Text(Self.formatTime(lifecycle.totalSeconds))
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(palette.textTertiary)
+                .lineLimit(1)
                 .frame(minWidth: 34, alignment: .leading)
         }
         .animation(reduceMotion ? nil : .linear(duration: 0.05), value: isDragging)

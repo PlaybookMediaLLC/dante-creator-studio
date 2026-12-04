@@ -149,8 +149,8 @@ nonisolated enum TableReadAlignmentBuilder {
         }
         guard !coalesced.isEmpty else { return nil }
 
-        // Reject degenerate marker streams (e.g. macOS voices emitting 0 for every word) on multi-word units (`COR-1`).
-        if wordMappings.count >= 2 {
+        // Reject degenerate marker streams (e.g. macOS voices emitting 0 for every word) on multi-word or multi-marker CJK units (`COR-1`, `m-2`).
+        if wordMappings.count >= 2 || coalesced.count >= 2 {
             var advancingOffsets = 1
             var highestSeen = coalesced[0].startSample
             for idx in 1..<coalesced.count {
@@ -164,7 +164,7 @@ nonisolated enum TableReadAlignmentBuilder {
             }
         }
 
-        // Compute monotonic [startSample, endSample) intervals per coalesced marker
+        // Compute monotonic non-overlapping [startSample, endSample) intervals per coalesced marker
         var markerRanges: [(start: Int64, end: Int64)] = []
         markerRanges.reserveCapacity(coalesced.count)
         var runningStart: Int64 = 0
@@ -174,7 +174,7 @@ nonisolated enum TableReadAlignmentBuilder {
             let rawNext = idx + 1 < coalesced.count ? Int64(coalesced[idx + 1].startSample) : Int64(pcmSampleCount)
             let s1 = max(s0 + 1, min(Int64(pcmSampleCount), rawNext))
             markerRanges.append((chunkStartSample + s0, chunkStartSample + s1))
-            runningStart = s0
+            runningStart = min(Int64(pcmSampleCount - 1), s1)
         }
 
         // CJK single-span sub-word projection (`COR-6`)

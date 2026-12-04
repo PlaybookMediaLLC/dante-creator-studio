@@ -322,16 +322,23 @@ final class AudioRoutingCoordinator {
     }
 
     /// Serializes iOS `AVAudioSession` `.playback` setup/teardown for standalone Table Read on
-    /// `audioSessionQueue`, atomically gated on `!captureRecordingActiveLock` so Table Read can
-    /// never interrupt an active `CaptureController` camera recording (`SEC-3`, `FAIL-3`).
+    /// `audioSessionQueue`, atomically gated on `!captureRecordingActiveLock` and `!arbiter.isRecordingOrLiveASRActive`
+    /// so Table Read can never interrupt an active `CaptureController` camera recording or live ASR (`SEC-3`, `FAIL-3`).
     @discardableResult
-    func configureIOSPlaybackAudioSession(active: Bool) async -> Bool {
+    func configureIOSPlaybackAudioSession(
+        active: Bool,
+        arbiter: SpeechResourceArbiter = .shared
+    ) async -> Bool {
         #if os(iOS)
-        guard !captureRecordingActiveLock.withLock({ $0 }) else { return false }
+        guard !captureRecordingActiveLock.withLock({ $0 }),
+              !arbiter.isRecordingOrLiveASRActive else {
+            return false
+        }
         let recordingLock = captureRecordingActiveLock
         return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             audioSessionQueue.async {
-                guard !recordingLock.withLock({ $0 }) else {
+                guard !recordingLock.withLock({ $0 }),
+                      !arbiter.isRecordingOrLiveASRActive else {
                     continuation.resume(returning: false)
                     return
                 }
@@ -351,6 +358,7 @@ final class AudioRoutingCoordinator {
         }
         #else
         _ = active
+        _ = arbiter
         return !captureRecordingActiveLock.withLock({ $0 })
         #endif
     }
