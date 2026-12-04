@@ -134,6 +134,113 @@ final class StudioViewLayoutSmokeTests: XCTestCase {
         assertViewLaysOut(pill, size: NSSize(width: 200, height: 32))
     }
 
+    func testPackagingViewsLayoutCleanlyAtCompactAndWideSizes() {
+        let thumbStore = ScriptThumbnailStore(
+            directoryURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("dante-layout-smoke-\(UUID().uuidString)", isDirectory: true)
+        )
+        let tenTitles = (1...10).map { idx in
+            idx == 1
+                ? String(repeating: "YouTube Title Over Seventy Chars ", count: 3)
+                : (idx == 2 ? "عنوان عربي للفيديو التجريبي" : "Working Title Variant \(idx)")
+        }
+        let packaging = ScriptPackaging(
+            workingTitles: tenTitles,
+            selectedWorkingTitleIndex: 0,
+            viewerPromise: "Pay off the thumbnail curiosity gap within the first 15 seconds."
+        )
+        let snapshot = PackagingReferenceSnapshot(packaging: packaging)
+
+        for scheme in [ColorScheme.dark, ColorScheme.light] {
+            let palette = DantePalette(colorScheme: scheme)
+
+            // Collapsed drafting ribbon at compact (520pt) and wide (820pt)
+            let collapsed = PackagingHeaderView(
+                scriptID: UUID(),
+                packaging: packaging,
+                thumbnailStore: thumbStore,
+                hydrationRevision: 0,
+                isDisabled: false,
+                isCompactHeight: true,
+                palette: palette,
+                reduceMotion: true,
+                isExpanded: .constant(false),
+                onCommitPackaging: { _, _, _ in },
+                onPromoteTitle: { _ in },
+                onAttachThumbnailURL: { _ in },
+                onAttachThumbnailData: { _ in },
+                onRemoveThumbnail: {},
+                onRequestHydrateThumbnail: { _ in }
+            )
+            assertViewLaysOut(collapsed, size: NSSize(width: 520, height: 48))
+
+            // Expanded card with 10 titles + >70 warning + RTL at compact (<= 160pt) and wide (<= 190pt)
+            let expandedCompact = PackagingHeaderView(
+                scriptID: UUID(),
+                packaging: packaging,
+                thumbnailStore: thumbStore,
+                hydrationRevision: 0,
+                isDisabled: false,
+                isCompactHeight: true,
+                palette: palette,
+                reduceMotion: true,
+                isExpanded: .constant(true),
+                onCommitPackaging: { _, _, _ in },
+                onPromoteTitle: { _ in },
+                onAttachThumbnailURL: { _ in },
+                onAttachThumbnailData: { _ in },
+                onRemoveThumbnail: {},
+                onRequestHydrateThumbnail: { _ in }
+            )
+            assertViewLaysOut(expandedCompact, size: NSSize(width: 520, height: 170))
+
+            let expandedWide = PackagingHeaderView(
+                scriptID: UUID(),
+                packaging: packaging,
+                thumbnailStore: thumbStore,
+                hydrationRevision: 0,
+                isDisabled: false,
+                isCompactHeight: false,
+                palette: palette,
+                reduceMotion: true,
+                isExpanded: .constant(true),
+                onCommitPackaging: { _, _, _ in },
+                onPromoteTitle: { _ in },
+                onAttachThumbnailURL: { _ in },
+                onAttachThumbnailData: { _ in },
+                onRemoveThumbnail: {},
+                onRequestHydrateThumbnail: { _ in }
+            )
+            assertViewLaysOut(expandedWide, size: NSSize(width: 820, height: 200))
+
+            // Pre-shoot review banner (Rehearse / Film) & Inspector card & Lightbox
+            let preShoot = PackagingReferenceBanner(
+                snapshot: snapshot,
+                style: .preShootCard,
+                thumbnailStore: thumbStore,
+                palette: palette,
+                onAction: {}
+            )
+            assertViewLaysOut(preShoot, size: NSSize(width: 640, height: 84))
+
+            let inspectorCard = PackagingInspectorCard(
+                snapshot: snapshot,
+                thumbnailStore: thumbStore,
+                palette: palette,
+                onEditPackaging: {}
+            )
+            assertViewLaysOut(inspectorCard, size: NSSize(width: 240, height: 260))
+
+            let lightbox = PackagingThumbnailLightboxView(
+                snapshot: snapshot,
+                thumbnailStore: thumbStore,
+                palette: palette,
+                onClose: {}
+            )
+            assertViewLaysOut(lightbox, size: NSSize(width: 640, height: 400))
+        }
+    }
+
     private func assertViewLaysOut<V: View>(_ view: V, size: NSSize) {
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
         host.frame = NSRect(origin: .zero, size: size)
