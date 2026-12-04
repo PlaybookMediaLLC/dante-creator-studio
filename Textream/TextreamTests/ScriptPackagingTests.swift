@@ -254,8 +254,8 @@ final class ScriptPackagingTests: XCTestCase {
             markers: [],
             scriptID: packaged.id
         )
-        let srt = TakeExporters.exportSRT(from: takeRecord)
-        let vtt = TakeExporters.exportVTT(from: takeRecord)
+        let srt = CaptionExporter.exportSRT(from: takeRecord)
+        let vtt = CaptionExporter.exportVTT(from: takeRecord)
         XCTAssertFalse(srt.contains("Why 90% of Studio Audio Fails"))
         XCTAssertFalse(srt.contains("Fix room echo"))
         XCTAssertFalse(vtt.contains("Why 90% of Studio Audio Fails"))
@@ -277,7 +277,8 @@ final class ScriptPackagingTests: XCTestCase {
         XCTAssertLessThanOrEqual(exifResult.pixelWidth, ScriptThumbnailStore.maxStoredPixelDimension)
         XCTAssertLessThanOrEqual(exifResult.byteCount, ScriptThumbnailStore.maxStoredThumbnailBytes)
 
-        let storedData = try XCTUnwrap(await store.storedData(forAssetID: exifResult.assetID))
+        let rawStoredData = await store.storedData(forAssetID: exifResult.assetID)
+        let storedData = try XCTUnwrap(rawStoredData)
         XCTAssertEqual(ScriptThumbnailStore.sha256Hex(storedData), exifResult.assetID)
         let storedSource = try XCTUnwrap(CGImageSourceCreateWithData(storedData as CFData, nil))
         let storedProps = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(storedSource, 0, nil) as? [CFString: Any])
@@ -360,9 +361,11 @@ final class ScriptPackagingTests: XCTestCase {
         }
 
         // 5. Two-tier decoded CGImage cache + eviction
-        let thumbCG = try XCTUnwrap(await store.loadCGImage(forAssetID: exifResult.assetID, tier: .thumbnail))
+        let loadedThumbCG = await store.loadCGImage(forAssetID: exifResult.assetID, tier: .thumbnail)
+        let thumbCG = try XCTUnwrap(loadedThumbCG)
         XCTAssertLessThanOrEqual(max(thumbCG.width, thumbCG.height), ThumbnailDisplayTier.thumbnail.rawValue)
-        let previewCG = try XCTUnwrap(await store.loadCGImage(forAssetID: exifResult.assetID, tier: .preview))
+        let loadedPreviewCG = await store.loadCGImage(forAssetID: exifResult.assetID, tier: .preview)
+        let previewCG = try XCTUnwrap(loadedPreviewCG)
         XCTAssertLessThanOrEqual(max(previewCG.width, previewCG.height), ThumbnailDisplayTier.preview.rawValue)
         await store.evictPreviewCache()
         await store.evictAllMemoryCaches()
@@ -375,7 +378,8 @@ final class ScriptPackagingTests: XCTestCase {
             gracePeriodSeconds: 0
         )
         XCTAssertFalse(removedWhilePinned.contains(bigResult.assetID))
-        XCTAssertTrue(await store.hasAsset(bigResult.assetID))
+        let hasBigWhilePinned = await store.hasAsset(bigResult.assetID)
+        XCTAssertTrue(hasBigWhilePinned)
 
         await store.unpinAsset(bigResult.assetID)
         let removedAfterUnpin = await store.pruneUnreferencedAssets(
@@ -384,7 +388,8 @@ final class ScriptPackagingTests: XCTestCase {
             gracePeriodSeconds: 0
         )
         XCTAssertTrue(removedAfterUnpin.contains(bigResult.assetID))
-        XCTAssertFalse(await store.hasAsset(bigResult.assetID))
+        let hasBigAfterUnpin = await store.hasAsset(bigResult.assetID)
+        XCTAssertFalse(hasBigAfterUnpin)
     }
 
     // MARK: - 4. CloudKit CKRecord/CKAsset Mappers & Coordinator Orchestration (`AC-3`)
@@ -512,20 +517,23 @@ final class ScriptPackagingTests: XCTestCase {
         )
         let bgPull = await coordB.pullRemoteChanges(snapshotProvider: { [] }, enabled: true)
         XCTAssertEqual(bgPull.scripts.first?.normalizedPackaging?.thumbnailAssetID, ingested.assetID)
-        XCTAssertFalse(await storeB.hasAsset(ingested.assetID), "APNs silent push must skip bulk thumbnail downloads")
+        let hasAfterBGPull = await storeB.hasAsset(ingested.assetID)
+        XCTAssertFalse(hasAfterBGPull, "APNs silent push must skip bulk thumbnail downloads")
 
         // Device B: live prompter session defers foreground thumbnail downloads (`PERF-4`)
         var isLive = true
         coordB.isLiveSessionActiveProvider = { isLive }
         _ = await coordB.synchronize(localScripts: bgPull.scripts, enabled: true)
-        XCTAssertFalse(await storeB.hasAsset(ingested.assetID), "Active prompter must defer thumbnail fetch")
+        let hasDuringLive = await storeB.hasAsset(ingested.assetID)
+        XCTAssertFalse(hasDuringLive, "Active prompter must defer thumbnail fetch")
 
         // Device B: once idle, foreground sync hydrates thumbnail and fires `onThumbnailsHydrated`
         isLive = false
         var hydratedSets: [Set<String>] = []
         coordB.onThumbnailsHydrated = { hydratedSets.append($0) }
         _ = await coordB.synchronize(localScripts: bgPull.scripts, enabled: true)
-        XCTAssertTrue(await storeB.hasAsset(ingested.assetID))
+        let hasAfterHydrate = await storeB.hasAsset(ingested.assetID)
+        XCTAssertTrue(hasAfterHydrate)
         XCTAssertEqual(hydratedSets.last, [ingested.assetID])
 
         // Reference-verified orphan deletion: while still referenced, queued delete is suppressed;
@@ -694,7 +702,8 @@ final class ScriptPackagingTests: XCTestCase {
         // Attach thumbnail
         let ingest = try await store.attachThumbnail(data: makeTestPNGData(width: 640, height: 360))
         XCTAssertEqual(store.activeScript?.normalizedPackaging?.thumbnailAssetID, ingest.assetID)
-        XCTAssertTrue(await thumbStore.hasAsset(ingest.assetID))
+        let hasAfterAttach = await thumbStore.hasAsset(ingest.assetID)
+        XCTAssertTrue(hasAfterAttach)
 
         // Linked external file update preserves packaging verbatim!
         store.applyExternalLinkedFileUpdateInternal(
@@ -715,14 +724,16 @@ final class ScriptPackagingTests: XCTestCase {
             store.deleteScript(id: variant.id)
             store.permanentlyDeleteScript(id: variant.id)
             try? await Task.sleep(for: .milliseconds(80))
-            XCTAssertTrue(await thumbStore.hasAsset(ingest.assetID), "Purging language variant must keep shared thumbnail for original")
+            let hasAfterVariantPurge = await thumbStore.hasAsset(ingest.assetID)
+            XCTAssertTrue(hasAfterVariantPurge, "Purging language variant must keep shared thumbnail for original")
         } else {
             XCTFail("Expected language variant to be created")
         }
 
         // Soft-delete preserves packaging + thumbnail for Restore
         store.deleteScript(id: copy.id)
-        XCTAssertTrue(await thumbStore.hasAsset(ingest.assetID))
+        let hasAfterSoftDelete = await thumbStore.hasAsset(ingest.assetID)
+        XCTAssertTrue(hasAfterSoftDelete)
         let restoredOutcome = store.restoreScript(id: copy.id)
         XCTAssertEqual(restoredOutcome.restoredScript?.normalizedPackaging?.thumbnailAssetID, ingest.assetID)
 
@@ -730,13 +741,15 @@ final class ScriptPackagingTests: XCTestCase {
         store.deleteScript(id: copy.id)
         store.permanentlyDeleteScript(id: copy.id)
         try? await Task.sleep(for: .milliseconds(80))
-        XCTAssertTrue(await thumbStore.hasAsset(ingest.assetID), "Shared thumbnail must survive while sibling retains it")
+        let hasAfterSiblingPurge = await thumbStore.hasAsset(ingest.assetID)
+        XCTAssertTrue(hasAfterSiblingPurge, "Shared thumbnail must survive while sibling retains it")
 
         // Permanently deleting last owner immediately unlinks local file and queues CloudKit orphan delete
         store.deleteScript(id: script.id)
         store.permanentlyDeleteScript(id: script.id)
         try? await Task.sleep(for: .milliseconds(120))
-        XCTAssertFalse(await thumbStore.hasAsset(ingest.assetID), "Last-owner permanent purge must immediately unlink local thumbnail")
+        let hasAfterLastOwnerPurge = await thumbStore.hasAsset(ingest.assetID)
+        XCTAssertFalse(hasAfterLastOwnerPurge, "Last-owner permanent purge must immediately unlink local thumbnail")
         XCTAssertTrue(coordinator.pendingCloudThumbnailDeleteIDsSnapshot.contains(ingest.assetID))
 
         // Remote packaging-only merge NEVER bumps remoteReloadRevision or fires onActiveScriptUpdatedRemotely (`COR-5`)
@@ -845,8 +858,16 @@ final class ScriptPackagingTests: XCTestCase {
         let fileURL = try XCTUnwrap(store.fileURL(forAssetID: saved.assetID))
         var dirStat = stat()
         var fileStat = stat()
-        XCTAssertEqual(thumbDir.withUnsafeFileSystemRepresentation { $0.map { Darwin.stat($0, &dirStat) } ?? -1 }, 0)
-        XCTAssertEqual(fileURL.withUnsafeFileSystemRepresentation { $0.map { Darwin.stat($0, &fileStat) } ?? -1 }, 0)
+        let dirStatResult = thumbDir.withUnsafeFileSystemRepresentation { cPath -> Int32 in
+            guard let cPath else { return -1 }
+            return Darwin.lstat(cPath, &dirStat)
+        }
+        let fileStatResult = fileURL.withUnsafeFileSystemRepresentation { cPath -> Int32 in
+            guard let cPath else { return -1 }
+            return Darwin.lstat(cPath, &fileStat)
+        }
+        XCTAssertEqual(dirStatResult, 0)
+        XCTAssertEqual(fileStatResult, 0)
         XCTAssertEqual(dirStat.st_mode & 0o777, 0o700)
         XCTAssertEqual(fileStat.st_mode & 0o777, 0o600)
     }
@@ -881,15 +902,19 @@ final class ScriptPackagingTests: XCTestCase {
             _ = try await store.ingestImage(data: img4PNG)
             XCTFail("Expected quota error without destructive eviction when keepingReferencedIDs is omitted")
         } catch is ScriptThumbnailError {
-            XCTAssertTrue(await store.hasAsset(img1.assetID))
-            XCTAssertTrue(await store.hasAsset(img2.assetID))
-            XCTAssertTrue(await store.hasAsset(img3.assetID))
+            let has1AfterOmit = await store.hasAsset(img1.assetID)
+            let has2AfterOmit = await store.hasAsset(img2.assetID)
+            let has3AfterOmit = await store.hasAsset(img3.assetID)
+            XCTAssertTrue(has1AfterOmit)
+            XCTAssertTrue(has2AfterOmit)
+            XCTAssertTrue(has3AfterOmit)
         }
 
         // Remote fetch via ScriptSyncCoordinator passes keepingReferencedIDs so existing local thumbnails survive (`BLOCKER-5`)
         let remoteThumbStore = ScriptThumbnailStore(directoryURL: rootDir.appendingPathComponent("RemoteSeed", isDirectory: true))
         let remoteImg = try await remoteThumbStore.ingestImage(data: img4PNG)
-        let remoteBytes = try XCTUnwrap(await remoteThumbStore.storedData(forAssetID: remoteImg.assetID))
+        let rawRemoteBytes = await remoteThumbStore.storedData(forAssetID: remoteImg.assetID)
+        let remoteBytes = try XCTUnwrap(rawRemoteBytes)
         let transport = InMemoryScriptSyncTransport(available: true)
         transport.seedRemoteThumbnail(assetID: remoteImg.assetID, data: remoteBytes)
         let s1 = DanteScript(title: "S1", pages: ["A"], packaging: ScriptPackaging(thumbnailAssetID: img1.assetID))
@@ -904,19 +929,26 @@ final class ScriptPackagingTests: XCTestCase {
             transport.lastFetchThumbnailsKeepingReferencedIDs,
             Set([img1.assetID, img2.assetID, img3.assetID, remoteImg.assetID])
         )
-        XCTAssertTrue(await store.hasAsset(img1.assetID), "Remote fetch at quota must not wipe referenced local assets")
-        XCTAssertTrue(await store.hasAsset(img2.assetID))
-        XCTAssertTrue(await store.hasAsset(img3.assetID))
+        let has1AfterRemote = await store.hasAsset(img1.assetID)
+        let has2AfterRemote = await store.hasAsset(img2.assetID)
+        let has3AfterRemote = await store.hasAsset(img3.assetID)
+        XCTAssertTrue(has1AfterRemote, "Remote fetch at quota must not wipe referenced local assets")
+        XCTAssertTrue(has2AfterRemote)
+        XCTAssertTrue(has3AfterRemote)
 
         // When img3 is unreferenced, ingesting img4 evicts only img3 and succeeds
         let img4 = try await store.ingestImage(
             data: img4PNG,
             keepingReferencedIDs: [img1.assetID, img2.assetID]
         )
-        XCTAssertTrue(await store.hasAsset(img1.assetID))
-        XCTAssertTrue(await store.hasAsset(img2.assetID))
-        XCTAssertFalse(await store.hasAsset(img3.assetID))
-        XCTAssertTrue(await store.hasAsset(img4.assetID))
+        let has1AfterEvict = await store.hasAsset(img1.assetID)
+        let has2AfterEvict = await store.hasAsset(img2.assetID)
+        let has3AfterEvict = await store.hasAsset(img3.assetID)
+        let has4AfterEvict = await store.hasAsset(img4.assetID)
+        XCTAssertTrue(has1AfterEvict)
+        XCTAssertTrue(has2AfterEvict)
+        XCTAssertFalse(has3AfterEvict)
+        XCTAssertTrue(has4AfterEvict)
     }
 
     @MainActor
@@ -994,7 +1026,8 @@ final class ScriptPackagingTests: XCTestCase {
 
         // 4. Expired >30-day tombstone deletes its unreferenced thumbnail in the same foreground pass
         let expiredThumb = try await storeA.ingestImage(data: makeTestPNGData(width: 320, height: 180, red: 0.3, green: 0.6, blue: 0.2))
-        let expiredData = try XCTUnwrap(await storeA.storedData(forAssetID: expiredThumb.assetID))
+        let rawExpiredData = await storeA.storedData(forAssetID: expiredThumb.assetID)
+        let expiredData = try XCTUnwrap(rawExpiredData)
         let oldDeletedDate = Date().addingTimeInterval(-35.0 * 86_400)
         let expiredScript = DanteScript(
             title: "Expired Trash",
@@ -1059,8 +1092,10 @@ final class ScriptPackagingTests: XCTestCase {
         store.emptyRecentlyDeleted()
         try? await Task.sleep(for: .milliseconds(120))
 
-        XCTAssertTrue(await thumbStore.hasAsset(shared.assetID), "emptyRecentlyDeleted must keep thumbnail shared with live Script A")
-        XCTAssertFalse(await thumbStore.hasAsset(soleB.assetID), "emptyRecentlyDeleted must unlink unreferenced Script B thumbnail")
+        let hasSharedAfterEmpty = await thumbStore.hasAsset(shared.assetID)
+        let hasSoleBAfterEmpty = await thumbStore.hasAsset(soleB.assetID)
+        XCTAssertTrue(hasSharedAfterEmpty, "emptyRecentlyDeleted must keep thumbnail shared with live Script A")
+        XCTAssertFalse(hasSoleBAfterEmpty, "emptyRecentlyDeleted must unlink unreferenced Script B thumbnail")
         XCTAssertTrue(coordinator.pendingCloudThumbnailDeleteIDsSnapshot.contains(soleB.assetID))
         XCTAssertFalse(coordinator.pendingCloudThumbnailDeleteIDsSnapshot.contains(shared.assetID))
     }
