@@ -31,6 +31,8 @@ struct SavedRecordingsGallery: View {
     @Environment(\.scenePhase) private var scenePhase
     @Bindable var store: SavedRecordingsStore
     var roughCutOptions: RoughCutOptions = .default
+    var fallbackLocaleIdentifier: String? = nil
+    var pronunciationDictionaryProvider: (@Sendable () async -> PronunciationDictionary?)? = nil
     var presentationMode: PresentationMode = .sheet
     @State private var selectedRecording: SavedRecording?
     @State private var isSelecting = false
@@ -83,7 +85,9 @@ struct SavedRecordingsGallery: View {
             SavedRecordingPlayer(
                 recording: recording,
                 store: store,
-                roughCutOptions: roughCutOptions
+                roughCutOptions: roughCutOptions,
+                fallbackLocaleIdentifier: fallbackLocaleIdentifier,
+                pronunciationDictionaryProvider: pronunciationDictionaryProvider
             )
         }
         .alert("Unable to Delete", isPresented: deletionAlertBinding) {
@@ -173,6 +177,25 @@ struct SavedRecordingsGallery: View {
                                     }
                                 }
 
+                                if metadata.hasWordTimings {
+                                    Menu("Transcripts (JSON)", systemImage: "doc.text") {
+                                        ForEach(TakeExportFormat.transcriptFormats) { format in
+                                            ShareLink(
+                                                item: store.exportTransferable(
+                                                    for: recording.assetIdentifier,
+                                                    format: format,
+                                                    roughCutOptions: roughCutOptions,
+                                                    fallbackLocaleIdentifier: fallbackLocaleIdentifier,
+                                                    pronunciationDictionaryProvider: pronunciationDictionaryProvider
+                                                ),
+                                                preview: SharePreview(format.label, image: Image(systemName: "doc.text"))
+                                            ) {
+                                                Label(format.label, systemImage: "doc.text")
+                                            }
+                                        }
+                                    }
+                                }
+
                                 if metadata.hasWordTimings || metadata.hasMarkers {
                                     Menu("Captions & Markers", systemImage: "captions.bubble") {
                                         ForEach(TakeExportFormat.markerAndCaptionFormats) { format in
@@ -231,17 +254,37 @@ struct SavedRecordingsGallery: View {
                     Spacer(minLength: 8)
                     if item.metadata.hasWordTimings || item.metadata.hasMarkers {
                         Menu {
-                            ForEach(TakeExportFormat.markerAndCaptionFormats) { format in
-                                if format.isEnabled(hasCaptions: item.metadata.hasWordTimings, hasMarkers: item.metadata.hasMarkers) {
-                                    ShareLink(
-                                        item: store.exportTransferable(
-                                            for: item.assetIdentifier,
-                                            format: format,
-                                            roughCutOptions: roughCutOptions
-                                        ),
-                                        preview: SharePreview(format.label, image: Image(systemName: "captions.bubble"))
-                                    ) {
-                                        Label("Export \(format.shortLabel)", systemImage: "captions.bubble")
+                            if item.metadata.hasWordTimings {
+                                Section("Transcripts (JSON)") {
+                                    ForEach(TakeExportFormat.transcriptFormats) { format in
+                                        ShareLink(
+                                            item: store.exportTransferable(
+                                                for: item.assetIdentifier,
+                                                format: format,
+                                                roughCutOptions: roughCutOptions,
+                                                fallbackLocaleIdentifier: fallbackLocaleIdentifier,
+                                                pronunciationDictionaryProvider: pronunciationDictionaryProvider
+                                            ),
+                                            preview: SharePreview(format.label, image: Image(systemName: "doc.text"))
+                                        ) {
+                                            Label(format.label, systemImage: "doc.text")
+                                        }
+                                    }
+                                }
+                            }
+                            Section("Captions & Markers") {
+                                ForEach(TakeExportFormat.markerAndCaptionFormats) { format in
+                                    if format.isEnabled(hasCaptions: item.metadata.hasWordTimings, hasMarkers: item.metadata.hasMarkers) {
+                                        ShareLink(
+                                            item: store.exportTransferable(
+                                                for: item.assetIdentifier,
+                                                format: format,
+                                                roughCutOptions: roughCutOptions
+                                            ),
+                                            preview: SharePreview(format.label, image: Image(systemName: "captions.bubble"))
+                                        ) {
+                                            Label("Export \(format.shortLabel)", systemImage: "captions.bubble")
+                                        }
                                     }
                                 }
                             }
@@ -419,10 +462,12 @@ struct SavedRecordingsGallery: View {
             isSelecting
                 ? "Double tap to change selection"
                 : (roughCutSummary?.isAvailable == true
-                    ? "Double tap to play. Long press to export rough cut and captions."
-                    : (metadata?.hasMarkers == true
-                        ? "Double tap to play. Long press to export timeline markers."
-                        : "Double tap to play"))
+                    ? "Double tap to play. Long press to export rough cut, transcript JSON, and captions."
+                    : (metadata?.hasWordTimings == true
+                        ? "Double tap to play. Long press to export transcript JSON and captions."
+                        : (metadata?.hasMarkers == true
+                            ? "Double tap to play. Long press to export timeline markers."
+                            : "Double tap to play")))
         )
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("savedRecordingTile")
@@ -522,6 +567,8 @@ private struct SavedRecordingPlayer: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let store: SavedRecordingsStore
     let roughCutOptions: RoughCutOptions
+    let fallbackLocaleIdentifier: String?
+    let pronunciationDictionaryProvider: (@Sendable () async -> PronunciationDictionary?)?
     @State private var recording: SavedRecording
     @State private var player: AVPlayer?
     @State private var didFail = false
@@ -533,15 +580,22 @@ private struct SavedRecordingPlayer: View {
     init(
         recording: SavedRecording,
         store: SavedRecordingsStore,
-        roughCutOptions: RoughCutOptions = .default
+        roughCutOptions: RoughCutOptions = .default,
+        fallbackLocaleIdentifier: String? = nil,
+        pronunciationDictionaryProvider: (@Sendable () async -> PronunciationDictionary?)? = nil
     ) {
         self.store = store
         self.roughCutOptions = roughCutOptions
+        self.fallbackLocaleIdentifier = fallbackLocaleIdentifier
+        self.pronunciationDictionaryProvider = pronunciationDictionaryProvider
         _recording = State(initialValue: recording)
     }
 
     var body: some View {
-        let roughCut = store.sidecarMetadata(for: recording.assetIdentifier, options: roughCutOptions)?.roughCutSummary
+        let metadata = store.sidecarMetadata(for: recording.assetIdentifier, options: roughCutOptions)
+        let roughCut = metadata?.roughCutSummary
+        let hasRoughCut = roughCut?.isAvailable == true
+        let hasTranscript = metadata?.hasWordTimings == true
 
         NavigationStack {
             ZStack {
@@ -599,25 +653,45 @@ private struct SavedRecordingPlayer: View {
             .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbarBackground(.black, for: .navigationBar)
             .toolbar {
-                if let roughCut, roughCut.isAvailable {
+                if hasRoughCut || hasTranscript {
                     ToolbarItem(placement: .topBarLeading) {
                         Menu {
-                            Section(roughCut.badgeText) {
-                                ForEach(TakeExportFormat.roughCutFormats) { format in
-                                    ShareLink(
-                                        item: store.exportTransferable(
-                                            for: recording.assetIdentifier,
-                                            format: format,
-                                            roughCutOptions: roughCutOptions
-                                        ),
-                                        preview: SharePreview(format.label, image: Image(systemName: "scissors"))
-                                    ) {
-                                        Label(format.label, systemImage: "scissors")
+                            if let roughCut, roughCut.isAvailable {
+                                Section(roughCut.badgeText) {
+                                    ForEach(TakeExportFormat.roughCutFormats) { format in
+                                        ShareLink(
+                                            item: store.exportTransferable(
+                                                for: recording.assetIdentifier,
+                                                format: format,
+                                                roughCutOptions: roughCutOptions
+                                            ),
+                                            preview: SharePreview(format.label, image: Image(systemName: "scissors"))
+                                        ) {
+                                            Label(format.label, systemImage: "scissors")
+                                        }
+                                    }
+                                }
+                            }
+                            if hasTranscript {
+                                Section("Transcripts (JSON)") {
+                                    ForEach(TakeExportFormat.transcriptFormats) { format in
+                                        ShareLink(
+                                            item: store.exportTransferable(
+                                                for: recording.assetIdentifier,
+                                                format: format,
+                                                roughCutOptions: roughCutOptions,
+                                                fallbackLocaleIdentifier: fallbackLocaleIdentifier,
+                                                pronunciationDictionaryProvider: pronunciationDictionaryProvider
+                                            ),
+                                            preview: SharePreview(format.label, image: Image(systemName: "doc.text"))
+                                        ) {
+                                            Label(format.label, systemImage: "doc.text")
+                                        }
                                     }
                                 }
                             }
                         } label: {
-                            Label("Export Rough Cut Timeline", systemImage: "square.and.arrow.up")
+                            Label("Export Timeline & Transcript", systemImage: "square.and.arrow.up")
                         }
                         .disabled(
                             isPreparingEditor
@@ -625,7 +699,7 @@ private struct SavedRecordingPlayer: View {
                                 || editorRequest != nil
                                 || store.isEditing
                         )
-                        .accessibilityHint("Share Final Cut Pro XML or CMX 3600 EDL rough cut")
+                        .accessibilityHint("Share Rough Cut timeline or exact-spelling Transcript JSON")
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {
