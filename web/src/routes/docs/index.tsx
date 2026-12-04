@@ -16,6 +16,7 @@ const SHORTCUT_ROWS: ReadonlyArray<readonly [string, string, string]> = [
   ['⇧⌘R', 'Ramble to Script', 'Speak freely and structure a teleprompter draft'],
   ['⇧⌘F', 'Format for Teleprompter', 'Clean up pacing, spacing, and cue formatting'],
   ['⌘E', 'Inline Edit', 'Edit the current line while the prompter is active'],
+  ['⌥⌘K', 'Toggle Framing Preview', 'Show or hide the live Continuity Camera / webcam framing preview'],
   ['⌥⌘L', 'Audio Table Read', 'Listen back to your script during rehearsal'],
   ['⇧⌘P', 'Pronunciation Dictionary', 'Add phonetic guides and custom speech aliases'],
   ['⌥⌘V', 'Voiceover Studio', 'Generate offline neural voiceover drafts'],
@@ -108,9 +109,18 @@ export function DocsPage() {
             </li>
             <li>
               <strong>Film (<code>⌘3</code>):</strong> verify your preflight
-              rig, run an opt-in 15-second microphone check, confirm whether the
+              rig, run an opt-in 15-second microphone check, open the opt-in{' '}
+              <strong>Framing Preview</strong> (<code>⌥⌘K</code>) to verify
+              your Mac camera, USB webcam, or iPhone Continuity Camera with
+              Center Crosshair and Rule-of-Thirds guides, confirm whether the
               overlay is hidden from screen sharing, and launch with one primary{' '}
-              <strong>Start Prompter</strong> action (<code>⌘↩</code>).
+              <strong>Start Prompter</strong> action (<code>⌘↩</code>). You
+              can also toggle Framing Preview during reading from any macOS
+              overlay (or enable an automatic pre-roll framing check in{' '}
+              <strong>Settings → Prompter → Overlay</strong>); the preview
+              window stays excluded from screen sharing whenever{' '}
+              <strong>Hide from screen sharing</strong> is on and releases the
+              camera immediately when closed so OBS and Zoom never contend.
             </li>
             <li>
               <strong>Review (<code>⌘4</code>):</strong> inspect your Take

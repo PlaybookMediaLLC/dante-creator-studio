@@ -20,6 +20,7 @@ struct StudioFilmStageView: View {
     let pageCount: Int
     @Bindable var settings: NotchSettings
     let audioMeter: MacAudioMeterMonitor
+    var cameraCoordinator: MacCameraSessionCoordinator = .shared
     let isPrompterActive: Bool
     let isRecordingDictation: Bool
     let hasPlayableContent: Bool
@@ -263,6 +264,15 @@ struct StudioFilmStageView: View {
                     }
                 }
 
+                // Opt-In Framing Preview Card (`#56`, collapsed by default; zero idle camera/CPU)
+                FilmStageFramingPreflightCard(
+                    settings: settings,
+                    coordinator: cameraCoordinator,
+                    isPrompterActive: isPrompterActive,
+                    isFramingDisabled: isRecordingDictation || settings.directorModeEnabled,
+                    palette: palette
+                )
+
                 // Studio Rig & Connections Status (`J7`)
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
@@ -330,6 +340,7 @@ struct StudioFilmStageView: View {
         }
         .onDisappear {
             audioMeter.stop()
+            cameraCoordinator.stop(owner: .filmPreflight, reason: .filmStageIneligible)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Film stage preflight")

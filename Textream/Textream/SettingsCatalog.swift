@@ -551,6 +551,24 @@ enum SettingsSearchIndex {
             keywords: ["pagination", "next page", "auto", "countdown", "slides", "delay"],
             icon: "doc.on.doc"
         ),
+        SettingsSearchItem(
+            id: "teleprompter.framingPreview",
+            tab: .teleprompter,
+            section: "Framing preview",
+            title: "Framing Preview & Camera Guides",
+            subtitle: "Choose a Mac camera, USB webcam, or iPhone Continuity Camera with Center Crosshair, Rule of Thirds, mirror, and dock side.",
+            keywords: ["camera", "webcam", "continuity", "iphone", "framing", "crosshair", "rule of thirds", "eye-line", "preview", "mirror", "dock"],
+            icon: "video"
+        ),
+        SettingsSearchItem(
+            id: "teleprompter.framingPreRoll",
+            tab: .teleprompter,
+            section: "Framing preview",
+            title: "Pre-Roll Framing Check & Auto-Release",
+            subtitle: "Open framing preview automatically during pre-roll countdown and release immediately when the take starts.",
+            keywords: ["pre-roll", "framing", "camera", "notch", "obs", "zoom", "release", "auto-hide", "contention"],
+            icon: "video.badge.checkmark"
+        ),
 
         // Reading
         SettingsSearchItem(

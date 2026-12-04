@@ -634,6 +634,7 @@
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.video";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Playbook Interactive Media LLC";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Dante for Creators uses your Mac camera, USB webcam, or iPhone Continuity Camera strictly for an optional live framing preview beside the teleprompter. Video is never recorded or transmitted.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Dante for Creators lets nearby devices view or control your teleprompter and sync scripts over your local network.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dante for Creators needs microphone access to listen to your speech and highlight words as you read them.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Dante for Creators uses Apple's speech-recognition service to follow along as you read and highlight the current word. Microphone audio may be processed by Apple.";
@@ -676,6 +677,7 @@
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.video";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Playbook Interactive Media LLC";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Dante for Creators uses your Mac camera, USB webcam, or iPhone Continuity Camera strictly for an optional live framing preview beside the teleprompter. Video is never recorded or transmitted.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Dante for Creators lets nearby devices view or control your teleprompter and sync scripts over your local network.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dante for Creators needs microphone access to listen to your speech and highlight words as you read them.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Dante for Creators uses Apple's speech-recognition service to follow along as you read and highlight the current word. Microphone audio may be processed by Apple.";
@@ -777,6 +779,7 @@
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.video";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Playbook Interactive Media LLC";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Dante for Creators uses your Mac camera, USB webcam, or iPhone Continuity Camera strictly for an optional live framing preview beside the teleprompter. Video is never recorded or transmitted.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Dante for Creators lets nearby devices view or control your teleprompter and sync scripts over your local network.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dante for Creators needs microphone access to listen to your speech and highlight words as you read them.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Dante for Creators uses Apple's speech-recognition service to follow along as you read and highlight the current word. Microphone audio may be processed by Apple.";
@@ -1145,6 +1148,7 @@
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.video";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Playbook Interactive Media LLC";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Dante for Creators uses your Mac camera, USB webcam, or iPhone Continuity Camera strictly for an optional live framing preview beside the teleprompter. Video is never recorded or transmitted.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Dante for Creators lets nearby devices view or control your teleprompter and sync scripts over your local network.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dante for Creators needs microphone access to listen to your speech and highlight words as you read them.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Dante for Creators uses Apple's speech-recognition service to follow along as you read and highlight the current word. Microphone audio may be processed by Apple.";
@@ -1188,6 +1192,7 @@
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.video";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Playbook Interactive Media LLC";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Dante for Creators uses your Mac camera, USB webcam, or iPhone Continuity Camera strictly for an optional live framing preview beside the teleprompter. Video is never recorded or transmitted.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Dante for Creators lets nearby devices view or control your teleprompter and sync scripts over your local network.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dante for Creators needs microphone access to listen to your speech and highlight words as you read them.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Dante for Creators uses Apple's speech-recognition service to follow along as you read and highlight the current word. Microphone audio may be processed by Apple.";
@@ -1231,6 +1236,7 @@
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.video";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Playbook Interactive Media LLC";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Dante for Creators uses your Mac camera, USB webcam, or iPhone Continuity Camera strictly for an optional live framing preview beside the teleprompter. Video is never recorded or transmitted.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Dante for Creators lets nearby devices view or control your teleprompter and sync scripts over your local network.";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Dante for Creators needs microphone access to listen to your speech and highlight words as you read them.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Dante for Creators uses Apple's speech-recognition service to follow along as you read and highlight the current word. Microphone audio may be processed by Apple.";
