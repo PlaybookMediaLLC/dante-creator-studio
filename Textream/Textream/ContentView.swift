@@ -427,7 +427,7 @@ struct ContentView: View {
             .accessibilityHidden(showSettings)
 
             #if !APP_STORE
-            if !showSettings && !showQuickComposer && !showURLImportSheet && !isRunning && !isRecording {
+            if !showSettings && !showOnboarding && !showQuickComposer && !hasBlockingSheetPresented && !isRunning && !isRecording {
                 floatingUpdateCardLayer
             }
             #endif
@@ -591,7 +591,7 @@ struct ContentView: View {
 
     private var isFloatingUpdateCardVisible: Bool {
         #if !APP_STORE
-        guard !showSettings && !showQuickComposer && !showURLImportSheet && !isRunning && !isRecording else { return false }
+        guard !showSettings && !showOnboarding && !showQuickComposer && !hasBlockingSheetPresented && !isRunning && !isRecording else { return false }
         return activeUpdateCardModel != nil
         #else
         return false
@@ -1365,6 +1365,9 @@ struct ContentView: View {
                 speakabilityFormatRequest = nil
                 showAbout = false
                 showPackagingThumbnailLightbox = false
+                #if !APP_STORE
+                isUpdateDropdownOpen = false
+                #endif
             }
             .onReceive(NotificationCenter.default.publisher(for: .toggleFramingPreview)) { _ in
                 if isRunning {

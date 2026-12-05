@@ -1598,7 +1598,7 @@ extension SettingsView {
 
             SettingsToggleRow(
                 title: "Check for updates automatically",
-                subtitle: "Checks daily in the background when no teleprompter session is running.",
+                subtitle: "Checks on launch and in the background when no active take is running.",
                 icon: "clock.arrow.circlepath",
                 isOn: $updateController.automaticallyChecksForUpdates,
                 palette: palette

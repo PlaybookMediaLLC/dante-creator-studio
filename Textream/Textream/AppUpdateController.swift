@@ -48,8 +48,19 @@ enum AppUpdateCheckDecision: Equatable, Sendable {
     case deferWithReason(String)
 }
 
+enum AppUpdateBackgroundTriggerDecision: Equatable, Sendable {
+    case runNow
+    case deferUntilIdle
+    case skip
+}
+
 enum AppUpdatePolicy {
     static let expectedEd25519PublicKeyByteCount = 32
+    /// Minimum interval between foreground reactivation background checks so app/window
+    /// switching never spams the appcast while long-running sessions catch new releases promptly.
+    static let foregroundRecheckCooldown: TimeInterval = 15 * 60
+    /// Minimum floor between retries when a previously deferred background check recovers.
+    static let deferredRetryCooldown: TimeInterval = 30
 
     /// Returns true only when `raw` is a non-empty, non-zero Base64-encoded
     /// 32-byte Ed25519 public key.
@@ -240,14 +251,111 @@ enum AppUpdatePolicy {
         return .allow
     }
 
+    /// Pure status transition when Sparkle aborts with a non-ignored hard error
+    /// (e.g., offline network or download failure). Manual checks surface `.error`
+    /// in Settings; silent background checks return to `.idle` so offline launches
+    /// never display a spurious red badge while preserving staged updates.
+    static func statusAfterHardError(
+        stagedUpdateVersion: String?,
+        isUserInitiated: Bool,
+        errorDescription: String
+    ) -> AppUpdateStatus {
+        if let staged = stagedUpdateVersion, !staged.isEmpty {
+            return .readyToInstall(version: staged)
+        }
+        return isUserInitiated ? .error(errorDescription) : .idle
+    }
+
+    /// Returns a non-future completed check timestamp so backward wall-clock skew
+    /// or stale future `SULastCheckTime` defaults never poison UI metadata or cooldowns.
+    static func sanitizedCompletedCheckDate(
+        updaterDate: Date?,
+        fallbackNow: Date = Date()
+    ) -> Date {
+        guard let updaterDate, updaterDate <= fallbackNow else {
+            return fallbackNow
+        }
+        return updaterDate
+    }
+
     /// Never force-relaunch while filming, downloading a model, or holding unsaved script edits.
     static func shouldPostponeRelaunch(activity: AppUpdateActivitySnapshot) -> Bool {
         activity.isStudioBusy || activity.hasUnsavedChanges
     }
 
-    /// Never steal focus with a scheduled update modal during a live session or external deep-link run.
+    /// Scheduled background updates surface inside Dante's non-intrusive bottom-right
+    /// floating update card (`AppUpdateFloatingCard`) rather than stealing focus with
+    /// Sparkle's standalone alert window. Clicking the floating card (or "Check for Updates…")
+    /// brings Sparkle's interactive update window into focus on demand.
     static func shouldPresentScheduledPrompt(activity: AppUpdateActivitySnapshot) -> Bool {
-        !activity.isStudioBusy && !activity.launchedExternally
+        false
+    }
+
+    /// Decides whether to run an immediate background check right after Sparkle starts
+    /// on launch (Sparkle 2's documented `startUpdater()` -> `checkForUpdatesInBackground()`
+    /// pattern), so newly released versions appear automatically without waiting up to a
+    /// full scheduled interval after `SULastCheckTime`.
+    static func launchBackgroundCheckDecision(
+        automaticallyChecksForUpdates: Bool,
+        canCheckForUpdates: Bool,
+        sessionInProgress: Bool,
+        hasKnownUpdate: Bool,
+        activity: AppUpdateActivitySnapshot
+    ) -> AppUpdateBackgroundTriggerDecision {
+        guard automaticallyChecksForUpdates,
+              canCheckForUpdates,
+              !sessionInProgress,
+              !hasKnownUpdate else {
+            return .skip
+        }
+        switch shouldAllowUpdateCheck(isUserInitiated: false, activity: activity) {
+        case .allow:
+            return .runNow
+        case .deferWithReason:
+            return .deferUntilIdle
+        }
+    }
+
+    /// Decides whether foreground reactivation, window reopen, or finishing a take should
+    /// trigger a rate-limited background update check (or retry a previously deferred check).
+    static func foregroundBackgroundCheckDecision(
+        hasStartedUpdater: Bool,
+        automaticallyChecksForUpdates: Bool,
+        canCheckForUpdates: Bool,
+        sessionInProgress: Bool,
+        hasKnownUpdate: Bool,
+        hasPendingDeferredCheck: Bool,
+        lastCompletedCheckDate: Date?,
+        lastAttemptDate: Date?,
+        now: Date = Date(),
+        cooldown: TimeInterval = foregroundRecheckCooldown,
+        deferredRetryCooldown: TimeInterval = deferredRetryCooldown,
+        activity: AppUpdateActivitySnapshot
+    ) -> AppUpdateBackgroundTriggerDecision {
+        guard hasStartedUpdater,
+              automaticallyChecksForUpdates,
+              canCheckForUpdates,
+              !sessionInProgress,
+              !hasKnownUpdate else {
+            return .skip
+        }
+
+        if hasPendingDeferredCheck {
+            if let lastAttemptDate, now.timeIntervalSince(lastAttemptDate) < deferredRetryCooldown {
+                return .skip
+            }
+        } else if let mostRecentCheck = [lastCompletedCheckDate, lastAttemptDate].compactMap({ $0 }).max() {
+            if now.timeIntervalSince(mostRecentCheck) < cooldown {
+                return .skip
+            }
+        }
+
+        switch shouldAllowUpdateCheck(isUserInitiated: false, activity: activity) {
+        case .allow:
+            return .runNow
+        case .deferWithReason:
+            return .deferUntilIdle
+        }
     }
 
     /// Returns a clear user-facing explanation when an immediate restart cannot proceed yet.
@@ -1125,7 +1233,11 @@ final class AppUpdateController: NSObject {
         return false
         #else
         guard isConfiguredForSignedUpdates else { return false }
-        return hasStartedUpdater ? canCheckForUpdates : true
+        // Read observable `canCheckForUpdates` before checking `@ObservationIgnored`
+        // `hasStartedUpdater` so views opened before the 2s startup timer still observe
+        // readiness transitions when Sparkle starts its launch check.
+        let liveCanCheck = canCheckForUpdates
+        return hasStartedUpdater ? liveCanCheck : true
         #endif
     }
 
@@ -1149,6 +1261,9 @@ final class AppUpdateController: NSObject {
     @ObservationIgnored private var hasStartedUpdater = false
     @ObservationIgnored private var isSyncingFromUpdater = false
     @ObservationIgnored private var userSessionDismissedInCurrentCycle = false
+    @ObservationIgnored private var isUserInitiatedCheckInFlight = false
+    @ObservationIgnored private var hasPendingDeferredBackgroundCheck = false
+    @ObservationIgnored private var lastBackgroundCheckAttemptDate: Date?
     @ObservationIgnored private var pendingAutoCheckOverride: Bool?
     @ObservationIgnored private var pendingAutoDownloadOverride: Bool?
     #endif
@@ -1209,8 +1324,59 @@ final class AppUpdateController: NSObject {
         hasScheduledStartup = true
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2))
-            self?.startUpdaterIfNeeded()
+            self?.startUpdaterIfNeeded(performInitialBackgroundCheck: true)
         }
+        #endif
+    }
+
+    /// Triggers a rate-limited background update check (or retries a deferred check)
+    /// when returning to Dante, reopening the hidden studio window, or finishing a take.
+    /// No-ops before Sparkle starts so launch latency, benchmarks, and tests stay untouched.
+    func checkForUpdatesInBackgroundIfNeeded(now: Date = Date()) {
+        #if !APP_STORE
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+              hasStartedUpdater,
+              let updater = standardController?.updater else {
+            return
+        }
+
+        let hasKnownUpdate = stagedUpdateVersion != nil || availableUpdateVersion != nil
+        // Short-circuit cheap invariants before reading `currentActivitySnapshot()`.
+        guard updater.automaticallyChecksForUpdates,
+              updater.canCheckForUpdates,
+              !updater.sessionInProgress,
+              !hasKnownUpdate else {
+            return
+        }
+
+        // Handle backward wall-clock skew using internal attempt state without fabricating
+        // a UI-visible `lastUpdateCheckDate`.
+        if let attempt = lastBackgroundCheckAttemptDate, attempt > now {
+            lastBackgroundCheckAttemptDate = now
+        }
+        let effectiveCompletedDate: Date?
+        if let completed = lastUpdateCheckDate, completed > now {
+            if lastBackgroundCheckAttemptDate == nil {
+                lastBackgroundCheckAttemptDate = now
+            }
+            effectiveCompletedDate = nil
+        } else {
+            effectiveCompletedDate = lastUpdateCheckDate
+        }
+
+        let decision = AppUpdatePolicy.foregroundBackgroundCheckDecision(
+            hasStartedUpdater: hasStartedUpdater,
+            automaticallyChecksForUpdates: updater.automaticallyChecksForUpdates,
+            canCheckForUpdates: updater.canCheckForUpdates,
+            sessionInProgress: updater.sessionInProgress,
+            hasKnownUpdate: hasKnownUpdate,
+            hasPendingDeferredCheck: hasPendingDeferredBackgroundCheck,
+            lastCompletedCheckDate: effectiveCompletedDate,
+            lastAttemptDate: lastBackgroundCheckAttemptDate,
+            now: now,
+            activity: currentActivitySnapshot()
+        )
+        applyBackgroundCheckDecision(decision, using: updater, now: now)
         #endif
     }
 
@@ -1236,16 +1402,22 @@ final class AppUpdateController: NSObject {
         }
 
         deferralNotice = nil
-        startUpdaterIfNeeded()
+        startUpdaterIfNeeded(performInitialBackgroundCheck: false)
 
         guard let controller = standardController, controller.updater.canCheckForUpdates else {
             return
         }
 
         userSessionDismissedInCurrentCycle = false
+        isUserInitiatedCheckInFlight = true
+        let isErrorStatus: Bool = {
+            if case .error = status { return true }
+            return false
+        }()
         // Preserve `.updateAvailable` when resurfacing an already-discovered gentle reminder
-        // so dismissing Sparkle's dialog later never misreports `.upToDate`.
-        if availableUpdateVersion == nil {
+        // so dismissing Sparkle's dialog later never misreports `.upToDate`, while clearing
+        // any prior `.error` state when retrying manually.
+        if availableUpdateVersion == nil || isErrorStatus {
             status = .checking
         }
         isReadyToInstallBannerDismissed = false
@@ -1368,7 +1540,7 @@ final class AppUpdateController: NSObject {
         storeParsedReleaseNotes(AppUpdateReleaseNotesParser.parse(item: item))
     }
 
-    private func startUpdaterIfNeeded() {
+    private func startUpdaterIfNeeded(performInitialBackgroundCheck: Bool) {
         guard !hasStartedUpdater else { return }
         hasStartedUpdater = true
 
@@ -1408,7 +1580,85 @@ final class AppUpdateController: NSObject {
 
         controller.startUpdater()
         canCheckForUpdates = updater.canCheckForUpdates
-        Self.logger.info("Sparkle auto-updater started (autoCheck=\(updater.automaticallyChecksForUpdates, privacy: .public), autoDownload=\(updater.automaticallyDownloadsUpdates, privacy: .public)).")
+        Self.logger.info(
+            "Sparkle auto-updater started (autoCheck=\(updater.automaticallyChecksForUpdates, privacy: .public), autoDownload=\(updater.automaticallyDownloadsUpdates, privacy: .public), interval=\(updater.updateCheckInterval, format: .fixed(precision: 0), privacy: .public)s)."
+        )
+
+        if performInitialBackgroundCheck {
+            performLaunchBackgroundCheckIfEligible(using: updater)
+        }
+    }
+
+    private func performLaunchBackgroundCheckIfEligible(using updater: SPUUpdater) {
+        let hasKnownUpdate = stagedUpdateVersion != nil || availableUpdateVersion != nil
+        guard updater.automaticallyChecksForUpdates,
+              updater.canCheckForUpdates,
+              !updater.sessionInProgress,
+              !hasKnownUpdate else {
+            return
+        }
+        let now = Date()
+        let decision = AppUpdatePolicy.launchBackgroundCheckDecision(
+            automaticallyChecksForUpdates: updater.automaticallyChecksForUpdates,
+            canCheckForUpdates: updater.canCheckForUpdates,
+            sessionInProgress: updater.sessionInProgress,
+            hasKnownUpdate: hasKnownUpdate,
+            activity: currentActivitySnapshot()
+        )
+        applyBackgroundCheckDecision(decision, using: updater, now: now)
+    }
+
+    private func applyBackgroundCheckDecision(
+        _ decision: AppUpdateBackgroundTriggerDecision,
+        using updater: SPUUpdater,
+        now: Date
+    ) {
+        switch decision {
+        case .runNow:
+            hasPendingDeferredBackgroundCheck = false
+            lastBackgroundCheckAttemptDate = now
+            updater.checkForUpdatesInBackground()
+        case .deferUntilIdle:
+            hasPendingDeferredBackgroundCheck = true
+        case .skip:
+            break
+        }
+    }
+
+    fileprivate func handleGentleReminderUpdate(
+        version: String,
+        buildNumber: String,
+        rawDescription: String?,
+        publishedAt: Date?,
+        releaseNotesURL: URL?
+    ) {
+        let safeVersion = AppUpdateReleaseNotesParser.sanitizeVersionString(version)
+        let parsedNotes = AppUpdateReleaseNotesParser.parse(
+            rawDescription: rawDescription,
+            version: safeVersion,
+            buildNumber: buildNumber,
+            publishedAt: publishedAt,
+            releaseNotesURL: releaseNotesURL
+        )
+        storeParsedReleaseNotes(parsedNotes)
+        if stagedUpdateVersion == nil {
+            availableUpdateVersion = safeVersion
+            resetDismissalIfVersionChanged(to: safeVersion)
+            status = .updateAvailable(version: safeVersion)
+        }
+    }
+
+    fileprivate func handleUserDriverSessionWillFinish() {
+        userSessionDismissedInCurrentCycle = true
+        availableUpdateVersion = nil
+        let nextStatus = AppUpdatePolicy.statusAfterUserSessionFinished(
+            currentStatus: status,
+            stagedUpdateVersion: stagedUpdateVersion
+        )
+        status = nextStatus
+        if stagedUpdateVersion == nil && nextStatus == .idle {
+            releaseNotes = nil
+        }
     }
     #endif
 }
@@ -1436,11 +1686,19 @@ extension AppUpdateController: SPUUpdaterDelegate {
             activity: currentActivitySnapshot()
         )
         if case .deferWithReason(let reason) = decision {
+            if !isUserInitiated {
+                hasPendingDeferredBackgroundCheck = true
+            }
             throw NSError(
                 domain: Self.deferralErrorDomain,
                 code: Self.deferralErrorCode,
                 userInfo: [NSLocalizedDescriptionKey: reason]
             )
+        }
+        isUserInitiatedCheckInFlight = isUserInitiated
+        if !isUserInitiated {
+            hasPendingDeferredBackgroundCheck = false
+            lastBackgroundCheckAttemptDate = Date()
         }
     }
 
@@ -1459,7 +1717,10 @@ extension AppUpdateController: SPUUpdaterDelegate {
 
     func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: any Error) {
         let now = Date()
-        lastUpdateCheckDate = updater.lastUpdateCheckDate ?? now
+        lastUpdateCheckDate = AppUpdatePolicy.sanitizedCompletedCheckDate(
+            updaterDate: updater.lastUpdateCheckDate,
+            fallbackNow: now
+        )
         availableUpdateVersion = nil
         if stagedUpdateVersion == nil {
             releaseNotes = nil
@@ -1484,7 +1745,13 @@ extension AppUpdateController: SPUUpdaterDelegate {
     func updater(_ updater: SPUUpdater, failedToDownloadUpdate item: SUAppcastItem, error: any Error) {
         Self.logger.error("Failed to download update v\(item.displayVersionString, privacy: .public): \(error.localizedDescription, privacy: .public)")
         if stagedUpdateVersion == nil {
-            status = .error(error.localizedDescription)
+            availableUpdateVersion = nil
+            releaseNotes = nil
+            status = AppUpdatePolicy.statusAfterHardError(
+                stagedUpdateVersion: stagedUpdateVersion,
+                isUserInitiated: isUserInitiatedCheckInFlight,
+                errorDescription: error.localizedDescription
+            )
         }
     }
 
@@ -1550,15 +1817,36 @@ extension AppUpdateController: SPUUpdaterDelegate {
         }
         Self.logger.warning("Update cycle aborted: \(error.localizedDescription, privacy: .public)")
         if stagedUpdateVersion == nil {
-            status = .error(error.localizedDescription)
+            availableUpdateVersion = nil
+            releaseNotes = nil
+            status = AppUpdatePolicy.statusAfterHardError(
+                stagedUpdateVersion: stagedUpdateVersion,
+                isUserInitiated: isUserInitiatedCheckInFlight,
+                errorDescription: error.localizedDescription
+            )
         }
     }
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {
-        lastUpdateCheckDate = updater.lastUpdateCheckDate ?? Date()
-        if let nsError = error as NSError?,
+        let nsError = error as NSError?
+        if let nsError,
            nsError.domain == Self.deferralErrorDomain && nsError.code == Self.deferralErrorCode {
+            isUserInitiatedCheckInFlight = false
             return
+        }
+        let now = Date()
+        let isNoUpdateError = (nsError?.domain == SUSparkleErrorDomain && nsError?.code == Int(SUError.noUpdateError.rawValue))
+        let didCompleteWithoutHardError = (error == nil || isNoUpdateError)
+
+        // Any non-deferred completed cycle (including manual `.updates`) satisfies pending
+        // deferred background checks and anchors cooldown backoff cleanly.
+        hasPendingDeferredBackgroundCheck = false
+        lastBackgroundCheckAttemptDate = now
+        if didCompleteWithoutHardError {
+            lastUpdateCheckDate = AppUpdatePolicy.sanitizedCompletedCheckDate(
+                updaterDate: updater.lastUpdateCheckDate,
+                fallbackNow: now
+            )
         }
         status = AppUpdatePolicy.statusAfterCycleCompleted(
             currentStatus: status,
@@ -1568,6 +1856,7 @@ extension AppUpdateController: SPUUpdaterDelegate {
             wasUserSessionDismissed: userSessionDismissedInCurrentCycle
         )
         userSessionDismissedInCurrentCycle = false
+        isUserInitiatedCheckInFlight = false
     }
 }
 
@@ -1580,10 +1869,11 @@ extension AppUpdateController: SPUStandardUserDriverDelegate {
         _ update: SUAppcastItem,
         andInImmediateFocus immediateFocus: Bool
     ) -> Bool {
-        guard Thread.isMainThread else { return false }
-        return MainActor.assumeIsolated {
-            AppUpdatePolicy.shouldPresentScheduledPrompt(activity: currentActivitySnapshot())
-        }
+        // Route scheduled updates into Dante's non-intrusive bottom-right floating card
+        // (`AppUpdateFloatingCard`) rather than stealing focus with Sparkle's modal alert.
+        // Note: per Sparkle 2's `SPUStandardUserDriver` gentle-reminder contract, Sparkle
+        // holds the scheduled session open until the user activates the card or "Check for Updates…".
+        false
     }
 
     nonisolated func standardUserDriverWillHandleShowingUpdate(
@@ -1591,43 +1881,43 @@ extension AppUpdateController: SPUStandardUserDriverDelegate {
         forUpdate update: SUAppcastItem,
         state: SPUUserUpdateState
     ) {
+        guard !handleShowingUpdate else { return }
         let version = update.displayVersionString
         let buildNumber = update.versionString
         let rawDescription = update.itemDescription
         let publishedAt = update.date
         let releaseNotesURL = update.releaseNotesURL
-        guard !handleShowingUpdate else { return }
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let safeVersion = AppUpdateReleaseNotesParser.sanitizeVersionString(version)
-            let parsedNotes = AppUpdateReleaseNotesParser.parse(
-                rawDescription: rawDescription,
-                version: safeVersion,
-                buildNumber: buildNumber,
-                publishedAt: publishedAt,
-                releaseNotesURL: releaseNotesURL
-            )
-            self.storeParsedReleaseNotes(parsedNotes)
-            if self.stagedUpdateVersion == nil {
-                self.availableUpdateVersion = safeVersion
-                self.resetDismissalIfVersionChanged(to: safeVersion)
-                self.status = .updateAvailable(version: safeVersion)
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                self.handleGentleReminderUpdate(
+                    version: version,
+                    buildNumber: buildNumber,
+                    rawDescription: rawDescription,
+                    publishedAt: publishedAt,
+                    releaseNotesURL: releaseNotesURL
+                )
+            }
+        } else {
+            Task { @MainActor [weak self] in
+                self?.handleGentleReminderUpdate(
+                    version: version,
+                    buildNumber: buildNumber,
+                    rawDescription: rawDescription,
+                    publishedAt: publishedAt,
+                    releaseNotesURL: releaseNotesURL
+                )
             }
         }
     }
 
     nonisolated func standardUserDriverWillFinishUpdateSession() {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            self.userSessionDismissedInCurrentCycle = true
-            self.availableUpdateVersion = nil
-            let nextStatus = AppUpdatePolicy.statusAfterUserSessionFinished(
-                currentStatus: self.status,
-                stagedUpdateVersion: self.stagedUpdateVersion
-            )
-            self.status = nextStatus
-            if self.stagedUpdateVersion == nil && nextStatus == .idle {
-                self.releaseNotes = nil
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                self.handleUserDriverSessionWillFinish()
+            }
+        } else {
+            Task { @MainActor [weak self] in
+                self?.handleUserDriverSessionWillFinish()
             }
         }
     }

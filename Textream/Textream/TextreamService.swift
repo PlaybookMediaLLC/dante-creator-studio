@@ -26,7 +26,17 @@ class TextreamService: NSObject, ObservableObject {
     var onBeforeRemoteScriptLaunch: (() -> Void)?
     var launchedExternally = false
     @Published var directorIsReading = false
-    @Published private(set) var isPrompterActive = false
+    @Published private(set) var isPrompterActive = false {
+        didSet {
+            #if !APP_STORE
+            if oldValue && !isPrompterActive {
+                Task { @MainActor in
+                    AppUpdateController.shared.checkForUpdatesInBackgroundIfNeeded()
+                }
+            }
+            #endif
+        }
+    }
     @Published private(set) var directorPairingCode: String = ""
     @Published private(set) var isDirectorBridgeRunning: Bool = false
     @Published private(set) var directorBindError: String? = nil

@@ -593,7 +593,9 @@ final class AppUpdateControllerTests: XCTestCase {
         XCTAssertEqual(AppUpdatePolicy.shouldAllowUpdateCheck(isUserInitiated: false, activity: idle), .allow)
         XCTAssertEqual(AppUpdatePolicy.shouldAllowUpdateCheck(isUserInitiated: true, activity: idle), .allow)
         XCTAssertFalse(AppUpdatePolicy.shouldPostponeRelaunch(activity: idle))
-        XCTAssertTrue(AppUpdatePolicy.shouldPresentScheduledPrompt(activity: idle))
+        // Scheduled updates surface inside Dante's bottom-right floating update card
+        // rather than interrupting the creator with Sparkle's standalone modal alert.
+        XCTAssertFalse(AppUpdatePolicy.shouldPresentScheduledPrompt(activity: idle))
 
         var filming = idle
         filming.isTeleprompterShowing = true
@@ -627,6 +629,428 @@ final class AppUpdateControllerTests: XCTestCase {
             XCTFail("Background check must defer during external dante:// accessory session")
         }
         XCTAssertFalse(AppUpdatePolicy.shouldPresentScheduledPrompt(activity: external))
+    }
+
+    func testLaunchBackgroundCheckRunsWhenIdleAndRespectsAutoCheckAndBusyGuards() {
+        let idle = AppUpdateActivitySnapshot(
+            isTeleprompterShowing: false,
+            isDirectorReading: false,
+            isSpeechRecognizerActive: false,
+            hasActiveModelDownload: false,
+            hasUnsavedChanges: false,
+            launchedExternally: false
+        )
+        XCTAssertEqual(
+            AppUpdatePolicy.launchBackgroundCheckDecision(
+                automaticallyChecksForUpdates: true,
+                canCheckForUpdates: true,
+                sessionInProgress: false,
+                hasKnownUpdate: false,
+                activity: idle
+            ),
+            .runNow
+        )
+
+        // Respects disabled auto-checks, non-ready updater, active Sparkle sessions, or already-known updates
+        XCTAssertEqual(
+            AppUpdatePolicy.launchBackgroundCheckDecision(
+                automaticallyChecksForUpdates: false,
+                canCheckForUpdates: true,
+                sessionInProgress: false,
+                hasKnownUpdate: false,
+                activity: idle
+            ),
+            .skip
+        )
+        XCTAssertEqual(
+            AppUpdatePolicy.launchBackgroundCheckDecision(
+                automaticallyChecksForUpdates: true,
+                canCheckForUpdates: false,
+                sessionInProgress: false,
+                hasKnownUpdate: false,
+                activity: idle
+            ),
+            .skip
+        )
+        XCTAssertEqual(
+            AppUpdatePolicy.launchBackgroundCheckDecision(
+                automaticallyChecksForUpdates: true,
+                canCheckForUpdates: true,
+                sessionInProgress: true,
+                hasKnownUpdate: false,
+                activity: idle
+            ),
+            .skip
+        )
+        XCTAssertEqual(
+            AppUpdatePolicy.launchBackgroundCheckDecision(
+                automaticallyChecksForUpdates: true,
+                canCheckForUpdates: true,
+                sessionInProgress: false,
+                hasKnownUpdate: true,
+                activity: idle
+            ),
+            .skip
+        )
+
+        // Defers cleanly without interrupting live takes, model downloads, or external launches
+        var filming = idle
+        filming.isTeleprompterShowing = true
+        XCTAssertEqual(
+            AppUpdatePolicy.launchBackgroundCheckDecision(
+                automaticallyChecksForUpdates: true,
+                canCheckForUpdates: true,
+                sessionInProgress: false,
+                hasKnownUpdate: false,
+                activity: filming
+            ),
+            .deferUntilIdle
+        )
+
+        var downloading = idle
+        downloading.hasActiveModelDownload = true
+        XCTAssertEqual(
+            AppUpdatePolicy.launchBackgroundCheckDecision(
+                automaticallyChecksForUpdates: true,
+                canCheckForUpdates: true,
+                sessionInProgress: false,
+                hasKnownUpdate: false,
+                activity: downloading
+            ),
+            .deferUntilIdle
+        )
+
+        var external = idle
+        external.launchedExternally = true
+        XCTAssertEqual(
+            AppUpdatePolicy.launchBackgroundCheckDecision(
+                automaticallyChecksForUpdates: true,
+                canCheckForUpdates: true,
+                sessionInProgress: false,
+                hasKnownUpdate: false,
+                activity: external
+            ),
+            .deferUntilIdle
+        )
+    }
+
+    func testForegroundBackgroundCheckEnforcesCooldownAndRetriesDeferredChecks() {
+        let idle = AppUpdateActivitySnapshot(
+            isTeleprompterShowing: false,
+            isDirectorReading: false,
+            isSpeechRecognizerActive: false,
+            hasActiveModelDownload: false,
+            hasUnsavedChanges: false,
+            launchedExternally: false
+        )
+        let now = Date(timeIntervalSince1970: 1_796_480_000)
+
+        // Never fires before Sparkle startup, when auto-check is off, when updater isn't checkable, or mid-session
+        XCTAssertEqual(
+            AppUpdatePolicy.foregroundBackgroundCheckDecision(
+                hasStartedUpdater: false,
+                automaticallyChecksForUpdates: true,
+                canCheckForUpdates: true,
+                sessionInProgress: false,
+                hasKnownUpdate: false,
+                hasPendingDeferredCheck: true,
+                lastCompletedCheckDate: nil,
+                lastAttemptDate: nil,
+                now: now,
+                activity: idle
+            ),
+            .skip
+        )
+        XCTAssertEqual(
+            AppUpdatePolicy.foregroundBackgroundCheckDecision(
+                hasStartedUpdater: true,
+                automaticallyChecksForUpdates: false,
+                canCheckForUpdates: true,
+                sessionInProgress: false,
+                hasKnownUpdate: false,
+                hasPendingDeferredCheck: true,
+                lastCompletedCheckDate: nil,
+                lastAttemptDate: nil,
+                now: now,
+                activity: idle
+            ),
+            .skip
+        )
+        XCTAssertEqual(
+            AppUpdatePolicy.foregroundBackgroundCheckDecision(
+                hasStartedUpdater: true,
+                automaticallyChecksForUpdates: true,
+                canCheckForUpdates: false,
+                sessionInProgress: false,
+                hasKnownUpdate: false,
+                hasPendingDeferredCheck: true,
+                lastCompletedCheckDate: nil,
+                lastAttemptDate: nil,
+                now: now,
+                activity: idle
+            ),
+            .skip
+        )
+        XCTAssertEqual(
+            AppUpdatePolicy.foregroundBackgroundCheckDecision(
+                hasStartedUpdater: true,
+                automaticallyChecksForUpdates: true,
+                canCheckForUpdates: true,
+                sessionInProgress: true,
+                hasKnownUpdate: false,
+                hasPendingDeferredCheck: true,
+                lastCompletedCheckDate: nil,
+                lastAttemptDate: nil,
+                now: now,
+                activity: idle
+            ),
+            .skip
+        )
+
+        // Fresh state with no prior timestamps -> runNow
+        XCTAssertEqual(
+            AppUpdatePolicy.foregroundBackgroundCheckDecision(
+                hasStartedUpdater: true,
+                automaticallyChecksForUpdates: true,
+                canCheckForUpdates: true,
+                sessionInProgress: false,
+                hasKnownUpdate: false,
+                hasPendingDeferredCheck: false,
+                lastCompletedCheckDate: nil,
+                lastAttemptDate: nil,
+                now: now,
+                activity: idle
+            ),
+            .runNow
+        )
+
+        // Cooldown boundary: 1s before 15-minute cooldown -> skip; exact 15-minute boundary -> runNow
+        XCTAssertEqual(
+            AppUpdatePolicy.foregroundBackgroundCheckDecision(
+                hasStartedUpdater: true,
+                automaticallyChecksForUpdates: true,
+                canCheckForUpdates: true,
+                sessionInProgress: false,
+                hasKnownUpdate: false,
+                hasPendingDeferredCheck: false,
+                lastCompletedCheckDate: now.addingTimeInterval(-(AppUpdatePolicy.foregroundRecheckCooldown - 1)),
+                lastAttemptDate: nil,
+                now: now,
+                activity: idle
+            ),
+            .skip
+        )
+        XCTAssertEqual(
+            AppUpdatePolicy.foregroundBackgroundCheckDecision(
+                hasStartedUpdater: true,
+                automaticallyChecksForUpdates: true,
+                canCheckForUpdates: true,
+                sessionInProgress: false,
+                hasKnownUpdate: false,
+                hasPendingDeferredCheck: false,
+                lastCompletedCheckDate: now.addingTimeInterval(-AppUpdatePolicy.foregroundRecheckCooldown),
+                lastAttemptDate: now.addingTimeInterval(-20 * 60),
+                now: now,
+                activity: idle
+            ),
+            .runNow
+        )
+
+        // Offline retry backoff: recent failed attempt overrides stale lastCompletedCheckDate
+        XCTAssertEqual(
+            AppUpdatePolicy.foregroundBackgroundCheckDecision(
+                hasStartedUpdater: true,
+                automaticallyChecksForUpdates: true,
+                canCheckForUpdates: true,
+                sessionInProgress: false,
+                hasKnownUpdate: false,
+                hasPendingDeferredCheck: false,
+                lastCompletedCheckDate: now.addingTimeInterval(-2 * 3600),
+                lastAttemptDate: now.addingTimeInterval(-5 * 60),
+                now: now,
+                activity: idle
+            ),
+            .skip
+        )
+
+        // Pending deferred check runs immediately once idle (even if prior completed check was recent)
+        XCTAssertEqual(
+            AppUpdatePolicy.foregroundBackgroundCheckDecision(
+                hasStartedUpdater: true,
+                automaticallyChecksForUpdates: true,
+                canCheckForUpdates: true,
+                sessionInProgress: false,
+                hasKnownUpdate: false,
+                hasPendingDeferredCheck: true,
+                lastCompletedCheckDate: now.addingTimeInterval(-2 * 60),
+                lastAttemptDate: nil,
+                now: now,
+                activity: idle
+            ),
+            .runNow
+        )
+
+        // Pending deferred check honors tight-loop floor (< 30s -> skip; == 30s -> runNow)
+        XCTAssertEqual(
+            AppUpdatePolicy.foregroundBackgroundCheckDecision(
+                hasStartedUpdater: true,
+                automaticallyChecksForUpdates: true,
+                canCheckForUpdates: true,
+                sessionInProgress: false,
+                hasKnownUpdate: false,
+                hasPendingDeferredCheck: true,
+                lastCompletedCheckDate: nil,
+                lastAttemptDate: now.addingTimeInterval(-(AppUpdatePolicy.deferredRetryCooldown - 1)),
+                now: now,
+                activity: idle
+            ),
+            .skip
+        )
+        XCTAssertEqual(
+            AppUpdatePolicy.foregroundBackgroundCheckDecision(
+                hasStartedUpdater: true,
+                automaticallyChecksForUpdates: true,
+                canCheckForUpdates: true,
+                sessionInProgress: false,
+                hasKnownUpdate: false,
+                hasPendingDeferredCheck: true,
+                lastCompletedCheckDate: nil,
+                lastAttemptDate: now.addingTimeInterval(-AppUpdatePolicy.deferredRetryCooldown),
+                now: now,
+                activity: idle
+            ),
+            .runNow
+        )
+
+        // Cooldown expired or pending deferred while filming -> stay deferred until idle
+        var filming = idle
+        filming.isTeleprompterShowing = true
+        XCTAssertEqual(
+            AppUpdatePolicy.foregroundBackgroundCheckDecision(
+                hasStartedUpdater: true,
+                automaticallyChecksForUpdates: true,
+                canCheckForUpdates: true,
+                sessionInProgress: false,
+                hasKnownUpdate: false,
+                hasPendingDeferredCheck: false,
+                lastCompletedCheckDate: now.addingTimeInterval(-30 * 60),
+                lastAttemptDate: nil,
+                now: now,
+                activity: filming
+            ),
+            .deferUntilIdle
+        )
+        XCTAssertEqual(
+            AppUpdatePolicy.foregroundBackgroundCheckDecision(
+                hasStartedUpdater: true,
+                automaticallyChecksForUpdates: true,
+                canCheckForUpdates: true,
+                sessionInProgress: false,
+                hasKnownUpdate: false,
+                hasPendingDeferredCheck: true,
+                lastCompletedCheckDate: nil,
+                lastAttemptDate: nil,
+                now: now,
+                activity: filming
+            ),
+            .deferUntilIdle
+        )
+
+        // Backward clock skew (future completed or future attempt timestamp) -> skip safely
+        XCTAssertEqual(
+            AppUpdatePolicy.foregroundBackgroundCheckDecision(
+                hasStartedUpdater: true,
+                automaticallyChecksForUpdates: true,
+                canCheckForUpdates: true,
+                sessionInProgress: false,
+                hasKnownUpdate: false,
+                hasPendingDeferredCheck: false,
+                lastCompletedCheckDate: now.addingTimeInterval(600),
+                lastAttemptDate: nil,
+                now: now,
+                activity: idle
+            ),
+            .skip
+        )
+        XCTAssertEqual(
+            AppUpdatePolicy.foregroundBackgroundCheckDecision(
+                hasStartedUpdater: true,
+                automaticallyChecksForUpdates: true,
+                canCheckForUpdates: true,
+                sessionInProgress: false,
+                hasKnownUpdate: false,
+                hasPendingDeferredCheck: true,
+                lastCompletedCheckDate: nil,
+                lastAttemptDate: now.addingTimeInterval(600),
+                now: now,
+                activity: idle
+            ),
+            .skip
+        )
+
+        // Known update already surfaced or staged -> skip redundant checks
+        XCTAssertEqual(
+            AppUpdatePolicy.foregroundBackgroundCheckDecision(
+                hasStartedUpdater: true,
+                automaticallyChecksForUpdates: true,
+                canCheckForUpdates: true,
+                sessionInProgress: false,
+                hasKnownUpdate: true,
+                hasPendingDeferredCheck: true,
+                lastCompletedCheckDate: nil,
+                lastAttemptDate: nil,
+                now: now,
+                activity: idle
+            ),
+            .skip
+        )
+    }
+
+    func testHardErrorAndTimestampSanitizationPolicies() {
+        let now = Date(timeIntervalSince1970: 1_796_480_000)
+
+        // Silent background hard error returns to .idle (avoiding spurious red error pill while offline)
+        XCTAssertEqual(
+            AppUpdatePolicy.statusAfterHardError(
+                stagedUpdateVersion: nil,
+                isUserInitiated: false,
+                errorDescription: "The Internet connection appears to be offline."
+            ),
+            .idle
+        )
+        // Manual hard error surfaces .error in Settings
+        XCTAssertEqual(
+            AppUpdatePolicy.statusAfterHardError(
+                stagedUpdateVersion: nil,
+                isUserInitiated: true,
+                errorDescription: "The Internet connection appears to be offline."
+            ),
+            .error("The Internet connection appears to be offline.")
+        )
+        // Already-staged update is never overwritten by a later error
+        XCTAssertEqual(
+            AppUpdatePolicy.statusAfterHardError(
+                stagedUpdateVersion: "1.19.0",
+                isUserInitiated: true,
+                errorDescription: "Network error"
+            ),
+            .readyToInstall(version: "1.19.0")
+        )
+
+        // Timestamp sanitization preserves past/present dates and clamps nil or future dates to now
+        let past = now.addingTimeInterval(-120)
+        XCTAssertEqual(
+            AppUpdatePolicy.sanitizedCompletedCheckDate(updaterDate: past, fallbackNow: now),
+            past
+        )
+        XCTAssertEqual(
+            AppUpdatePolicy.sanitizedCompletedCheckDate(updaterDate: nil, fallbackNow: now),
+            now
+        )
+        XCTAssertEqual(
+            AppUpdatePolicy.sanitizedCompletedCheckDate(updaterDate: now.addingTimeInterval(3600), fallbackNow: now),
+            now
+        )
     }
 
     // MARK: - License & Settings Search Integration
@@ -687,6 +1111,7 @@ final class AppUpdateControllerTests: XCTestCase {
         XCTAssertTrue(controller.automaticallyChecksForUpdates)
         XCTAssertTrue(controller.automaticallyDownloadsUpdates)
 
+        controller.checkForUpdatesInBackgroundIfNeeded()
         controller.dismissReadyBanner()
         XCTAssertTrue(controller.isReadyToInstallBannerDismissed)
     }

@@ -92,7 +92,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return candidate
     }
 
-    func showMainStudioWindow(dismissSettings: Bool = false) {
+    func showMainStudioWindow(dismissSettings: Bool = false, allowBackgroundUpdateCheck: Bool = true) {
+        #if !APP_STORE
+        let wasWindowHidden = !(resolveMainStudioWindow()?.isVisible ?? false)
+        #endif
         if TextreamService.shared.launchedExternally {
             TextreamService.shared.launchedExternally = false
             NSApp.setActivationPolicy(.regular)
@@ -100,6 +103,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             AppUpdateController.shared.scheduleStartupIfEligible()
             #endif
         }
+        #if !APP_STORE
+        if allowBackgroundUpdateCheck && wasWindowHidden {
+            AppUpdateController.shared.checkForUpdatesInBackgroundIfNeeded()
+        }
+        #endif
         if dismissSettings {
             NotificationCenter.default.post(name: .studioWindowDidReopen, object: nil)
         }
@@ -203,6 +211,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         ScriptLibraryStore.shared.recheckLinkedFilesOnAppActive()
+        #if !APP_STORE
+        AppUpdateController.shared.checkForUpdatesInBackgroundIfNeeded()
+        #endif
     }
 
     func applicationDidResignActive(_ notification: Notification) {
@@ -331,7 +342,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
 
         if TextreamService.shared.currentFileURL != nil && TextreamService.shared.hasUnsavedChanges {
-            showMainStudioWindow(dismissSettings: false)
+            showMainStudioWindow(dismissSettings: false, allowBackgroundUpdateCheck: false)
             let canProceed = TextreamService.shared.confirmDiscardIfNeeded(
                 informativeText: "Do you want to save your changes before quitting Dante for Creators?"
             )
