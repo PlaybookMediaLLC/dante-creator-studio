@@ -411,6 +411,9 @@ final class AppModel {
     var isShowingVoiceoverStudio = false
     var isShowingRambleSheet = false
     var isShowingSnippetsSheet = false
+    var isShowingURLImporter = false
+    var pendingImportURLString = ""
+    var pendingImportFolderID: UUID? = nil
 
     init(
         defaults: UserDefaults = .standard,
@@ -2443,6 +2446,36 @@ final class AppModel {
             folderID: folderID,
             pageTitles: document.pageTitles
         )
+    }
+
+    /// Commits a pre-converted web article import result into the library, honoring explicit
+    /// `Unfiled` (`folderID == nil`) selection and opt-in Talking Points display mode switch (`Issue #40`).
+    @discardableResult
+    func importArticle(
+        from result: URLImportedScriptResult,
+        folderID: UUID? = nil,
+        switchToTalkingPointsIfOptedIn: Bool = false
+    ) -> DanteScript {
+        let resolvedFolderID: UUID? = folderID.flatMap { validFolderIDs.contains($0) ? $0 : nil }
+        let resolvedPresetID = activePreset?.id
+        let resolvedWPM = effectiveTargetWPM(for: resolvedPresetID)
+        let newEntry = DanteScript(
+            title: result.title,
+            pages: result.pages.isEmpty ? [""] : result.pages,
+            presetID: resolvedPresetID,
+            targetWPM: ScriptMetrics.clampedWPM(resolvedWPM),
+            folderID: resolvedFolderID,
+            tags: [],
+            pageTitles: result.pageTitles
+        )
+        allScripts.insert(newEntry, at: 0)
+        refreshVisibleScripts()
+        selectScript(newEntry)
+        if switchToTalkingPointsIfOptedIn && result.mode == .talkingPoints {
+            displayMode = .talkingPoints
+        }
+        persistLibrary()
+        return newEntry
     }
 
     private func syncScriptTextToActiveLibraryEntry(_ newText: String) {

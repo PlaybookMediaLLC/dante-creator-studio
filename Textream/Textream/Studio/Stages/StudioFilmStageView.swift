@@ -21,6 +21,7 @@ nonisolated enum StudioFilmFramingGate {
         var showAbout: Bool = false
         var showQuickComposer: Bool = false
         var showRambleSheet: Bool = false
+        var showURLImportSheet: Bool = false
         var showPaceCalibration: Bool = false
         var showRehearsalStudio: Bool = false
         var showPronunciationEditor: Bool = false
@@ -40,6 +41,7 @@ nonisolated enum StudioFilmFramingGate {
                 || showAbout
                 || showQuickComposer
                 || showRambleSheet
+                || showURLImportSheet
                 || showPaceCalibration
                 || showRehearsalStudio
                 || showPronunciationEditor

@@ -1014,7 +1014,8 @@ final class ScriptLibraryStore {
         targetWPM: Int? = nil,
         folderID: UUID? = nil,
         tags: [String] = [],
-        pageTitles: [String] = []
+        pageTitles: [String] = [],
+        inheritActiveFolderFilterWhenNil: Bool = true
     ) -> DanteScript {
         let resolvedWPM = ScriptMetrics.clampedWPM(
             targetWPM ?? CreatorPreset.effectiveTargetWPM(for: presetID, baseline: baselineWPMProvider())
@@ -1022,7 +1023,8 @@ final class ScriptLibraryStore {
         let resolvedFolderID: UUID?
         if let folderID {
             resolvedFolderID = validFolderIDs.contains(folderID) ? folderID : nil
-        } else if case .folder(let activeFolderID) = selectedFolderFilter,
+        } else if inheritActiveFolderFilterWhenNil,
+                  case .folder(let activeFolderID) = selectedFolderFilter,
                   validFolderIDs.contains(activeFolderID) {
             resolvedFolderID = activeFolderID
         } else {

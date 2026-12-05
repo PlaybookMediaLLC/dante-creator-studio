@@ -4,7 +4,7 @@ import { BandFrame } from '../components/layout/BandFrame'
 import { SITE } from '../data/site'
 
 export const PRIVACY_DESCRIPTION =
-  'How Dante for Creators by Playbook Interactive Media LLC handles scripts, microphone audio, Apple Speech, local Hugging Face models, Photos saving, and local-network modes.'
+  'How Dante for Creators by Playbook Interactive Media LLC handles scripts, microphone audio, Apple Speech, local Hugging Face models, Photos saving, optional direct HTTPS article imports, and local-network modes.'
 
 export const Route = createFileRoute('/privacy')({
   head: () => ({
@@ -26,7 +26,7 @@ export function PrivacyPage() {
     <>
       <BandFrame variant="plain">
         <div className="subpage-hero">
-          <p className="eyebrow">Privacy Policy · Last updated November 29, 2026</p>
+          <p className="eyebrow">Privacy Policy · Last updated December 4, 2026</p>
           <h1>Your scripts stay on your hardware.</h1>
           <p className="lede">
             {SITE.name} by {SITE.company} is designed to operate without user
@@ -199,7 +199,36 @@ export function PrivacyPage() {
             <strong>Settings → General → About &amp; Reset → Software updates</strong>.
           </p>
 
-          <h2>8. Contact</h2>
+          <h2>8. Optional Article &amp; Newsletter URL Imports</h2>
+          <p>
+            When you explicitly choose <strong>Import from URL…</strong> and
+            enter a public <code>https://</code> webpage (such as a blog post,
+            press release, or newsletter archive), your device connects directly
+            to that publisher using an ephemeral, cookieless HTTPS session:
+          </p>
+          <ul>
+            <li>
+              <strong>No developer proxy or relay:</strong> Dante never routes
+              URLs or fetched webpage content through {SITE.company} servers.
+              The destination website receives a standard direct HTTPS request
+              from your device (including your IP address) under that
+              publisher’s privacy policy.
+            </li>
+            <li>
+              <strong>Cookieless &amp; script-free parsing:</strong> Fetches
+              never store cookies, browser cache, or credentials, never execute
+              page JavaScript, and block private or local-network addresses
+              automatically.
+            </li>
+            <li>
+              <strong>No URL persistence:</strong> Article extraction runs
+              strictly on-device; only the clean Script text you choose to
+              import is saved locally, and the source URL is discarded when the
+              import sheet closes.
+            </li>
+          </ul>
+
+          <h2>9. Contact</h2>
           <p>
             Questions about privacy or data handling? Email{' '}
             <a href={`mailto:${SITE.supportEmail}`}>{SITE.supportEmail}</a>.

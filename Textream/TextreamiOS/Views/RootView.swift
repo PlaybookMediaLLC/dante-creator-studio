@@ -47,6 +47,10 @@ struct RootView: View {
     @State private var dropImportError: String? = nil
     @State private var openStudioRemoteAfterSheetDismiss = false
     @State private var openRambleAfterQuickComposerDismiss = false
+    @State private var openURLImporterAfterLibraryDismiss = false
+    @State private var openURLImporterAfterQuickComposerDismiss = false
+    @State private var openQuickComposerAfterURLImporterDismiss = false
+    @State private var urlImportSessionID = UUID()
     @State private var pendingRamblePresetID: CreatorPresetID?
     @State private var pendingRambleInitialText = ""
     @State private var startSessionAfterRambleDismiss = false
@@ -670,11 +674,25 @@ struct RootView: View {
                 if openStudioRemoteAfterSheetDismiss {
                     openStudioRemoteAfterSheetDismiss = false
                     model.isShowingStudioRemote = true
+                } else if openURLImporterAfterLibraryDismiss {
+                    openURLImporterAfterLibraryDismiss = false
+                    openURLImporterSheet(
+                        initialURL: model.pendingImportURLString,
+                        folderID: model.pendingImportFolderID
+                    )
                 }
             }) {
-                ScriptLibrarySheet(model: model, onOpenStudioRemote: {
-                    openStudioRemoteAfterSheetDismiss = true
-                })
+                ScriptLibrarySheet(
+                    model: model,
+                    onOpenStudioRemote: {
+                        openStudioRemoteAfterSheetDismiss = true
+                    },
+                    onImportFromURL: { folderID in
+                        model.pendingImportURLString = ""
+                        model.pendingImportFolderID = folderID
+                        openURLImporterAfterLibraryDismiss = true
+                    }
+                )
             }
             .sheet(isPresented: $model.isShowingQuickComposer, onDismiss: {
                 if openRambleAfterQuickComposerDismiss {
@@ -683,15 +701,52 @@ struct RootView: View {
                         presetID: pendingRamblePresetID,
                         initialText: pendingRambleInitialText
                     )
+                } else if openURLImporterAfterQuickComposerDismiss {
+                    openURLImporterAfterQuickComposerDismiss = false
+                    openURLImporterSheet(
+                        initialURL: model.pendingImportURLString,
+                        folderID: model.pendingImportFolderID
+                    )
                 }
             }) {
-                QuickComposerSheet(model: model, onOpenRamble: { presetID, initialText in
-                    pendingRamblePresetID = presetID
-                    pendingRambleInitialText = initialText
-                    openRambleAfterQuickComposerDismiss = true
-                })
+                QuickComposerSheet(
+                    model: model,
+                    onOpenRamble: { presetID, initialText in
+                        pendingRamblePresetID = presetID
+                        pendingRambleInitialText = initialText
+                        openRambleAfterQuickComposerDismiss = true
+                    },
+                    onImportFromURL: { initialURL, folderID in
+                        model.pendingImportURLString = initialURL ?? ""
+                        model.pendingImportFolderID = folderID
+                        openURLImporterAfterQuickComposerDismiss = true
+                    }
+                )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented: $model.isShowingURLImporter, onDismiss: {
+                model.pendingImportURLString = ""
+                model.pendingImportFolderID = nil
+                if openQuickComposerAfterURLImporterDismiss {
+                    openQuickComposerAfterURLImporterDismiss = false
+                    if !model.isShowingSession {
+                        model.isShowingQuickComposer = true
+                    }
+                }
+            }) {
+                URLImportSheet(
+                    model: model,
+                    initialURLString: model.pendingImportURLString,
+                    initialFolderID: model.pendingImportFolderID,
+                    onPasteManually: {
+                        openQuickComposerAfterURLImporterDismiss = true
+                    },
+                    onImported: {
+                        activeStage = .write
+                    }
+                )
+                .id(urlImportSessionID)
             }
             .sheet(isPresented: $model.isShowingRambleSheet, onDismiss: {
                 pendingRamblePresetID = nil
@@ -986,6 +1041,7 @@ struct RootView: View {
                     isShowingSpeakabilitySheet = false
                     isShowingPackagingSheet = false
                     inspectedDiagnostic = nil
+                    model.isShowingURLImporter = false
                 }
             }
             .onChange(of: tableRead.lifecycle.isPlaying) { _, _ in
@@ -2025,6 +2081,7 @@ struct RootView: View {
     private var canPresentAudioTools: Bool {
         !model.isShowingSession
         && !model.isShowingRambleSheet
+        && !model.isShowingURLImporter
         && !model.isShowingRehearsalStudio
         && !model.isShowingVoiceoverStudio
         && !model.isShowingPronunciationEditor
@@ -2158,9 +2215,11 @@ struct RootView: View {
 
     private func openRambleSheet(presetID: CreatorPresetID?, initialText: String) {
         guard !model.isShowingSession,
+              !model.isShowingURLImporter,
               !model.isShowingRehearsalStudio,
               !model.isShowingVoiceoverStudio,
-              !model.isShowingPronunciationEditor else { return }
+              !model.isShowingPronunciationEditor,
+              !isShowingPackagingSheet else { return }
         tableRead.stop()
         isInlineScriptEditorFocused = false
         isShowingSpeakabilitySheet = false
@@ -2170,6 +2229,37 @@ struct RootView: View {
         pendingRamblePresetID = presetID
         pendingRambleInitialText = initialText
         model.isShowingRambleSheet = true
+    }
+
+    private func openURLImporterSheet(initialURL: String, folderID: UUID?) {
+        guard !model.isShowingSession,
+              !model.isShowingURLImporter,
+              !model.isShowingRambleSheet,
+              !model.isShowingRehearsalStudio,
+              !model.isShowingVoiceoverStudio,
+              !model.isShowingPronunciationEditor,
+              !model.isShowingSettings,
+              !model.isShowingOnboarding,
+              !model.isShowingStudioRemote,
+              !model.isShowingSnippetsSheet,
+              !isShowingExpandedScriptEditor,
+              !isShowingPaceCalibration,
+              !isShowingSpeakabilitySheet,
+              !isShowingPackagingSheet else {
+            model.pendingImportURLString = ""
+            model.pendingImportFolderID = nil
+            return
+        }
+        tableRead.stop()
+        isInlineScriptEditorFocused = false
+        isShowingSpeakabilitySheet = false
+        inspectedDiagnostic = nil
+        dismissFormatUndoBanner()
+        speakabilityFormatRequest = nil
+        model.pendingImportURLString = initialURL
+        model.pendingImportFolderID = folderID
+        urlImportSessionID = UUID()
+        model.isShowingURLImporter = true
     }
 
     private func iosTableReadButton(compact: Bool, allowWrapping: Bool = false) -> some View {
@@ -2574,6 +2664,7 @@ struct RootView: View {
     private func triggerFormatForTeleprompter(explicitSelection: NSRange?) {
         guard canFormatScript,
               !model.isShowingRambleSheet,
+              !model.isShowingURLImporter,
               !model.isShowingRehearsalStudio,
               !model.isShowingPronunciationEditor,
               !model.isShowingVoiceoverStudio,
