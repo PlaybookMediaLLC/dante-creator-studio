@@ -36,6 +36,7 @@ extension Notification.Name {
     static let openRehearsalStudio = Notification.Name("openRehearsalStudio")
     static let openPronunciationEditor = Notification.Name("openPronunciationEditor")
     static let openVoiceoverStudio = Notification.Name("openVoiceoverStudio")
+    static let importFromURL = Notification.Name("importFromURL")
     static let toggleFramingPreview = Notification.Name("toggleFramingPreview")
 }
 
@@ -476,6 +477,13 @@ struct TextreamApp: App {
                     TextreamService.shared.openFile()
                 }
                 .keyboardShortcut("o", modifiers: .command)
+
+                Button("Import from URL…") {
+                    appDelegate.showMainStudioWindow(dismissSettings: true)
+                    NotificationCenter.default.post(name: .importFromURL, object: nil)
+                }
+                .keyboardShortcut("u", modifiers: [.command, .shift])
+                .disabled(service.isPrompterActive || settings.directorModeEnabled)
 
                 Button("Link Local Markdown File…") {
                     appDelegate.showMainStudioWindow(dismissSettings: true)

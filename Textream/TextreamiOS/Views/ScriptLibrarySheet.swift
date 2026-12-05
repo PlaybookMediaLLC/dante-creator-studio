@@ -57,6 +57,7 @@ struct ScriptLibrarySheet: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Bindable var model: AppModel
     var onOpenStudioRemote: (() -> Void)? = nil
+    var onImportFromURL: ((_ folderID: UUID?) -> Void)? = nil
     @State private var searchQuery = ""
     @State private var segment: IOSLibrarySegment = .all
     @State private var presetFilter: CreatorPresetID? = nil
@@ -320,6 +321,18 @@ struct ScriptLibrarySheet: View {
                     isShowingFilePicker = true
                 } label: {
                     Label("Import One-Time Copy…", systemImage: "square.and.arrow.down")
+                }
+                if let onImportFromURL {
+                    Button {
+                        let targetFolderID: UUID? = {
+                            if case .folder(let id) = model.selectedFolderFilter { return id }
+                            return nil
+                        }()
+                        onImportFromURL(targetFolderID)
+                        dismiss()
+                    } label: {
+                        Label("Import from URL…", systemImage: "globe")
+                    }
                 }
                 Button {
                     filePickerMode = .linkNew

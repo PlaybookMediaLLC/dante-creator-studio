@@ -22,6 +22,7 @@ struct QuickComposerOverlay: View {
     let onImportFile: () -> Void
     var onOpenRamble: ((_ presetID: CreatorPresetID) -> Void)? = nil
     let onDismiss: () -> Void
+    var onImportFromURL: ((_ initialURLString: String?, _ folderID: UUID?) -> Void)? = nil
 
     @State private var draftText: String = ""
     @State private var selectedPresetID: CreatorPresetID = .youtubeStudio
@@ -45,12 +46,20 @@ struct QuickComposerOverlay: View {
         draftText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var detectedArticleURL: String? {
+        guard onImportFromURL != nil else { return nil }
+        return WebURLValidator.quickDetectedArticleURLString(in: draftText)
+    }
+
     private var draftMetrics: ScriptMetrics {
         ScriptMetrics.measure(text: draftText, wordsPerMinute: settings.effectiveTargetWPM(for: selectedPreset))
     }
 
     private var matchingScripts: [DanteScript] {
-        guard !trimmedDraft.isEmpty, trimmedDraft.count < 48, !trimmedDraft.contains("\n") else {
+        guard detectedArticleURL == nil,
+              !trimmedDraft.isEmpty,
+              trimmedDraft.count < 48,
+              !trimmedDraft.contains("\n") else {
             return []
         }
         return Array(ScriptLibraryPersistence.filtered(scripts, query: trimmedDraft).prefix(3))
@@ -124,7 +133,7 @@ struct QuickComposerOverlay: View {
                 // Inline composer body
                 ZStack(alignment: .topLeading) {
                     if draftText.isEmpty {
-                        Text("Paste or type a script, or search existing scripts…")
+                        Text("Paste a script or HTTPS article URL, or search existing scripts…")
                             .font(.system(size: 14))
                             .foregroundStyle(palette.textTertiary)
                             .padding(.horizontal, 16)
@@ -140,6 +149,51 @@ struct QuickComposerOverlay: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .frame(minHeight: 116, maxHeight: 180)
+                }
+
+                // Smart pasted-URL detection strip (`Issue #40`, `UX-1`)
+                if let detectedURL = detectedArticleURL, let onImportFromURL {
+                    HStack(spacing: 10) {
+                        Image(systemName: "globe")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.accentText)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Article URL detected")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.textPrimary)
+                            Text("Extract clean headings and readable copy or Talking Points cue cards.")
+                                .font(.caption2)
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Button {
+                            let targetFolder = selectedFolderID
+                            onDismiss()
+                            onImportFromURL(detectedURL, targetFolder)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text("Import from URL…")
+                                    .font(.caption.weight(.semibold))
+                                DanteKeycapBadge(label: "⌘↩", palette: palette)
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(palette.accent, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("macQuickComposerImportDetectedURLButton")
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .background(palette.sectionHeaderBackground)
+                    .overlay(alignment: .top) {
+                        Rectangle().fill(palette.borderSubtle).frame(height: 1)
+                    }
+                    .overlay(alignment: .bottom) {
+                        Rectangle().fill(palette.borderSubtle).frame(height: 1)
+                    }
                 }
 
                 // Quick-jump matches when user types a short search term
@@ -185,20 +239,49 @@ struct QuickComposerOverlay: View {
                     }
                 }
 
-                // Inline control strip (matching Screenshot 2)
+                // Inline control strip (0pt width growth: `+` is a Menu when URL import is wired, `UX-1`)
                 HStack(spacing: 8) {
-                    Button {
-                        onDismiss()
-                        onImportFile()
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(palette.textSecondary)
-                            .frame(width: 26, height: 26)
-                            .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    if let onImportFromURL {
+                        Menu {
+                            Button {
+                                onDismiss()
+                                onImportFile()
+                            } label: {
+                                Label("Import Script or Presentation…", systemImage: "square.and.arrow.down")
+                            }
+                            Button {
+                                let targetFolder = selectedFolderID
+                                onDismiss()
+                                onImportFromURL(detectedArticleURL, targetFolder)
+                            } label: {
+                                Label("Import from URL… (⇧⌘U)", systemImage: "globe")
+                            }
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(palette.textSecondary)
+                                .frame(width: 26, height: 26)
+                                .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .accessibilityLabel("Import script from file or URL")
+                        .help("Import file or web article URL")
+                    } else {
+                        Button {
+                            onDismiss()
+                            onImportFile()
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(palette.textSecondary)
+                                .frame(width: 26, height: 26)
+                                .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Import script or presentation (.md, .docx, .rtf, .txt, .pptx, .key, .dante)")
                     }
-                    .buttonStyle(.plain)
-                    .help("Import script or presentation (.md, .docx, .rtf, .txt, .pptx, .key, .dante)")
 
                     // Creator preset picker
                     Menu {
@@ -277,7 +360,7 @@ struct QuickComposerOverlay: View {
                         }
                         .menuStyle(.borderlessButton)
                         .fixedSize()
-                        .help("Choose Project Folder")
+                        .help("Choose Project")
                     }
 
                     // Guidance mode picker
@@ -361,25 +444,31 @@ struct QuickComposerOverlay: View {
                     .menuStyle(.borderlessButton)
                     .fixedSize()
 
-                    // Signature cobalt-blue square-rounded submit / launch button
+                    // Signature cobalt-blue square-rounded submit / launch / import button
                     Button {
-                        submit(startImmediately: !trimmedDraft.isEmpty)
+                        handlePrimaryCommandReturn()
                     } label: {
-                        Image(systemName: trimmedDraft.isEmpty ? "plus" : "play.fill")
+                        Image(systemName: detectedArticleURL != nil ? "globe" : (trimmedDraft.isEmpty ? "plus" : "play.fill"))
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.white)
                             .frame(width: 28, height: 28)
                             .background(palette.accent, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .help(trimmedDraft.isEmpty ? "Create blank script" : "Create script and start prompter (⌘↩)")
+                    .help(detectedArticleURL != nil
+                          ? "Import article from URL (⌘↩)"
+                          : (trimmedDraft.isEmpty ? "Create blank script" : "Create script and start prompter (⌘↩)"))
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
 
                 // Footer strip with keycap shortcuts
                 HStack(spacing: 12) {
-                    if draftMetrics.spokenWordCount > 0 {
+                    if detectedArticleURL != nil {
+                        Text("Press ⌘↩ to import article, or ⇧↩ to save raw URL text")
+                            .font(.system(size: 11))
+                            .foregroundStyle(palette.textTertiary)
+                    } else if draftMetrics.spokenWordCount > 0 {
                         Text("\(draftMetrics.summaryLabel) · \(settings.effectiveTargetWPM(for: selectedPreset)) WPM")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(palette.textTertiary)
@@ -405,11 +494,11 @@ struct QuickComposerOverlay: View {
                     .keyboardShortcut(.return, modifiers: .shift)
 
                     Button {
-                        submit(startImmediately: !trimmedDraft.isEmpty)
+                        handlePrimaryCommandReturn()
                     } label: {
                         HStack(spacing: 5) {
                             DanteKeycapBadge(label: "⌘↩", palette: palette)
-                            Text("Start")
+                            Text(detectedArticleURL != nil ? "Import URL" : "Start Prompter")
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(palette.textSecondary)
                         }
@@ -443,6 +532,16 @@ struct QuickComposerOverlay: View {
         .onAppear {
             selectedFolderID = initialFolderID
             isComposerFocused = true
+        }
+    }
+
+    private func handlePrimaryCommandReturn() {
+        if let detectedURL = detectedArticleURL, let onImportFromURL {
+            let targetFolder = selectedFolderID
+            onDismiss()
+            onImportFromURL(detectedURL, targetFolder)
+        } else {
+            submit(startImmediately: !trimmedDraft.isEmpty)
         }
     }
 

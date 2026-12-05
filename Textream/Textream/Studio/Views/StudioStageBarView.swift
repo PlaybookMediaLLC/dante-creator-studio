@@ -29,6 +29,7 @@ struct StudioStageBarView: View {
     let onOpenRamble: () -> Void
     let onOpenCommandPalette: () -> Void
     let onToggleInspector: () -> Void
+    var onImportFromURL: (() -> Void)? = nil
 
     private var showsTitlePill: Bool {
         availableWidth >= 920 && !isInLibrary
@@ -149,6 +150,13 @@ struct StudioStageBarView: View {
                     onImportFile()
                 } label: {
                     Label("Import Script or Presentation…", systemImage: "square.and.arrow.down")
+                }
+                if let onImportFromURL {
+                    Button {
+                        onImportFromURL()
+                    } label: {
+                        Label("Import from URL…", systemImage: "globe")
+                    }
                 }
                 Button {
                     onOpenRamble()

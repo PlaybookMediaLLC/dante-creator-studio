@@ -191,12 +191,12 @@ enum ScriptImportError: Error, LocalizedError, Equatable, Sendable {
 
 // MARK: - Intermediate Representation
 
-enum ImportedBlock: Equatable, Sendable {
+nonisolated enum ImportedBlock: Equatable, Sendable {
     case heading(level: Int, title: String)
     case paragraph(String)
 }
 
-struct StyledTextSegment: Equatable, Sendable {
+nonisolated struct StyledTextSegment: Equatable, Sendable {
     let text: String
     let isBold: Bool
 
@@ -206,9 +206,21 @@ struct StyledTextSegment: Equatable, Sendable {
     }
 }
 
+nonisolated struct AssembledScriptPages: Equatable, Sendable {
+    let pages: [String]
+    let pageTitles: [String]
+    let detectedHeadingCount: Int
+
+    nonisolated init(pages: [String], pageTitles: [String], detectedHeadingCount: Int) {
+        self.pages = pages
+        self.pageTitles = pageTitles
+        self.detectedHeadingCount = detectedHeadingCount
+    }
+}
+
 // MARK: - Unified Multi-Format Script Importer
 
-enum ScriptImporter {
+nonisolated enum ScriptImporter {
     nonisolated static let maxPlainDocumentBytes = 32 * 1024 * 1024
     nonisolated static let maxRTFBytes = 8 * 1024 * 1024
 
@@ -394,6 +406,24 @@ enum ScriptImporter {
         fallbackTitle: String = "Imported Script",
         options: ScriptImportOptions = ScriptImportOptions()
     ) throws -> ImportedScriptDocument {
+        let extracted = extractMarkdownBlocks(
+            rawMarkdown,
+            fallbackTitle: fallbackTitle,
+            preserveBoldEmphasis: options.preserveBoldEmphasis
+        )
+        return try assembleDocument(
+            from: extracted.blocks,
+            fallbackTitle: extracted.title,
+            format: .markdown,
+            options: options
+        )
+    }
+
+    nonisolated static func extractMarkdownBlocks(
+        _ rawMarkdown: String,
+        fallbackTitle: String = "Imported Script",
+        preserveBoldEmphasis: Bool = true
+    ) -> (title: String, blocks: [ImportedBlock]) {
         var working = normalizeNewlines(rawMarkdown)
         var resolvedTitle = fallbackTitle
 
@@ -491,7 +521,7 @@ enum ScriptImporter {
                 continue
             }
 
-            let normalizedLine = normalizeMarkdownLine(line, preserveBold: options.preserveBoldEmphasis)
+            let normalizedLine = normalizeMarkdownLine(line, preserveBold: preserveBoldEmphasis)
             if !normalizedLine.isEmpty {
                 pendingParagraphLines.append(normalizedLine)
             }
@@ -499,12 +529,7 @@ enum ScriptImporter {
         }
         flushParagraph()
 
-        return try assembleDocument(
-            from: blocks,
-            fallbackTitle: resolvedTitle,
-            format: .markdown,
-            options: options
-        )
+        return (resolvedTitle, blocks)
     }
 
     // MARK: - Word (.docx)
@@ -844,7 +869,7 @@ enum ScriptImporter {
         )
     }
 
-    // MARK: - Shared Block Assembler (Decouples DOCX/RTF from Markdown Syntax)
+    // MARK: - Shared Block Assembler (Decouples DOCX/RTF/Web from Markdown Syntax)
 
     nonisolated static func assembleDocument(
         from blocks: [ImportedBlock],
@@ -852,26 +877,57 @@ enum ScriptImporter {
         format: ScriptImportFormat,
         options: ScriptImportOptions
     ) throws -> ImportedScriptDocument {
-        let maxLevel = options.headingSplitLevel.maxHeadingLevel
+        let assembled = try assemblePages(
+            from: blocks,
+            fallbackTitle: fallbackTitle,
+            splitHeadings: options.splitMarkdownHeadings,
+            maxHeadingLevel: options.headingSplitLevel.maxHeadingLevel,
+            skipEmptyHeadingWrappers: false
+        )
+        return ImportedScriptDocument(
+            title: fallbackTitle,
+            pages: assembled.pages,
+            pageTitles: assembled.pageTitles,
+            format: format,
+            detectedHeadingCount: assembled.detectedHeadingCount,
+            suggestedPresetID: nil
+        )
+    }
+
+    /// Format-agnostic heading-to-page assembler shared by Markdown, DOCX, RTF, and Web Article imports.
+    /// When `skipEmptyHeadingWrappers` is `true`, consecutive qualifying headings with empty body
+    /// (e.g. `<h2>Part 1</h2><h3>Subsection</h3>` when splitting on H1–H3) avoid emitting phantom
+    /// heading-only pages.
+    nonisolated static func assemblePages(
+        from blocks: [ImportedBlock],
+        fallbackTitle: String,
+        splitHeadings: Bool,
+        maxHeadingLevel: Int,
+        skipEmptyHeadingWrappers: Bool = false
+    ) throws -> AssembledScriptPages {
+        let safeMaxLevel = max(1, min(6, maxHeadingLevel))
         let qualifyingCount = blocks.reduce(0) { acc, block in
-            if case .heading(let level, _) = block, level <= maxLevel {
+            if case .heading(let level, _) = block, level <= safeMaxLevel {
                 return acc + 1
             }
             return acc
         }
 
-        if options.splitMarkdownHeadings && qualifyingCount > 0 {
+        if splitHeadings && qualifyingCount > 0 {
             var pages: [String] = []
             var pageTitles: [String] = []
             var currentTitle: String? = nil
             var currentBodyParts: [String] = []
             var hasSeenQualifyingHeading = false
 
-            func flushSection() {
+            func flushSection(isFollowedByQualifyingHeading: Bool) {
                 let body = currentBodyParts.joined(separator: "\n\n")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 currentBodyParts.removeAll(keepingCapacity: true)
                 if let title = currentTitle {
+                    if body.isEmpty && skipEmptyHeadingWrappers && isFollowedByQualifyingHeading {
+                        return
+                    }
                     pages.append(body.isEmpty ? title : body)
                     pageTitles.append(title)
                 } else if !body.isEmpty {
@@ -883,9 +939,9 @@ enum ScriptImporter {
             for block in blocks {
                 switch block {
                 case .heading(let level, let title):
-                    if level <= maxLevel {
+                    if level <= safeMaxLevel {
                         if hasSeenQualifyingHeading || !currentBodyParts.isEmpty {
-                            flushSection()
+                            flushSection(isFollowedByQualifyingHeading: true)
                         }
                         hasSeenQualifyingHeading = true
                         currentTitle = title
@@ -900,18 +956,15 @@ enum ScriptImporter {
                     }
                 }
             }
-            flushSection()
+            flushSection(isFollowedByQualifyingHeading: false)
 
             guard !pages.isEmpty else {
                 throw ScriptImportError.emptyDocument
             }
-            return ImportedScriptDocument(
-                title: fallbackTitle,
+            return AssembledScriptPages(
                 pages: pages,
                 pageTitles: pageTitles,
-                format: format,
-                detectedHeadingCount: qualifyingCount,
-                suggestedPresetID: nil
+                detectedHeadingCount: qualifyingCount
             )
         } else {
             var parts: [String] = []
@@ -931,18 +984,15 @@ enum ScriptImporter {
             guard !combined.isEmpty else {
                 throw ScriptImportError.emptyDocument
             }
-            return ImportedScriptDocument(
-                title: fallbackTitle,
+            return AssembledScriptPages(
                 pages: [combined],
                 pageTitles: [fallbackTitle],
-                format: format,
-                detectedHeadingCount: qualifyingCount,
-                suggestedPresetID: nil
+                detectedHeadingCount: qualifyingCount
             )
         }
     }
 
-    // MARK: - Bold Coalescing Helpers (Shared by DOCX & RTF)
+    // MARK: - Bold Coalescing Helpers (Shared by DOCX, RTF & Web Articles)
 
     /// Coalesces adjacent bold runs (including single-space bridges `"bold" + " " + "bold"`),
     /// splits across line breaks, moves leading/trailing whitespace outside `**...**`,
@@ -953,7 +1003,12 @@ enum ScriptImporter {
     ) -> String {
         guard !segments.isEmpty else { return "" }
         if !preserveBold {
-            return segments.map(\.text).joined()
+            var raw = ""
+            raw.reserveCapacity(segments.reduce(0) { $0 + $1.text.count })
+            for seg in segments {
+                raw.append(normalizeNewlines(seg.text))
+            }
+            return raw
         }
 
         // Split segments across explicit newlines so `**...**` never spans across lines
@@ -978,35 +1033,32 @@ enum ScriptImporter {
     private nonisolated static func formatCoalescedLine(_ rawSegments: [StyledTextSegment]) -> String {
         guard !rawSegments.isEmpty else { return "" }
 
-        // Step 1: Merge contiguous identical isBold runs
-        var merged: [StyledTextSegment] = []
+        // Step 1: Merge contiguous identical isBold runs in-place (`O(n)`, zero quadratic copying)
+        var merged: [(text: String, isBold: Bool)] = []
+        merged.reserveCapacity(rawSegments.count)
         for seg in rawSegments where !seg.text.isEmpty {
-            if let last = merged.last, last.isBold == seg.isBold {
-                merged[merged.count - 1] = StyledTextSegment(text: last.text + seg.text, isBold: last.isBold)
+            if let lastIdx = merged.indices.last, merged[lastIdx].isBold == seg.isBold {
+                merged[lastIdx].text.append(seg.text)
             } else {
-                merged.append(seg)
+                merged.append((text: seg.text, isBold: seg.isBold))
             }
         }
 
-        // Step 2: Bridge single-space non-bold separators between two bold runs
-        var bridged: [StyledTextSegment] = []
+        // Step 2: Bridge single-space non-bold separators between two bold runs in-place (`O(n)`)
+        var bridged: [(text: String, isBold: Bool)] = []
+        bridged.reserveCapacity(merged.count)
         var i = 0
         while i < merged.count {
             if !merged[i].isBold,
                merged[i].text == " ",
-               let prev = bridged.last, prev.isBold,
+               let prevIdx = bridged.indices.last, bridged[prevIdx].isBold,
                i + 1 < merged.count, merged[i + 1].isBold {
-                bridged[bridged.count - 1] = StyledTextSegment(
-                    text: prev.text + " " + merged[i + 1].text,
-                    isBold: true
-                )
+                bridged[prevIdx].text.append(" ")
+                bridged[prevIdx].text.append(merged[i + 1].text)
                 i += 2
             } else {
-                if let prev = bridged.last, prev.isBold == merged[i].isBold {
-                    bridged[bridged.count - 1] = StyledTextSegment(
-                        text: prev.text + merged[i].text,
-                        isBold: prev.isBold
-                    )
+                if let prevIdx = bridged.indices.last, bridged[prevIdx].isBold == merged[i].isBold {
+                    bridged[prevIdx].text.append(merged[i].text)
                 } else {
                     bridged.append(merged[i])
                 }
@@ -1016,6 +1068,7 @@ enum ScriptImporter {
 
         // Step 3: Emit `**...**` with edge whitespace moved outside markers
         var output = ""
+        output.reserveCapacity(bridged.reduce(0) { $0 + $1.text.count + ($1.isBold ? 4 : 0) })
         for seg in bridged {
             guard seg.isBold else {
                 output.append(seg.text)
@@ -1217,11 +1270,22 @@ enum ScriptImporter {
     }
 
     private nonisolated static func normalizeMarkdownLine(_ rawLine: String, preserveBold: Bool) -> String {
-        var line = rawLine.trimmingCharacters(in: .whitespaces)
-        // Strip blockquote prefixes (`> `)
-        while line.hasPrefix(">") {
-            line = String(line.dropFirst()).trimmingCharacters(in: .whitespaces)
+        // Single-pass blockquote prefix stripping (`> `), avoiding O(n²) repeated String copies.
+        var slice = rawLine[...]
+        while let first = slice.first, first == " " || first == "\t" || first == ">" {
+            if first == ">" {
+                slice = slice.dropFirst()
+            } else {
+                let nextNonSpace = slice.drop(while: { $0 == " " || $0 == "\t" })
+                if nextNonSpace.first == ">" {
+                    slice = nextNonSpace.dropFirst()
+                } else {
+                    slice = nextNonSpace
+                    break
+                }
+            }
         }
+        var line = String(slice).trimmingCharacters(in: .whitespaces)
         // Strip task-list checkbox prefixes (`- [ ] `, `- [x] `, `* [X] `)
         let taskPrefixes = ["- [ ] ", "- [x] ", "- [X] ", "* [ ] ", "* [x] ", "* [X] ", "+ [ ] ", "+ [x] ", "+ [X] "]
         for prefix in taskPrefixes where line.hasPrefix(prefix) {
@@ -1290,58 +1354,104 @@ enum ScriptImporter {
         text = stripSingleAsteriskItalic(text)
         text = stripNonIntrawordUnderscoreItalic(text)
 
-        // Restore protected escaped characters
+        // Single-pass O(n) restoration of protected escaped characters (avoids O(n²) replacingOccurrences loop)
         if !escapedChars.isEmpty {
-            for (idx, ch) in escapedChars.enumerated() {
-                text = text.replacingOccurrences(of: "\u{E000}\(idx)\u{E001}", with: String(ch))
-            }
+            text = restoreEscapedTokens(text, escapedChars: escapedChars)
         }
 
         return text.trimmingCharacters(in: .whitespaces)
     }
 
+    private nonisolated static func restoreEscapedTokens(_ text: String, escapedChars: [Character]) -> String {
+        var out = ""
+        out.reserveCapacity(text.count)
+        var cursor = text.startIndex
+        while let start = text[cursor...].firstIndex(of: "\u{E000}") {
+            out.append(contentsOf: text[cursor..<start])
+            let afterStart = text.index(after: start)
+            // Bound digit scan to at most 10 ASCII digits so untrusted `\u{E000}` floods stay O(n) (`SEC-B4`).
+            var scan = afterStart
+            var digitCount = 0
+            while scan < text.endIndex && digitCount < 10 {
+                let ch = text[scan]
+                if ch >= "0" && ch <= "9" {
+                    digitCount += 1
+                    scan = text.index(after: scan)
+                } else {
+                    break
+                }
+            }
+            if digitCount > 0,
+               scan < text.endIndex,
+               text[scan] == "\u{E001}",
+               let idx = Int(text[afterStart..<scan]),
+               escapedChars.indices.contains(idx) {
+                out.append(escapedChars[idx])
+                cursor = text.index(after: scan)
+            } else {
+                out.append("\u{E000}")
+                cursor = afterStart
+            }
+        }
+        out.append(contentsOf: text[cursor..<text.endIndex])
+        return out
+    }
+
     private nonisolated static func stripMarkdownImages(_ text: String) -> String {
+        guard text.contains("![") else { return text }
         var result = ""
+        result.reserveCapacity(text.count)
         var cursor = text.startIndex
         while let imgStart = text.range(of: "![", range: cursor..<text.endIndex) {
-            if let mid = text.range(of: "](", range: imgStart.upperBound..<text.endIndex),
-               let closeParen = text[mid.upperBound...].firstIndex(of: ")") {
-                result.append(contentsOf: text[cursor..<imgStart.lowerBound])
-                cursor = text.index(after: closeParen)
-            } else {
-                result.append(contentsOf: text[cursor..<imgStart.upperBound])
-                cursor = imgStart.upperBound
+            guard let mid = text.range(of: "](", range: imgStart.upperBound..<text.endIndex),
+                  let closeParen = text[mid.upperBound...].firstIndex(of: ")") else {
+                // No further valid `](...)` exists in the remainder -> O(n) early exit
+                result.append(contentsOf: text[cursor..<text.endIndex])
+                return result
             }
+            result.append(contentsOf: text[cursor..<imgStart.lowerBound])
+            cursor = text.index(after: closeParen)
         }
         result.append(contentsOf: text[cursor..<text.endIndex])
         return result
     }
 
     private nonisolated static func unwrapMarkdownLinks(_ text: String) -> String {
+        guard text.contains("](") else { return text }
         var result = ""
+        result.reserveCapacity(text.count)
         var cursor = text.startIndex
         while let openBracket = text[cursor...].firstIndex(of: "[") {
             let afterOpen = text.index(after: openBracket)
-            if let closeBracket = text[afterOpen...].firstIndex(of: "]") {
-                let afterClose = text.index(after: closeBracket)
-                if afterClose < text.endIndex && text[afterClose] == "(" {
-                    let urlStart = text.index(after: afterClose)
-                    if let closeParen = text[urlStart...].firstIndex(of: ")") {
-                        result.append(contentsOf: text[cursor..<openBracket])
-                        result.append(contentsOf: text[afterOpen..<closeBracket])
-                        cursor = text.index(after: closeParen)
-                        continue
-                    }
+            guard let closeBracket = text[afterOpen...].firstIndex(of: "]") else {
+                // No remaining `]` anywhere -> O(n) early exit
+                result.append(contentsOf: text[cursor..<text.endIndex])
+                return result
+            }
+            let afterClose = text.index(after: closeBracket)
+            if afterClose < text.endIndex && text[afterClose] == "(" {
+                let urlStart = text.index(after: afterClose)
+                if let closeParen = text[urlStart...].firstIndex(of: ")") {
+                    result.append(contentsOf: text[cursor..<openBracket])
+                    result.append(contentsOf: text[afterOpen..<closeBracket])
+                    cursor = text.index(after: closeParen)
+                    continue
+                } else {
+                    result.append(contentsOf: text[cursor..<text.endIndex])
+                    return result
                 }
             }
-            result.append(contentsOf: text[cursor...openBracket])
-            cursor = afterOpen
+            // No `[` between `openBracket` and `closeBracket` can pair with `closeBracket` to form `[...](...)`.
+            // Advancing directly past `closeBracket` guarantees strict O(n) complexity (`SEC-B4`).
+            result.append(contentsOf: text[cursor..<afterClose])
+            cursor = afterClose
         }
         result.append(contentsOf: text[cursor..<text.endIndex])
         return result
     }
 
     private nonisolated static func normalizeInlineHTML(_ input: String, preserveBold: Bool) -> String {
+        guard input.contains("<") else { return input }
         var text = input
         let brReplacements = ["<br>", "<br/>", "<br />", "<BR>", "<BR/>", "<BR />"]
         for tag in brReplacements {
@@ -1378,6 +1488,10 @@ enum ScriptImporter {
                     out.append(contentsOf: chars[(i + 1)..<close])
                     i = close + 1
                     continue
+                } else {
+                    // Unmatched trailing backtick -> emit rest in O(n)
+                    out.append(contentsOf: chars[i..<chars.count])
+                    return out
                 }
             }
             out.append(chars[i])
@@ -1417,6 +1531,10 @@ enum ScriptImporter {
                         if preserveBold { out.append("**") }
                         i = closeIdx + 2
                         continue
+                    } else {
+                        // No valid closing `__` exists in remainder -> O(n) early exit
+                        out.append(contentsOf: chars[i..<chars.count])
+                        return out
                     }
                 }
             }
@@ -1462,6 +1580,10 @@ enum ScriptImporter {
                         out.append(contentsOf: chars[(i + 1)..<closeIdx])
                         i = closeIdx + 1
                         continue
+                    } else {
+                        // No valid closing `*` exists in remainder -> O(n) early exit
+                        out.append(contentsOf: chars[i..<chars.count])
+                        return out
                     }
                 }
             }
@@ -1498,6 +1620,10 @@ enum ScriptImporter {
                         out.append(contentsOf: chars[(i + 1)..<closeIdx])
                         i = closeIdx + 1
                         continue
+                    } else {
+                        // No valid closing `_` exists in remainder -> O(n) early exit
+                        out.append(contentsOf: chars[i..<chars.count])
+                        return out
                     }
                 }
             }
