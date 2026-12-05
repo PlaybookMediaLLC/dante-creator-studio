@@ -868,7 +868,7 @@ struct RootView: View {
     }
 
     private func withSpeakabilityModifiers<Content: View>(_ content: Content) -> some View {
-        content
+        let base = content
             .sheet(isPresented: $isShowingSpeakabilitySheet, onDismiss: {
                 if openSettingsAfterSpeakabilityDismiss {
                     openSettingsAfterSpeakabilityDismiss = false
@@ -972,6 +972,11 @@ struct RootView: View {
                 capturedSelectionRange = nil
                 scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
             }
+        return withPackagingAndFileModifiers(withTableReadAndSessionModifiers(base))
+    }
+
+    private func withTableReadAndSessionModifiers<Content: View>(_ content: Content) -> some View {
+        content
             .onChange(of: model.isShowingSession) { _, showing in
                 updateLinkedFileDeferralState()
                 if showing {
@@ -1005,6 +1010,10 @@ struct RootView: View {
                     activeHook: model.activeHookText
                 )
             }
+    }
+
+    private func withPackagingAndFileModifiers<Content: View>(_ content: Content) -> some View {
+        let withFilesAndPackaging = content
             .fileImporter(
                 isPresented: $isRelocatingLinkedFile,
                 allowedContentTypes: LinkedScriptFileFormat.allowedContentTypes,
@@ -1081,11 +1090,7 @@ struct RootView: View {
                 .presentationDragIndicator(.visible)
                 .preferredColorScheme(model.appAppearance.colorScheme)
             }
-            .onChange(of: model.isShowingSession) { _, showing in
-                if showing {
-                    isShowingPackagingSheet = false
-                }
-            }
+        return withFilesAndPackaging
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 model.handleMemoryWarning()
             }
