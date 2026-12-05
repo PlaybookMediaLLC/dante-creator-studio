@@ -1,3 +1,11 @@
+# [1.19.0](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.18.0...v1.19.0) (2026-12-05)
+
+
+### Features
+
+* **import:** URL / Article / Newsletter → Script Importer ([#40](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/40)) ([#149](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/149)) ([93b139c](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/93b139ceea3effd07d14cf767160781585dad76b))
+* **rehearse:** Audio Table-Read Rehearsal with Target-WPM Offline Neural Playback ([#45](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/45)) ([#153](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/153)) ([8d81e55](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/8d81e559fc782130fd4fa03855b743ce56a0ef5d)), closes [#146](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/146) [#expect](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/expect)
+
 # [1.18.0](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.17.0...v1.18.0) (2026-12-04)
 
 
