@@ -26,16 +26,29 @@ final class SpeakabilityTextView: NSTextView {
 
     weak var speakabilityCoordinator: HighlightingTextEditor.Coordinator?
     var onDropImportURLs: (([URL]) -> Void)?
+    var onDropThumbnailURLs: (([URL]) -> Void)?
     private var hoverTrackingArea: NSTrackingArea?
 
-    private func extractSupportedFileURLs(from draggingInfo: NSDraggingInfo) -> [URL] {
+    private func extractFileURLs(from draggingInfo: NSDraggingInfo) -> [URL] {
         guard let urls = draggingInfo.draggingPasteboard.readObjects(
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]
         ) as? [URL] else {
             return []
         }
-        return urls.filter { Self.importExtensions.contains($0.pathExtension.lowercased()) }
+        return urls
+    }
+
+    private func extractSupportedFileURLs(from draggingInfo: NSDraggingInfo) -> [URL] {
+        extractFileURLs(from: draggingInfo).filter { Self.importExtensions.contains($0.pathExtension.lowercased()) }
+    }
+
+    private func extractDroppedImageURLs(from draggingInfo: NSDraggingInfo) -> [URL] {
+        let urls = extractFileURLs(from: draggingInfo)
+        guard !urls.isEmpty, urls.allSatisfy({ ScriptThumbnailStore.isSupportedImageFileURL($0) }) else {
+            return []
+        }
+        return urls
     }
 
     override func viewDidMoveToWindow() {
@@ -51,11 +64,17 @@ final class SpeakabilityTextView: NSTextView {
         if onDropImportURLs != nil && !extractSupportedFileURLs(from: sender).isEmpty {
             return .copy
         }
+        if onDropThumbnailURLs != nil && !extractDroppedImageURLs(from: sender).isEmpty {
+            return .copy
+        }
         return super.draggingEntered(sender)
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
         if onDropImportURLs != nil && !extractSupportedFileURLs(from: sender).isEmpty {
+            return .copy
+        }
+        if onDropThumbnailURLs != nil && !extractDroppedImageURLs(from: sender).isEmpty {
             return .copy
         }
         return super.draggingUpdated(sender)
@@ -66,6 +85,13 @@ final class SpeakabilityTextView: NSTextView {
         if let handler = onDropImportURLs, !supported.isEmpty {
             DispatchQueue.main.async {
                 handler(supported)
+            }
+            return true
+        }
+        let imageURLs = extractDroppedImageURLs(from: sender)
+        if let thumbHandler = onDropThumbnailURLs, !imageURLs.isEmpty {
+            DispatchQueue.main.async {
+                thumbHandler(imageURLs)
             }
             return true
         }
@@ -190,6 +216,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
     @Binding var editorCaretPosition: Int
     var onUserSelectionChange: (() -> Void)? = nil
     var onDropImportURLs: (([URL]) -> Void)? = nil
+    var onDropThumbnailURLs: (([URL]) -> Void)? = nil
     var accessibilityLabel: String? = nil
     var accessibilityIdentifier: String? = nil
 
@@ -253,6 +280,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         let textView = SpeakabilityTextView(frame: .zero, textContainer: textContainer)
         textView.speakabilityCoordinator = context.coordinator
         textView.onDropImportURLs = onDropImportURLs
+        textView.onDropThumbnailURLs = onDropThumbnailURLs
         textView.isEditable = true
         textView.isSelectable = true
         textView.allowsUndo = true
@@ -331,6 +359,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         let coordinator = context.coordinator
         coordinator.parent = self
         textView.onDropImportURLs = onDropImportURLs
+        textView.onDropThumbnailURLs = onDropThumbnailURLs
         coordinator.isUpdating = true
         defer { coordinator.isUpdating = false }
         textView.insertionPointColor = .labelColor

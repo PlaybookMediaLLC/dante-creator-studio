@@ -14,6 +14,76 @@
 import AVFoundation
 import SwiftUI
 
+nonisolated enum StudioFilmFramingGate {
+    nonisolated struct ModalState: Equatable, Sendable {
+        var showSettings: Bool = false
+        var showOnboarding: Bool = false
+        var showAbout: Bool = false
+        var showQuickComposer: Bool = false
+        var showRambleSheet: Bool = false
+        var showURLImportSheet: Bool = false
+        var showPaceCalibration: Bool = false
+        var showRehearsalStudio: Bool = false
+        var showPronunciationEditor: Bool = false
+        var showVoiceoverStudio: Bool = false
+        var showTakesHistory: Bool = false
+        var showSnippetsManager: Bool = false
+        var showFolderEditorSheet: Bool = false
+        var hasPendingImportRequest: Bool = false
+        var showKeyboardShortcutsSheet: Bool = false
+        var showWhatMovedSheet: Bool = false
+        var showFeatureGuideSheet: Bool = false
+        var showPackagingThumbnailLightbox: Bool = false
+
+        var hasBlockingModal: Bool {
+            showSettings
+                || showOnboarding
+                || showAbout
+                || showQuickComposer
+                || showRambleSheet
+                || showURLImportSheet
+                || showPaceCalibration
+                || showRehearsalStudio
+                || showPronunciationEditor
+                || showVoiceoverStudio
+                || showTakesHistory
+                || showSnippetsManager
+                || showFolderEditorSheet
+                || hasPendingImportRequest
+                || showKeyboardShortcutsSheet
+                || showWhatMovedSheet
+                || showFeatureGuideSheet
+                || showPackagingThumbnailLightbox
+        }
+    }
+
+    static func isEligibleForFilmPreflight(
+        isInEditor: Bool,
+        isOnFilmStage: Bool,
+        isRunning: Bool,
+        isRecording: Bool,
+        isDirectorModeEnabled: Bool,
+        modals: ModalState
+    ) -> Bool {
+        isInEditor
+            && isOnFilmStage
+            && !isRunning
+            && !isRecording
+            && !isDirectorModeEnabled
+            && !modals.hasBlockingModal
+    }
+
+    static func canHandleToggleFramingShortcut(
+        isRecording: Bool,
+        isDirectorModeEnabled: Bool,
+        modals: ModalState
+    ) -> Bool {
+        !isRecording
+            && !isDirectorModeEnabled
+            && !modals.hasBlockingModal
+    }
+}
+
 struct StudioFilmStageView: View {
     let scriptTitle: String
     let metrics: ScriptMetrics
@@ -34,6 +104,11 @@ struct StudioFilmStageView: View {
     let onStartOrStopPrompter: () -> Void
     let onOpenSettingsTab: (SettingsTab) -> Void
     let onBackToWrite: () -> Void
+    var packagingSnapshot: PackagingReferenceSnapshot? = nil
+    var thumbnailStore: ScriptThumbnailStore? = nil
+    var thumbnailHydrationRevision: Int = 0
+    var onEditPackaging: (() -> Void)? = nil
+    var onRequestHydrateThumbnail: ((String) -> Void)? = nil
 
     private var canTestMic: Bool {
         let status = AVCaptureDevice.authorizationStatus(for: .audio)
@@ -97,6 +172,21 @@ struct StudioFilmStageView: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .strokeBorder(palette.borderSubtle, lineWidth: 1)
                 )
+
+                if let packagingSnapshot, packagingSnapshot.hasContent {
+                    PackagingReferenceBanner(
+                        snapshot: packagingSnapshot,
+                        style: .preShootCard,
+                        thumbnailStore: thumbnailStore,
+                        hydrationRevision: thumbnailHydrationRevision,
+                        palette: palette,
+                        compact: false,
+                        onRequestHydrateThumbnail: onRequestHydrateThumbnail,
+                        onAction: (isPrompterActive || isRecordingDictation) ? nil : onEditPackaging,
+                        actionLabel: "Edit"
+                    )
+                    .accessibilityIdentifier("macFilmPackagingBanner")
+                }
 
                 if !hasPlayableContent && !isPrompterActive {
                     HStack(spacing: 10) {

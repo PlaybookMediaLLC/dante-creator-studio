@@ -166,6 +166,27 @@ final class WCAGContrastTests: XCTestCase {
         XCTAssertNil(DirectorServer.sanitizedMarkerLabel("  =  +  -  @  "))
     }
 
+    func testPackagingWCAGContrastPairsMeetAA() {
+        let darkPalette = DantePalette(colorScheme: .dark)
+        let lightPalette = DantePalette(colorScheme: .light)
+        let pureWhite = SRGB(r: 1.0, g: 1.0, b: 1.0)
+        let pureBlack = SRGB(r: 0.0, g: 0.0, b: 0.0)
+
+        // Packaging badge accentText over accentSubtle composited on Dark & Light surface >= 4.5:1
+        let darkSubtleOnSurface = SRGB(darkPalette.accentSubtle).composited(over: SRGB(darkPalette.surface))
+        let lightSubtleOnSurface = SRGB(lightPalette.accentSubtle).composited(over: SRGB(lightPalette.surface))
+        XCTAssertGreaterThanOrEqual(SRGB(darkPalette.accentText).contrastRatio(against: darkSubtleOnSurface), 4.5)
+        XCTAssertGreaterThanOrEqual(SRGB(lightPalette.accentText).contrastRatio(against: lightSubtleOnSurface), 4.5)
+
+        // YouTube 70-char truncation warning statusWarningText on Dark & Light surface >= 4.5:1
+        XCTAssertGreaterThanOrEqual(SRGB(darkPalette.statusWarningText).contrastRatio(against: SRGB(darkPalette.surface)), 4.5)
+        XCTAssertGreaterThanOrEqual(SRGB(lightPalette.statusWarningText).contrastRatio(against: SRGB(lightPalette.surface)), 4.5)
+
+        // Lightbox opaque dark scrim (Color.black.opacity(0.78)) over bright white thumbnail vs white text >= 4.5:1
+        let lightboxScrimOverWhite = pureBlack.withAlpha(0.78).composited(over: pureWhite)
+        XCTAssertGreaterThanOrEqual(pureWhite.contrastRatio(against: lightboxScrimOverWhite), 4.5)
+    }
+
     func testTableReadHighlightAndDockTokensMeetWCAGAA() {
         let dark = DantePalette(colorScheme: .dark)
         let light = DantePalette(colorScheme: .light)

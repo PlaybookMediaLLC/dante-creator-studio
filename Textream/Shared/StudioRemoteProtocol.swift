@@ -596,6 +596,9 @@ nonisolated enum StudioRemoteCodec {
         if let sentinelKey = DanteScript.allowHookVariantOverflowSentinelKey {
             decoder.userInfo[sentinelKey] = true
         }
+        if let packagingSentinelKey = ScriptPackaging.allowPackagingOverflowSentinelKey {
+            decoder.userInfo[packagingSentinelKey] = true
+        }
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
             let string = try container.decode(String.self)
@@ -678,12 +681,15 @@ nonisolated enum StudioRemotePayloadValidator {
     private static let uuidByteSize = 36
 
     /// Computes the exact byte budget consumed by `scripts` under `validateSyncPayload`
-    /// so peers can bound outbound snippets to the remaining combined LAN budget.
+    /// so peers can bound outbound snippets to the remaining combined LAN budget (`API-3`).
     static func remainingSnippetByteBudget(forScripts scripts: [DanteScript]) -> Int {
         var scriptsBytes = 0
         for script in scripts {
             scriptsBytes += script.title.utf8.count
             scriptsBytes += script.localeIdentifier?.utf8.count ?? 0
+            if ScriptLanguageVariants.validatedGroupID(script.linkedVariantGroupID) != nil {
+                scriptsBytes += uuidByteSize
+            }
             if let assignments = script.speakerVoiceAssignments {
                 for (role, assignment) in assignments {
                     scriptsBytes += role.utf8.count
@@ -698,11 +704,17 @@ nonisolated enum StudioRemotePayloadValidator {
             for page in script.pages {
                 scriptsBytes += page.utf8.count
             }
+            for hook in script.hookVariants.prefix(DanteScript.maxHookVariantsCount) {
+                scriptsBytes += hook.utf8.count
+            }
             for tag in DanteScript.normalizedTags(script.tags) {
                 scriptsBytes += tag.utf8.count
             }
             for pageTitle in script.pageTitles.prefix(StudioBonjour.maxPagesPerScript) {
                 scriptsBytes += pageTitle.utf8.count
+            }
+            if let packaging = script.normalizedPackaging {
+                scriptsBytes += packaging.estimatedUTF8Bytes
             }
         }
         let remainingCombined = max(0, StudioBonjour.maxSyncBatchBytes - scriptsBytes)
@@ -896,13 +908,48 @@ nonisolated enum StudioRemotePayloadValidator {
             guard script.hookVariants.count <= DanteScript.maxHookVariantsCount else {
                 return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
             }
+
+            let sanitizedPackaging: ScriptPackaging?
+            if let rawPackaging = script.packaging, script.purgedAt == nil {
+                guard rawPackaging.workingTitles.count <= ScriptPackaging.maxWorkingTitlesCount else {
+                    return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
+                }
+                for title in rawPackaging.workingTitles {
+                    guard title.utf8.count <= ScriptPackaging.maxWorkingTitleUTF8Bytes else {
+                        return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
+                    }
+                }
+                guard rawPackaging.viewerPromise.utf8.count <= ScriptPackaging.maxViewerPromiseUTF8Bytes else {
+                    return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
+                }
+                let validatedThumb: String?
+                if let rawThumb = rawPackaging.thumbnailAssetID, !rawThumb.isEmpty {
+                    guard let valid = ScriptPackaging.validatedThumbnailAssetID(rawThumb) else {
+                        return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
+                    }
+                    validatedThumb = valid
+                } else {
+                    validatedThumb = nil
+                }
+                let normalized = ScriptPackaging(
+                    workingTitles: rawPackaging.workingTitles,
+                    selectedWorkingTitleIndex: rawPackaging.selectedWorkingTitleIndex,
+                    viewerPromise: rawPackaging.viewerPromise,
+                    thumbnailAssetID: validatedThumb
+                ).normalizedOrNil()
+                sanitizedPackaging = normalized
+            } else {
+                sanitizedPackaging = nil
+            }
+            let packagingBytes = sanitizedPackaging?.estimatedUTF8Bytes ?? 0
+
             let pagesBytes = script.pages.reduce(0) { $0 + $1.utf8.count }
             let hookVariantsBytes = script.hookVariants.reduce(0) { $0 + $1.utf8.count }
             let normalizedTags = DanteScript.normalizedTags(script.tags)
             let boundedPageTitles = Array(script.pageTitles.prefix(StudioBonjour.maxPagesPerScript))
             let tagsBytes = normalizedTags.reduce(0) { $0 + $1.utf8.count }
             let pageTitlesBytes = boundedPageTitles.reduce(0) { $0 + $1.utf8.count }
-            let scriptBytes = titleBytes + pagesBytes + hookVariantsBytes + tagsBytes + pageTitlesBytes + localeBytes + groupIDBytes + assignmentsBytes
+            let scriptBytes = titleBytes + pagesBytes + hookVariantsBytes + tagsBytes + pageTitlesBytes + localeBytes + groupIDBytes + assignmentsBytes + packagingBytes
             guard scriptBytes <= StudioBonjour.maxSingleScriptBytes else {
                 return .failure(.scriptTooLarge(limit: StudioBonjour.maxSingleScriptBytes))
             }
@@ -934,7 +981,8 @@ nonisolated enum StudioRemotePayloadValidator {
                     linkedVariantGroupID: sanitizedGroupID,
                     hookVariants: script.hookVariants,
                     activeHookVariantIndex: script.clampedActiveHookVariantIndex,
-                    purgedAt: clampedPurged
+                    purgedAt: clampedPurged,
+                    packaging: sanitizedPackaging
                 )
             )
         }

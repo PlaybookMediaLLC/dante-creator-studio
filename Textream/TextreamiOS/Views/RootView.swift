@@ -32,6 +32,7 @@ enum IOSStudioStage: String, CaseIterable, Identifiable, Sendable {
 
 struct RootView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -80,6 +81,9 @@ struct RootView: View {
     @State private var linkedFileErrorMessage: String? = nil
     @State private var slashSession = SlashCommandSessionState()
     @State private var snippetDraftTrigger: String? = nil
+    @AppStorage("dante.packagingHeaderExpanded") private var isPackagingHeaderExpanded = false
+    @State private var isShowingPackagingSheet = false
+    @State private var packagingErrorMessage: String? = nil
 
     init(model: AppModel, initialShowSpeakabilitySheet: Bool = false) {
         self.model = model
@@ -436,6 +440,21 @@ struct RootView: View {
                     onVoiceChanged: { applyIOSVoicePreferencesAndRestartIfActive() }
                 )
 
+                if model.activePackagingSnapshot.hasContent {
+                    PackagingReferenceBanner(
+                        snapshot: model.activePackagingSnapshot,
+                        style: .preShootCard,
+                        thumbnailStore: model.thumbnailStore,
+                        hydrationRevision: model.thumbnailHydrationRevision,
+                        palette: palette,
+                        compact: horizontalSizeClass != .regular,
+                        onRequestHydrateThumbnail: { model.hydrateThumbnailIfNeeded(assetID: $0) },
+                        onAction: { isShowingPackagingSheet = true },
+                        actionLabel: "Edit"
+                    )
+                    .accessibilityIdentifier("iosRehearsePackagingBanner")
+                }
+
                 VStack(spacing: 10) {
 
                     Button {
@@ -600,6 +619,20 @@ struct RootView: View {
                 VStack(spacing: 14) {
                     if horizontalSizeClass != .regular {
                         header
+                    }
+                    if model.activePackagingSnapshot.hasContent {
+                        PackagingReferenceBanner(
+                            snapshot: model.activePackagingSnapshot,
+                            style: .preShootCard,
+                            thumbnailStore: model.thumbnailStore,
+                            hydrationRevision: model.thumbnailHydrationRevision,
+                            palette: palette,
+                            compact: horizontalSizeClass != .regular,
+                            onRequestHydrateThumbnail: { model.hydrateThumbnailIfNeeded(assetID: $0) },
+                            onAction: { isShowingPackagingSheet = true },
+                            actionLabel: "Edit"
+                        )
+                        .accessibilityIdentifier("iosFilmPackagingBanner")
                     }
                     setupPanel
                 }
@@ -890,7 +923,7 @@ struct RootView: View {
     }
 
     private func withSpeakabilityModifiers<Content: View>(_ content: Content) -> some View {
-        content
+        let base = content
             .sheet(isPresented: $isShowingSpeakabilitySheet, onDismiss: {
                 if openSettingsAfterSpeakabilityDismiss {
                     openSettingsAfterSpeakabilityDismiss = false
@@ -994,6 +1027,11 @@ struct RootView: View {
                 capturedSelectionRange = nil
                 scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
             }
+        return withPackagingAndFileModifiers(withTableReadAndSessionModifiers(base))
+    }
+
+    private func withTableReadAndSessionModifiers<Content: View>(_ content: Content) -> some View {
+        content
             .onChange(of: model.isShowingSession) { _, showing in
                 updateLinkedFileDeferralState()
                 if showing {
@@ -1001,6 +1039,7 @@ struct RootView: View {
                         tableRead.stop()
                     }
                     isShowingSpeakabilitySheet = false
+                    isShowingPackagingSheet = false
                     inspectedDiagnostic = nil
                     model.isShowingURLImporter = false
                 }
@@ -1027,6 +1066,10 @@ struct RootView: View {
                     activeHook: model.activeHookText
                 )
             }
+    }
+
+    private func withPackagingAndFileModifiers<Content: View>(_ content: Content) -> some View {
+        let withFilesAndPackaging = content
             .fileImporter(
                 isPresented: $isRelocatingLinkedFile,
                 allowedContentTypes: LinkedScriptFileFormat.allowedContentTypes,
@@ -1054,6 +1097,58 @@ struct RootView: View {
                 Button("OK") { linkedFileErrorMessage = nil }
             } message: {
                 Text(linkedFileErrorMessage ?? "")
+            }
+            .alert("Packaging Error", isPresented: Binding(
+                get: { packagingErrorMessage != nil && !isShowingPackagingSheet },
+                set: { if !$0 { packagingErrorMessage = nil } }
+            )) {
+                Button("OK") { packagingErrorMessage = nil }
+            } message: {
+                Text(packagingErrorMessage ?? "")
+            }
+            .sheet(isPresented: $isShowingPackagingSheet) {
+                PackagingEditorSheetIOS(
+                    scriptID: model.selectedScriptID,
+                    packaging: model.activeScript?.packaging,
+                    thumbnailStore: model.thumbnailStore,
+                    hydrationRevision: model.thumbnailHydrationRevision,
+                    palette: palette,
+                    preferredColorScheme: model.appAppearance.colorScheme,
+                    errorMessage: $packagingErrorMessage,
+                    onCommitPackaging: { ownerScriptID, nextPackaging, immediateDiskWrite in
+                        _ = model.updatePackaging(
+                            forScriptID: ownerScriptID,
+                            packaging: nextPackaging,
+                            immediateDiskWrite: immediateDiskWrite
+                        )
+                    },
+                    onPromoteTitle: { cleanTitle in
+                        _ = model.promoteWorkingTitleToScriptTitle(cleanTitle)
+                    },
+                    onAttachThumbnailURL: { url in
+                        attachThumbnailFromURLIOS(url)
+                    },
+                    onAttachThumbnailData: { data in
+                        attachThumbnailFromDataIOS(data)
+                    },
+                    onRemoveThumbnail: {
+                        model.removeThumbnail(fromScriptID: model.selectedScriptID)
+                    },
+                    onRequestHydrateThumbnail: { assetID in
+                        model.hydrateThumbnailIfNeeded(assetID: assetID)
+                    },
+                    onErrorMessage: { message in
+                        packagingErrorMessage = message
+                    },
+                    onClose: { isShowingPackagingSheet = false }
+                )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+        return withFilesAndPackaging
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                model.handleMemoryWarning()
             }
             .onChange(of: isShowingExpandedScriptEditor) { _, showing in
                 if showing {
@@ -1084,6 +1179,38 @@ struct RootView: View {
                 speakabilityAnalysisTask?.cancel()
                 formatUndoTask?.cancel()
             }
+    }
+
+    private func attachThumbnailFromURLIOS(_ url: URL) {
+        let targetID = model.selectedScriptID
+        Task { @MainActor in
+            do {
+                _ = try await model.attachThumbnail(fromFileURL: url, toScriptID: targetID)
+                PackagingDropHelperIOS.announce("Thumbnail attached")
+            } catch is CancellationError {
+                return
+            } catch {
+                let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                packagingErrorMessage = msg
+                PackagingDropHelperIOS.announce(msg)
+            }
+        }
+    }
+
+    private func attachThumbnailFromDataIOS(_ data: Data) {
+        let targetID = model.selectedScriptID
+        Task { @MainActor in
+            do {
+                _ = try await model.attachThumbnail(data: data, toScriptID: targetID)
+                PackagingDropHelperIOS.announce("Thumbnail attached")
+            } catch is CancellationError {
+                return
+            } catch {
+                let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                packagingErrorMessage = msg
+                PackagingDropHelperIOS.announce(msg)
+            }
+        }
     }
 
     private var header: some View {
@@ -1510,24 +1637,139 @@ struct RootView: View {
                 .id(model.selectedScriptID)
             }
 
-            HookVariantsStripView(
-                variants: model.activeHookVariants,
-                activeIndex: model.activeHookVariantIndex,
-                targetWPM: model.activeTargetWPM,
-                palette: palette,
-                onSelectVariant: { index in
-                    model.selectHookVariant(at: index)
-                },
-                onAddVariant: {
-                    model.addHookVariant()
-                },
-                onUpdateVariant: { index, newValue in
-                    model.updateHookVariant(at: index, text: newValue, immediateDiskWrite: false)
-                },
-                onRemoveVariant: { index in
-                    model.removeHookVariant(at: index)
+            let showUnifiedEmptyRow = !model.activePackagingSnapshot.hasContent
+                && model.activeHookVariants.isEmpty
+                && !(horizontalSizeClass == .regular && foldLayout == nil && isPackagingHeaderExpanded)
+                && !dynamicTypeSize.isAccessibilitySize
+
+            if showUnifiedEmptyRow {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        PackagingHeaderView(
+                            scriptID: model.selectedScriptID,
+                            packaging: model.activeScript?.packaging,
+                            thumbnailStore: model.thumbnailStore,
+                            hydrationRevision: model.thumbnailHydrationRevision,
+                            isFoldedLayout: foldLayout != nil,
+                            palette: palette,
+                            preferredColorScheme: model.appAppearance.colorScheme,
+                            isExpanded: $isPackagingHeaderExpanded,
+                            isShowingEditorSheet: $isShowingPackagingSheet,
+                            presentsSheetLocally: false,
+                            onCommitPackaging: { ownerScriptID, nextPackaging, immediateDiskWrite in
+                                _ = model.updatePackaging(
+                                    forScriptID: ownerScriptID,
+                                    packaging: nextPackaging,
+                                    immediateDiskWrite: immediateDiskWrite
+                                )
+                            },
+                            onPromoteTitle: { cleanTitle in
+                                _ = model.promoteWorkingTitleToScriptTitle(cleanTitle)
+                            },
+                            onAttachThumbnailURL: { url in
+                                attachThumbnailFromURLIOS(url)
+                            },
+                            onAttachThumbnailData: { data in
+                                attachThumbnailFromDataIOS(data)
+                            },
+                            onRemoveThumbnail: {
+                                model.removeThumbnail(fromScriptID: model.selectedScriptID)
+                            },
+                            onRequestHydrateThumbnail: { assetID in
+                                model.hydrateThumbnailIfNeeded(assetID: assetID)
+                            },
+                            onErrorMessage: { message in
+                                packagingErrorMessage = message
+                            }
+                        )
+                        .fixedSize(horizontal: true, vertical: false)
+
+                        Button {
+                            model.addHookVariant()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "plus")
+                                    .font(.caption.weight(.bold))
+                                Text("Add Hook Variant")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .foregroundStyle(palette.accentText)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .frame(minHeight: 44)
+                            .background(palette.accentSubtle, in: Capsule())
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(
+                                        palette.accent.opacity(0.32),
+                                        lineWidth: colorSchemeContrast == .increased ? 1.5 : 1
+                                    )
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Add Hook Variant")
+                        .accessibilityIdentifier("addHookVariantButton")
+                    }
                 }
-            )
+            } else {
+                PackagingHeaderView(
+                    scriptID: model.selectedScriptID,
+                    packaging: model.activeScript?.packaging,
+                    thumbnailStore: model.thumbnailStore,
+                    hydrationRevision: model.thumbnailHydrationRevision,
+                    isFoldedLayout: foldLayout != nil,
+                    palette: palette,
+                    preferredColorScheme: model.appAppearance.colorScheme,
+                    isExpanded: $isPackagingHeaderExpanded,
+                    isShowingEditorSheet: $isShowingPackagingSheet,
+                    presentsSheetLocally: false,
+                    onCommitPackaging: { ownerScriptID, nextPackaging, immediateDiskWrite in
+                        _ = model.updatePackaging(
+                            forScriptID: ownerScriptID,
+                            packaging: nextPackaging,
+                            immediateDiskWrite: immediateDiskWrite
+                        )
+                    },
+                    onPromoteTitle: { cleanTitle in
+                        _ = model.promoteWorkingTitleToScriptTitle(cleanTitle)
+                    },
+                    onAttachThumbnailURL: { url in
+                        attachThumbnailFromURLIOS(url)
+                    },
+                    onAttachThumbnailData: { data in
+                        attachThumbnailFromDataIOS(data)
+                    },
+                    onRemoveThumbnail: {
+                        model.removeThumbnail(fromScriptID: model.selectedScriptID)
+                    },
+                    onRequestHydrateThumbnail: { assetID in
+                        model.hydrateThumbnailIfNeeded(assetID: assetID)
+                    },
+                    onErrorMessage: { message in
+                        packagingErrorMessage = message
+                    }
+                )
+
+                HookVariantsStripView(
+                    variants: model.activeHookVariants,
+                    activeIndex: model.activeHookVariantIndex,
+                    targetWPM: model.activeTargetWPM,
+                    palette: palette,
+                    onSelectVariant: { index in
+                        model.selectHookVariant(at: index)
+                    },
+                    onAddVariant: {
+                        model.addHookVariant()
+                    },
+                    onUpdateVariant: { index, newValue in
+                        model.updateHookVariant(at: index, text: newValue, immediateDiskWrite: false)
+                    },
+                    onRemoveVariant: { index in
+                        model.removeHookVariant(at: index)
+                    }
+                )
+            }
 
             if breakdown.shouldDisplayBar {
                 SectionRuntimeBudgetBar(
@@ -1850,12 +2092,14 @@ struct RootView: View {
         && !model.isShowingStudioRemote
         && !isShowingExpandedScriptEditor
         && !isShowingSpeakabilitySheet
+        && !isShowingPackagingSheet
     }
 
     private func prepareForAudioStudioSheet() {
         tableRead.stop()
         isInlineScriptEditorFocused = false
         isShowingSpeakabilitySheet = false
+        isShowingPackagingSheet = false
         inspectedDiagnostic = nil
         dismissFormatUndoBanner()
         speakabilityFormatRequest = nil
@@ -1974,7 +2218,8 @@ struct RootView: View {
               !model.isShowingURLImporter,
               !model.isShowingRehearsalStudio,
               !model.isShowingVoiceoverStudio,
-              !model.isShowingPronunciationEditor else { return }
+              !model.isShowingPronunciationEditor,
+              !isShowingPackagingSheet else { return }
         tableRead.stop()
         isInlineScriptEditorFocused = false
         isShowingSpeakabilitySheet = false
@@ -1999,7 +2244,8 @@ struct RootView: View {
               !model.isShowingSnippetsSheet,
               !isShowingExpandedScriptEditor,
               !isShowingPaceCalibration,
-              !isShowingSpeakabilitySheet else {
+              !isShowingSpeakabilitySheet,
+              !isShowingPackagingSheet else {
             model.pendingImportURLString = ""
             model.pendingImportFolderID = nil
             return
@@ -2985,6 +3231,8 @@ private struct ExpandedScriptEditor: View {
     @State private var linkedFileErrorMessage: String? = nil
     @State private var slashSession = SlashCommandSessionState()
     @State private var isShowingSnippetsSheet = false
+    @State private var isShowingPackagingSheet = false
+    @State private var packagingErrorMessage: String? = nil
     @State private var snippetDraftTrigger: String? = nil
 
     private var palette: DantePalette {
@@ -3327,6 +3575,22 @@ private struct ExpandedScriptEditor: View {
                     .padding(.horizontal, 14)
                 }
 
+                if model.activePackagingSnapshot.hasContent {
+                    PackagingReferenceBanner(
+                        snapshot: model.activePackagingSnapshot,
+                        style: .compactDraftingRibbon,
+                        thumbnailStore: model.thumbnailStore,
+                        hydrationRevision: model.thumbnailHydrationRevision,
+                        palette: palette,
+                        compact: true,
+                        onRequestHydrateThumbnail: { model.hydrateThumbnailIfNeeded(assetID: $0) },
+                        onAction: { isShowingPackagingSheet = true },
+                        actionSystemImage: "slider.horizontal.3"
+                    )
+                    .padding(.horizontal, 12)
+                    .accessibilityIdentifier("iosExpandedEditorPackagingRibbon")
+                }
+
                 HookVariantsStripView(
                     variants: model.activeHookVariants,
                     activeIndex: model.activeHookVariantIndex,
@@ -3528,6 +3792,83 @@ private struct ExpandedScriptEditor: View {
                     .disabled(!canFormatDraft)
                     Spacer()
                     Button("Done") { isEditorFocused = false }
+                }
+            }
+            .sheet(isPresented: $isShowingPackagingSheet) {
+                PackagingEditorSheetIOS(
+                    scriptID: model.selectedScriptID,
+                    packaging: model.activeScript?.packaging,
+                    thumbnailStore: model.thumbnailStore,
+                    hydrationRevision: model.thumbnailHydrationRevision,
+                    palette: palette,
+                    preferredColorScheme: model.appAppearance.colorScheme,
+                    errorMessage: $packagingErrorMessage,
+                    onCommitPackaging: { ownerScriptID, nextPackaging, immediateDiskWrite in
+                        _ = model.updatePackaging(
+                            forScriptID: ownerScriptID,
+                            packaging: nextPackaging,
+                            immediateDiskWrite: immediateDiskWrite
+                        )
+                    },
+                    onPromoteTitle: { cleanTitle in
+                        _ = model.promoteWorkingTitleToScriptTitle(cleanTitle)
+                    },
+                    onAttachThumbnailURL: { url in
+                        let targetID = model.selectedScriptID
+                        Task { @MainActor in
+                            do {
+                                _ = try await model.attachThumbnail(fromFileURL: url, toScriptID: targetID)
+                                PackagingDropHelperIOS.announce("Thumbnail attached")
+                            } catch is CancellationError {
+                                return
+                            } catch {
+                                let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                                packagingErrorMessage = msg
+                                PackagingDropHelperIOS.announce(msg)
+                            }
+                        }
+                    },
+                    onAttachThumbnailData: { data in
+                        let targetID = model.selectedScriptID
+                        Task { @MainActor in
+                            do {
+                                _ = try await model.attachThumbnail(data: data, toScriptID: targetID)
+                                PackagingDropHelperIOS.announce("Thumbnail attached")
+                            } catch is CancellationError {
+                                return
+                            } catch {
+                                let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                                packagingErrorMessage = msg
+                                PackagingDropHelperIOS.announce(msg)
+                            }
+                        }
+                    },
+                    onRemoveThumbnail: {
+                        model.removeThumbnail(fromScriptID: model.selectedScriptID)
+                    },
+                    onRequestHydrateThumbnail: { assetID in
+                        model.hydrateThumbnailIfNeeded(assetID: assetID)
+                    },
+                    onErrorMessage: { message in
+                        packagingErrorMessage = message
+                    },
+                    onClose: { isShowingPackagingSheet = false }
+                )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .alert("Packaging Error", isPresented: Binding(
+                get: { packagingErrorMessage != nil && !isShowingPackagingSheet },
+                set: { if !$0 { packagingErrorMessage = nil } }
+            )) {
+                Button("OK") { packagingErrorMessage = nil }
+            } message: {
+                Text(packagingErrorMessage ?? "")
+            }
+            .onChange(of: model.isShowingSession) { _, showing in
+                if showing {
+                    isShowingPackagingSheet = false
                 }
             }
             .sheet(isPresented: $isShowingSpeakabilitySheet) {

@@ -35,6 +35,11 @@ struct StudioRehearseStageView: View {
     let onFormatForTeleprompter: () -> Void
     let onAdvanceToFilm: () -> Void
     let onReturnToWrite: () -> Void
+    var packagingSnapshot: PackagingReferenceSnapshot? = nil
+    var thumbnailStore: ScriptThumbnailStore? = nil
+    var thumbnailHydrationRevision: Int = 0
+    var onEditPackaging: (() -> Void)? = nil
+    var onRequestHydrateThumbnail: ((String) -> Void)? = nil
 
     var body: some View {
         ScrollView {
@@ -60,6 +65,21 @@ struct StudioRehearseStageView: View {
                     .disabled(!hasPlayableContent)
                     .accessibilityIdentifier("macRehearseAdvanceToFilmButton")
                     .help("Go to Film stage (⌘3)")
+                }
+
+                if !isExternalFile, let packagingSnapshot, packagingSnapshot.hasContent {
+                    PackagingReferenceBanner(
+                        snapshot: packagingSnapshot,
+                        style: .preShootCard,
+                        thumbnailStore: thumbnailStore,
+                        hydrationRevision: thumbnailHydrationRevision,
+                        palette: palette,
+                        compact: false,
+                        onRequestHydrateThumbnail: onRequestHydrateThumbnail,
+                        onAction: onEditPackaging,
+                        actionLabel: "Edit"
+                    )
+                    .accessibilityIdentifier("macRehearsePackagingBanner")
                 }
 
                 // Embedded Primary Home for Audio Table Read (`#45`, `AGENTS.md §6.1`)

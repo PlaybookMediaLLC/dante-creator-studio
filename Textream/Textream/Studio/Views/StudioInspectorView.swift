@@ -30,6 +30,15 @@ struct StudioInspectorView: View {
     let onRemoveTag: (String) -> Void
     let onOpenLinkMarkdown: () -> Void
     let onClose: () -> Void
+    var packagingSnapshot: PackagingReferenceSnapshot? = nil
+    var thumbnailStore: ScriptThumbnailStore? = nil
+    var thumbnailHydrationRevision: Int = 0
+    var isPackagingDisabled: Bool = false
+    var onEditPackaging: (@MainActor () -> Void)? = nil
+    var onAttachThumbnailData: (@MainActor (Data) -> Void)? = nil
+    var onRequestHydrateThumbnail: (@MainActor (String) -> Void)? = nil
+    var onPackagingError: (@MainActor (String) -> Void)? = nil
+    var onPreviewPackagingThumbnail: (@MainActor () -> Void)? = nil
 
     @State private var newTagDraft = ""
 
@@ -64,7 +73,7 @@ struct StudioInspectorView: View {
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "doc.badge.gearshape")
                                 .foregroundStyle(palette.accentText)
-                            Text("Editing external file\(externalFileName.map { " (\($0))" } ?? ""). Project folder, tags, and library-only metadata are disabled until imported into your library.")
+                            Text("Editing external file\(externalFileName.map { " (\($0))" } ?? ""). Project, tags, packaging, and library-only metadata are disabled until imported into your library.")
                                 .font(.caption)
                                 .foregroundStyle(palette.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -74,6 +83,19 @@ struct StudioInspectorView: View {
                         .overlay(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                    } else if let packagingSnapshot {
+                        PackagingInspectorCard(
+                            snapshot: packagingSnapshot,
+                            thumbnailStore: thumbnailStore,
+                            hydrationRevision: thumbnailHydrationRevision,
+                            palette: palette,
+                            isDisabled: isPackagingDisabled,
+                            onEditPackaging: onEditPackaging,
+                            onAttachThumbnailData: onAttachThumbnailData,
+                            onRequestHydrateThumbnail: onRequestHydrateThumbnail,
+                            onErrorMessage: onPackagingError,
+                            onPreviewThumbnail: onPreviewPackagingThumbnail
                         )
                     }
 

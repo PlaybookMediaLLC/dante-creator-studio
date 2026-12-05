@@ -349,5 +349,58 @@ final class EndToEndWorkflowGuardrailTests: XCTestCase {
             XCTAssertTrue(csv.contains(expectedLabel), "Missing \(expectedLabel) in Premiere CSV")
         }
     }
+
+    @MainActor
+    func testPreProductionPackagingThroughRehearseFilmAndPurgeWorkflow() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dante-e2e-packaging-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let persistence = ScriptLibraryPersistence(fileURL: tempDir.appendingPathComponent("scripts.json"))
+        let thumbStore = ScriptThumbnailStore(directoryURL: tempDir.appendingPathComponent("Thumbnails", isDirectory: true))
+        let transport = InMemoryScriptSyncTransport(available: true)
+        let coordinator = ScriptSyncCoordinator(transport: transport, thumbnailStore: thumbStore)
+        let store = ScriptLibraryStore(
+            persistence: persistence,
+            syncCoordinator: coordinator,
+            notifyService: false,
+            iCloudSyncEnabledProvider: { true },
+            thumbnailStore: thumbStore
+        )
+
+        // 1. Write stage: add working title variants + Core Viewer Promise
+        let script = store.createScript(
+            title: "Creator Workflow",
+            pages: ["Welcome back creators! In the next 15 seconds we will prove this setup works."]
+        )
+        XCTAssertTrue(store.updateActivePackaging(
+            ScriptPackaging(
+                workingTitles: ["Stop Wasting Hours on B-Roll", "The 15-Second Hook Framework"],
+                selectedWorkingTitleIndex: 1,
+                viewerPromise: "Prove the hook payoff immediately in frame one"
+            ),
+            immediateDiskWrite: true
+        ))
+
+        // 2. Rehearse & Film pre-shoot reference snapshot carries chosen title + promise
+        let snapshot = PackagingReferenceSnapshot(packaging: store.activeScript?.normalizedPackaging)
+        XCTAssertTrue(snapshot.hasContent)
+        XCTAssertEqual(snapshot.chosenWorkingTitle, "The 15-Second Hook Framework")
+        XCTAssertEqual(snapshot.viewerPromise, "Prove the hook payoff immediately in frame one")
+
+        // 3. Sync to CloudKit & verify clean round-trip on peer
+        await store.syncWithCloud()
+        XCTAssertEqual(
+            transport.storedScripts().first(where: { $0.id == script.id })?.normalizedPackaging?.chosenWorkingTitle,
+            "The 15-Second Hook Framework"
+        )
+
+        // 4. Permanent delete scrubs packaging cleanly from CloudKit tombstone
+        store.deleteScript(id: script.id)
+        store.permanentlyDeleteScript(id: script.id)
+        await store.syncWithCloud()
+        XCTAssertNil(transport.storedScripts().first(where: { $0.id == script.id })?.normalizedPackaging)
+    }
 }
 

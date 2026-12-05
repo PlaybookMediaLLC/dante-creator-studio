@@ -178,7 +178,8 @@ nonisolated enum ScriptTrashOperations {
                 linkedVariantGroupID: nil,
                 hookVariants: [],
                 activeHookVariantIndex: 0,
-                purgedAt: timestamp
+                purgedAt: timestamp,
+                packaging: nil
             )
             purgedIDs.insert(existing.id)
         }
