@@ -229,6 +229,7 @@ class AppcastGeneratorTests(unittest.TestCase):
         self.assertEqual(direct_info.get("SUFeedURL"), "https://creators.usedante.app/appcast.xml")
         self.assertIs(direct_info.get("SUAutomaticallyUpdate"), True)
         self.assertIs(direct_info.get("SUEnableAutomaticChecks"), True)
+        self.assertEqual(direct_info.get("SUScheduledCheckInterval"), 3600)
         self.assertIs(direct_info.get("SUEnableSystemProfiling"), False)
 
         leaked = [k for k in appstore_info if k.startswith("SU")]
