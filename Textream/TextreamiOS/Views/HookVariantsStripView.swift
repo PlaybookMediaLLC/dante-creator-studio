@@ -19,6 +19,7 @@ struct HookVariantsStripView: View {
     let onAddVariant: () -> Void
     let onUpdateVariant: (Int, String) -> Void
     let onRemoveVariant: (Int) -> Void
+    var showEmptyPrompt: Bool = true
 
     @State private var isEditorExpanded = true
     @State private var pendingDeleteIndex: Int?
@@ -55,18 +56,22 @@ struct HookVariantsStripView: View {
     }
 
     var body: some View {
-        Group {
-            if variants.isEmpty {
-                collapsedEmptyBar
-            } else {
-                activeHookCard
+        if variants.isEmpty && !showEmptyPrompt {
+            EmptyView()
+        } else {
+            Group {
+                if variants.isEmpty {
+                    collapsedEmptyBar
+                } else {
+                    activeHookCard
+                }
             }
-        }
-        .onChange(of: activeIndex) { _, _ in
-            pendingDeleteIndex = nil
-        }
-        .onChange(of: variants.count) { _, _ in
-            pendingDeleteIndex = nil
+            .onChange(of: activeIndex) { _, _ in
+                pendingDeleteIndex = nil
+            }
+            .onChange(of: variants.count) { _, _ in
+                pendingDeleteIndex = nil
+            }
         }
     }
 

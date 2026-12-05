@@ -809,4 +809,59 @@ final class PerformanceAndQueryGuardrailTests: XCTestCase {
             "TranscriptJSONExporter scaling appears super-linear: 2k=\(smallElapsed * 1000)ms vs 20k=\(largeElapsed * 1000)ms"
         )
     }
+
+    // MARK: - 11. Title & Thumbnail Packaging 500-Script Search & Merge Guardrail (#44)
+
+    func testPackaging500ScriptSearchAndMergePerformanceGuardrail() {
+        let baseDate = Date(timeIntervalSince1970: 1_770_000_000)
+        let sampleHash = String(repeating: "ab12cd34", count: 8)
+        let scripts: [DanteScript] = (0..<500).map { idx in
+            let hitToken = (idx % 25 == 0) ? " viral-thumb-needle-\(idx)" : ""
+            return DanteScript(
+                title: "Packaged Episode \(idx)",
+                pages: ["Opening hook line for episode \(idx) with clear pacing."],
+                presetID: .youtubeStudio,
+                targetWPM: 150,
+                isPinned: idx % 50 == 0,
+                createdAt: baseDate.addingTimeInterval(Double(idx)),
+                updatedAt: baseDate.addingTimeInterval(Double(idx * 10)),
+                packaging: ScriptPackaging(
+                    workingTitles: [
+                        "How to Build a 4K Desk Setup \(idx)\(hitToken)",
+                        "Alternate Title Angle \(idx)",
+                        "Short Punchy Title \(idx)",
+                    ],
+                    selectedWorkingTitleIndex: 0,
+                    viewerPromise: "Pay off the click curiosity in 15 seconds\(hitToken)",
+                    thumbnailAssetID: sampleHash
+                )
+            )
+        }
+
+        let searchStart = CFAbsoluteTimeGetCurrent()
+        let hits = ScriptLibraryPersistence.filtered(scripts, query: "viral-thumb-needle")
+        let misses = ScriptLibraryPersistence.filtered(scripts, query: "nonexistent-packaging-token-999")
+        let searchElapsed = CFAbsoluteTimeGetCurrent() - searchStart
+
+        XCTAssertEqual(hits.count, 20)
+        XCTAssertTrue(misses.isEmpty)
+
+        let remote = scripts.map { script -> DanteScript in
+            var copy = script
+            copy.updatedAt = script.updatedAt.addingTimeInterval(5)
+            return copy
+        }
+        let mergeStart = CFAbsoluteTimeGetCurrent()
+        let merged = DanteScript.merge(local: scripts, remote: remote)
+        let mergeElapsed = CFAbsoluteTimeGetCurrent() - mergeStart
+
+        XCTAssertEqual(merged.count, 500)
+        #if DEBUG
+        XCTAssertLessThan(searchElapsed, 0.80, "500-script populated packaging search regressed: \(searchElapsed * 1000)ms")
+        XCTAssertLessThan(mergeElapsed, 0.80, "500x500 populated packaging merge regressed: \(mergeElapsed * 1000)ms")
+        #else
+        XCTAssertLessThan(searchElapsed, 0.30, "500-script populated packaging search regressed: \(searchElapsed * 1000)ms")
+        XCTAssertLessThan(mergeElapsed, 0.30, "500x500 populated packaging merge regressed: \(mergeElapsed * 1000)ms")
+        #endif
+    }
 }

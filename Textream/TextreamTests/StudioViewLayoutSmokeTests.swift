@@ -158,6 +158,113 @@ final class StudioViewLayoutSmokeTests: XCTestCase {
         assertViewLaysOut(pill, size: NSSize(width: 200, height: 32))
     }
 
+    func testPackagingViewsLayoutCleanlyAtCompactAndWideSizes() {
+        let thumbStore = ScriptThumbnailStore(
+            directoryURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("dante-layout-smoke-\(UUID().uuidString)", isDirectory: true)
+        )
+        let tenTitles = (1...10).map { idx in
+            idx == 1
+                ? String(repeating: "YouTube Title Over Seventy Chars ", count: 3)
+                : (idx == 2 ? "عنوان عربي للفيديو التجريبي" : "Working Title Variant \(idx)")
+        }
+        let packaging = ScriptPackaging(
+            workingTitles: tenTitles,
+            selectedWorkingTitleIndex: 0,
+            viewerPromise: "Pay off the thumbnail curiosity gap within the first 15 seconds."
+        )
+        let snapshot = PackagingReferenceSnapshot(packaging: packaging)
+
+        for scheme in [ColorScheme.dark, ColorScheme.light] {
+            let palette = DantePalette(colorScheme: scheme)
+
+            // Collapsed drafting ribbon at compact (520pt) and wide (820pt)
+            let collapsed = PackagingHeaderView(
+                scriptID: UUID(),
+                packaging: packaging,
+                thumbnailStore: thumbStore,
+                hydrationRevision: 0,
+                isDisabled: false,
+                isCompactHeight: true,
+                palette: palette,
+                reduceMotion: true,
+                isExpanded: .constant(false),
+                onCommitPackaging: { _, _, _ in },
+                onPromoteTitle: { _ in },
+                onAttachThumbnailURL: { _ in },
+                onAttachThumbnailData: { _ in },
+                onRemoveThumbnail: {},
+                onRequestHydrateThumbnail: { _ in }
+            )
+            assertViewLaysOut(collapsed, size: NSSize(width: 520, height: 48))
+
+            // Expanded card with 10 titles + >70 warning + RTL at compact (<= 160pt) and wide (<= 190pt)
+            let expandedCompact = PackagingHeaderView(
+                scriptID: UUID(),
+                packaging: packaging,
+                thumbnailStore: thumbStore,
+                hydrationRevision: 0,
+                isDisabled: false,
+                isCompactHeight: true,
+                palette: palette,
+                reduceMotion: true,
+                isExpanded: .constant(true),
+                onCommitPackaging: { _, _, _ in },
+                onPromoteTitle: { _ in },
+                onAttachThumbnailURL: { _ in },
+                onAttachThumbnailData: { _ in },
+                onRemoveThumbnail: {},
+                onRequestHydrateThumbnail: { _ in }
+            )
+            assertViewLaysOut(expandedCompact, size: NSSize(width: 520, height: 170))
+
+            let expandedWide = PackagingHeaderView(
+                scriptID: UUID(),
+                packaging: packaging,
+                thumbnailStore: thumbStore,
+                hydrationRevision: 0,
+                isDisabled: false,
+                isCompactHeight: false,
+                palette: palette,
+                reduceMotion: true,
+                isExpanded: .constant(true),
+                onCommitPackaging: { _, _, _ in },
+                onPromoteTitle: { _ in },
+                onAttachThumbnailURL: { _ in },
+                onAttachThumbnailData: { _ in },
+                onRemoveThumbnail: {},
+                onRequestHydrateThumbnail: { _ in }
+            )
+            assertViewLaysOut(expandedWide, size: NSSize(width: 820, height: 200))
+
+            // Pre-shoot review banner (Rehearse / Film) & Inspector card & Lightbox
+            let preShoot = PackagingReferenceBanner(
+                snapshot: snapshot,
+                style: .preShootCard,
+                thumbnailStore: thumbStore,
+                palette: palette,
+                onAction: {}
+            )
+            assertViewLaysOut(preShoot, size: NSSize(width: 640, height: 84))
+
+            let inspectorCard = PackagingInspectorCard(
+                snapshot: snapshot,
+                thumbnailStore: thumbStore,
+                palette: palette,
+                onEditPackaging: {}
+            )
+            assertViewLaysOut(inspectorCard, size: NSSize(width: 240, height: 260))
+
+            let lightbox = PackagingThumbnailLightboxView(
+                snapshot: snapshot,
+                thumbnailStore: thumbStore,
+                palette: palette,
+                onClose: {}
+            )
+            assertViewLaysOut(lightbox, size: NSSize(width: 640, height: 400))
+        }
+    }
+
     func testURLImportModalDismissesPopoverAndSheetPhasesLayoutCleanly() async throws {
         // 1. StudioModal.importFromURL dismisses active popover (`UX-2`)
         let coordinator = StudioWorkspaceCoordinator(
@@ -383,6 +490,156 @@ final class StudioViewLayoutSmokeTests: XCTestCase {
                 onToggleCameraPreview: {}
             )
             assertViewLaysOut(floating, size: NSSize(width: width, height: 150))
+        }
+    }
+
+    func testFilmStageWithPackagingAndFramingPreflightLayoutsCleanly() {
+        let suiteName = "dante.test.film.packaging.framing.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dante-film-smoke-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let settings = NotchSettings(defaults: defaults, notifyServices: false)
+        let coordinator = MacCameraSessionCoordinator()
+        let audioMeter = MacAudioMeterMonitor()
+        let thumbStore = ScriptThumbnailStore(directoryURL: tempDir)
+        let packaging = ScriptPackaging(
+            workingTitles: ["I Tested Every Framing Layout in Dante Studio"],
+            selectedWorkingTitleIndex: 0,
+            viewerPromise: "Verify packaging click promise and camera framing coexist cleanly before rolling."
+        )
+        let snapshot = PackagingReferenceSnapshot(packaging: packaging)
+        let metrics = ScriptMetrics.measure(
+            text: "Welcome back to the studio. Let's verify both packaging and framing.",
+            wordsPerMinute: 150
+        )
+
+        for scheme in [ColorScheme.dark, ColorScheme.light] {
+            let palette = DantePalette(colorScheme: scheme)
+            for size in [NSSize(width: 520, height: 600), NSSize(width: 900, height: 760)] {
+                let collapsedStage = StudioFilmStageView(
+                    scriptTitle: "Studio Framing Test",
+                    metrics: metrics,
+                    pageCount: 2,
+                    settings: settings,
+                    audioMeter: audioMeter,
+                    cameraCoordinator: coordinator,
+                    isPrompterActive: false,
+                    isRecordingDictation: false,
+                    hasPlayableContent: true,
+                    isOBSTwoWayArmed: false,
+                    isOBSConnected: false,
+                    browserViewerCount: 0,
+                    directorClientCount: 0,
+                    showOnScreenShareThisTakeOnly: .constant(false),
+                    startHelpText: "Start Prompter",
+                    palette: palette,
+                    onStartOrStopPrompter: {},
+                    onOpenSettingsTab: { _ in },
+                    onBackToWrite: {},
+                    packagingSnapshot: snapshot,
+                    thumbnailStore: thumbStore,
+                    thumbnailHydrationRevision: 0,
+                    onEditPackaging: {},
+                    onRequestHydrateThumbnail: { _ in }
+                )
+                assertViewLaysOut(collapsedStage, size: size)
+            }
+
+            // Exercise expanded framing card (headless `.permissionDenied` path) + dictation-disabled banner
+            coordinator.start(owner: .filmPreflight, preferredCameraUID: "")
+            let expandedStage = StudioFilmStageView(
+                scriptTitle: "Studio Framing Test",
+                metrics: metrics,
+                pageCount: 2,
+                settings: settings,
+                audioMeter: audioMeter,
+                cameraCoordinator: coordinator,
+                isPrompterActive: false,
+                isRecordingDictation: true,
+                hasPlayableContent: true,
+                isOBSTwoWayArmed: false,
+                isOBSConnected: false,
+                browserViewerCount: 1,
+                directorClientCount: 0,
+                showOnScreenShareThisTakeOnly: .constant(false),
+                startHelpText: "Stop dictation to start prompter",
+                palette: palette,
+                onStartOrStopPrompter: {},
+                onOpenSettingsTab: { _ in },
+                onBackToWrite: {},
+                packagingSnapshot: snapshot,
+                thumbnailStore: thumbStore,
+                thumbnailHydrationRevision: 0,
+                onEditPackaging: {},
+                onRequestHydrateThumbnail: { _ in }
+            )
+            assertViewLaysOut(expandedStage, size: NSSize(width: 520, height: 640))
+            coordinator.stopAll(reason: .userToggledOff)
+        }
+    }
+
+    func testRehearseStageWithPackagingAndTableReadLayoutsCleanly() {
+        let suiteName = "dante.test.rehearse.packaging.tableread.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dante-rehearse-smoke-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let settings = NotchSettings(defaults: defaults, notifyServices: false)
+        let tableRead = TableReadController(
+            routingCoordinator: AudioRoutingCoordinator(),
+            arbiter: SpeechResourceArbiter()
+        )
+        let thumbStore = ScriptThumbnailStore(directoryURL: tempDir)
+        let packaging = ScriptPackaging(
+            workingTitles: ["Audio Table-Read Meets Packaging Click Promise"],
+            selectedWorkingTitleIndex: 0,
+            viewerPromise: "Ensure the first 15 seconds sound natural aloud and pay off the title."
+        )
+        let snapshot = PackagingReferenceSnapshot(packaging: packaging)
+
+        for scheme in [ColorScheme.dark, ColorScheme.light] {
+            let palette = DantePalette(colorScheme: scheme)
+            for size in [NSSize(width: 556, height: 620), NSSize(width: 900, height: 760)] {
+                let rehearseStage = StudioRehearseStageView(
+                    scriptTitle: "Studio Rehearse Test",
+                    pages: ["# Intro\n\nWelcome **creators** [pause 2s] to Dante for Creators."],
+                    activeHook: "Stop guessing your pacing.",
+                    localeIdentifier: "en-US",
+                    tableRead: tableRead,
+                    settings: settings,
+                    speakabilitySummary: "Reads smoothly aloud",
+                    hardLineCount: 0,
+                    hasCalibratedPace: true,
+                    calibratedWPM: 155,
+                    hasPlayableContent: true,
+                    isExternalFile: false,
+                    palette: palette,
+                    onStartTableRead: {},
+                    onRereadFromHere: {},
+                    onEditInWriteAt: { _, _ in },
+                    onVoicePreferenceChanged: {},
+                    onOpenPronunciations: {},
+                    onOpenRehearsalStudio: {},
+                    onOpenPaceCalibration: {},
+                    onOpenVoiceoverStudio: {},
+                    onFormatForTeleprompter: {},
+                    onAdvanceToFilm: {},
+                    onReturnToWrite: {},
+                    packagingSnapshot: snapshot,
+                    thumbnailStore: thumbStore,
+                    thumbnailHydrationRevision: 0,
+                    onEditPackaging: {},
+                    onRequestHydrateThumbnail: { _ in }
+                )
+                assertViewLaysOut(rehearseStage, size: size)
+            }
         }
     }
 

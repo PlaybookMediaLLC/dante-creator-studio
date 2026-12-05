@@ -145,11 +145,11 @@ When a human reviewer annotates a video or submits review comments:
 
 ### 6.1 Permanent UI Feature Placement Rule
 Every new UI feature PR MUST declare **one primary home** before writing view code:
-- **Write (`⌘1`)** — distraction-free script editing (max 5 toolbar actions; creation & formatting tools live inside `New Script ▾` and `Format ▾`).
-- **Rehearse (`⌘2`)** — Speakability checks, Table Read (`⌥⌘L`), Pronunciations (`⇧⌘P`), Practice Rehearsal, Pace Calibration (30s), and Voiceover Studio (`⌥⌘V`).
-- **Film (`⌘3`)** — preflight summary, opt-in `"Test Mic"`, per-take screen-share visibility, rig status, single `Start Prompter` (`⌘↩`) CTA, and live prompter HUD.
+- **Write (`⌘1`)** — distraction-free script editing (max 5 toolbar actions; creation & formatting tools live inside `New Script ▾` and `Format ▾`), collapsible Title & Thumbnail Packaging Header (`#44`, collapsed by default), and A/B Hook Variants strip (`#32`).
+- **Rehearse (`⌘2`)** — Speakability checks, Table Read (`⌥⌘L`), Pronunciations (`⇧⌘P`), Practice Rehearsal, Pace Calibration (30s), Voiceover Studio (`⌥⌘V`), and subtle read-only Click Promise banner when packaged.
+- **Film (`⌘3`)** — preflight summary, subtle read-only Click Promise banner when packaged, opt-in `"Test Mic"`, per-take screen-share visibility, rig status, single `Start Prompter` (`⌘↩`) CTA, and live prompter HUD.
 - **Review (`⌘4`)** — latest take summary, Recent Takes history (`⇧⌘T`), comparison, and caption/NLE exports (SRT, VTT, FCPXML, EDL, Premiere CSV).
-- **Script Inspector (`⌥⌘I`)** — per-script properties (Preset, Language, Target WPM, Project, Tags, Hooks, Linked Markdown file).
+- **Script Inspector (`⌥⌘I`)** — per-script properties (Title & Thumbnail summary mirror, Preset, Language, Target WPM, Project, Tags, Hooks, Linked Markdown file).
 - **Settings (`⌘,`)** — 5 global categories (`General`, `Prompter`, `Voice`, `Connections`, `Shortcuts & Hardware`); zero global settings controls in main editor chrome.
 
 ### 6.2 Canonical Product Glossary

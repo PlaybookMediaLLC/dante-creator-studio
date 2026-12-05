@@ -305,6 +305,76 @@ final class DanteScreenshotCaptureTests: XCTestCase {
         try captureIssue22Screenshots(outputDir: outputDir)
         try captureIssue29Screenshots(outputDir: outputDir)
         try captureUpdateCardScreenshots(outputDir: outputDir)
+        try captureIssue44Screenshots(outputDir: outputDir)
+    }
+
+    private func captureIssue44Screenshots(outputDir: URL) throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dante-issue44-capture-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let thumbStore = ScriptThumbnailStore(directoryURL: tempDir.appendingPathComponent("Thumbnails", isDirectory: true))
+        let samplePackaging = ScriptPackaging(
+            workingTitles: [
+                "Why 90% of YouTube Intros Lose Viewers in 10 Seconds",
+                "The 15-Second Click Promise Framework for Creators",
+                "This Title Is Deliberately Over Seventy Characters So YouTube Truncates It",
+            ],
+            selectedWorkingTitleIndex: 0,
+            viewerPromise: "Immediately pay off the thumbnail curiosity gap before introducing the topic."
+        )
+        let snapshot = PackagingReferenceSnapshot(packaging: samplePackaging)
+
+        let specs: [(name: String, scheme: ColorScheme, compact: Bool, width: CGFloat, height: CGFloat)] = [
+            ("macos-issue44-packaging-dark.png", .dark, false, 860, 320),
+            ("macos-issue44-packaging-light.png", .light, false, 860, 320),
+            ("macos-issue44-packaging-compact-dark.png", .dark, true, 540, 290),
+        ]
+
+        for spec in specs {
+            let palette = DantePalette(colorScheme: spec.scheme)
+            let composite = VStack(alignment: .leading, spacing: 12) {
+                PackagingHeaderView(
+                    scriptID: UUID(),
+                    packaging: samplePackaging,
+                    thumbnailStore: thumbStore,
+                    hydrationRevision: 0,
+                    isDisabled: false,
+                    isCompactHeight: spec.compact,
+                    palette: palette,
+                    reduceMotion: true,
+                    isExpanded: .constant(true),
+                    onCommitPackaging: { _, _, _ in },
+                    onPromoteTitle: { _ in },
+                    onAttachThumbnailURL: { _ in },
+                    onAttachThumbnailData: { _ in },
+                    onRemoveThumbnail: {},
+                    onRequestHydrateThumbnail: { _ in }
+                )
+                PackagingReferenceBanner(
+                    snapshot: snapshot,
+                    style: .preShootCard,
+                    thumbnailStore: thumbStore,
+                    palette: palette,
+                    compact: spec.compact,
+                    onAction: {}
+                )
+                .padding(.horizontal, 28)
+            }
+            .padding(.vertical, 12)
+            .frame(width: spec.width, height: spec.height, alignment: .top)
+            .background(palette.canvasBackground)
+            .preferredColorScheme(spec.scheme)
+
+            let png = try renderPNG(
+                view: composite,
+                size: NSSize(width: spec.width, height: spec.height),
+                appearanceName: spec.scheme == .dark ? .darkAqua : .aqua
+            )
+            try png.write(to: outputDir.appendingPathComponent(spec.name))
+            XCTAssertGreaterThan(png.count, 5_000, "Screenshot \(spec.name) unexpectedly small")
+        }
     }
 
     private func captureUpdateCardScreenshots(outputDir: URL) throws {

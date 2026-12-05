@@ -16,6 +16,7 @@ final class ScriptLibraryStore {
     private let pronunciationStore: PronunciationDictionaryStore
     private let notifyService: Bool
     let localFileSync: LocalFileSyncCoordinator
+    let thumbnailStore: ScriptThumbnailStore
     private var allScripts: [DanteScript] = []
     private var allFolders: [DanteFolder] = []
     private var allSnippets: [StudioSnippet] = []
@@ -32,6 +33,7 @@ final class ScriptLibraryStore {
     private(set) var syncStatus: ScriptSyncStatus = .idle(lastSynced: nil)
     private(set) var lastLANSyncAt: Date?
     private(set) var remoteReloadRevision: Int = 0
+    private(set) var thumbnailHydrationRevision: Int = 0
     var selectedScriptID: UUID
     var searchQuery: String = ""
     var selectedFolderFilter: ScriptFolderFilter = .all
@@ -48,6 +50,10 @@ final class ScriptLibraryStore {
     @ObservationIgnored private var needsFollowUpSync = false
     @ObservationIgnored private var lanBroadcastTask: Task<Void, Never>?
     @ObservationIgnored private var diskSaveTask: Task<Void, Never>?
+    @ObservationIgnored private var launchThumbnailGCTask: Task<Void, Never>?
+    @ObservationIgnored private var thumbnailPruneTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingImmediateThumbnailPurges: Set<String> = []
+    @ObservationIgnored private var thumbnailAttachGenerationByScriptID: [UUID: Int] = [:]
     @ObservationIgnored private let baselineWPMProvider: () -> Int?
     @ObservationIgnored private let paceCalibrationSyncCoordinator: PaceCalibrationSyncCoordinator
     @ObservationIgnored private let paceCalibrationPreferenceProvider: () -> SyncedPaceCalibration?
@@ -67,7 +73,8 @@ final class ScriptLibraryStore {
         pronunciationPersistence: PronunciationDictionaryPersistence? = nil,
         pronunciationSyncCoordinator: PronunciationSyncCoordinator? = nil,
         localFileSync: LocalFileSyncCoordinator? = nil,
-        rehearsalDirectoryURL: URL? = nil
+        rehearsalDirectoryURL: URL? = nil,
+        thumbnailStore: ScriptThumbnailStore? = nil
     ) {
         self.persistence = persistence
         self.notifyService = notifyService
@@ -85,7 +92,11 @@ final class ScriptLibraryStore {
         self.iCloudSyncEnabledProvider = iCloudSyncEnabledProvider ?? {
             NotchSettings.shared.iCloudSyncEnabled
         }
-        let coordinator = syncCoordinator ?? ScriptSyncCoordinator.makeDefault()
+        let resolvedThumbnailStore = thumbnailStore ?? ScriptThumbnailStore(
+            directoryURL: ScriptThumbnailStore.defaultDirectoryURL(alongsideLibraryFileURL: persistence.fileURL)
+        )
+        self.thumbnailStore = resolvedThumbnailStore
+        let coordinator = syncCoordinator ?? ScriptSyncCoordinator.makeDefault(thumbnailStore: resolvedThumbnailStore)
         self.syncCoordinator = coordinator
         self.localFileSync = localFileSync ?? LocalFileSyncCoordinator(
             persistence: LinkedFilePersistence(alongsideLibraryFileURL: persistence.fileURL)
@@ -134,6 +145,10 @@ final class ScriptLibraryStore {
         }
 
         var loaded = persistence.load()
+        let prePruneThumbnails = ScriptSyncCoordinator.referencedThumbnailIDs(
+            in: loaded,
+            includeRecentlyDeleted: true
+        )
         let expiredOnLaunch = ScriptTrashOperations.pruneExpiredTombstones(in: &loaded)
         let activeLoaded = loaded.filter { !$0.isDeleted }
         if activeLoaded.isEmpty {
@@ -144,6 +159,14 @@ final class ScriptLibraryStore {
             persistence.save(loaded)
         } else if !expiredOnLaunch.isEmpty {
             persistence.save(loaded)
+        }
+        let postPruneThumbnails = ScriptSyncCoordinator.referencedThumbnailIDs(
+            in: loaded,
+            includeRecentlyDeleted: true
+        )
+        let expiredThumbnailOrphans = prePruneThumbnails.subtracting(postPruneThumbnails)
+        if !expiredThumbnailOrphans.isEmpty {
+            coordinator.enqueueCloudThumbnailDeletes(expiredThumbnailOrphans)
         }
         let visible = loaded.filter { !$0.isDeleted }
         self.allScripts = loaded
@@ -168,9 +191,45 @@ final class ScriptLibraryStore {
         coordinator.onStatusChange = { [weak self] status in
             self?.syncStatus = status
         }
+        coordinator.onThumbnailsHydrated = { [weak self] _ in
+            self?.thumbnailHydrationRevision &+= 1
+        }
+        coordinator.prioritizedScriptIDProvider = { [weak self] in
+            self?.selectedScriptID
+        }
+        coordinator.isLiveSessionActiveProvider = { [weak self] in
+            guard let self, self.notifyService else { return false }
+            return TextreamService.shared.isPrompterActive || TextreamService.shared.directorIsReading
+        }
+        coordinator.referencedThumbnailIDsProvider = { [weak self] in
+            guard let self else { return [] }
+            return ScriptSyncCoordinator.referencedThumbnailIDs(
+                in: self.allScripts,
+                includeRecentlyDeleted: true
+            )
+        }
         self.localFileSync.host = self
         // Unconditionally register the initially selected script so linking it immediately attaches a watcher (RC-2 / SCC-1).
         self.localFileSync.setActiveScript(visible[0].id)
+
+        // One-shot deferred post-launch orphan thumbnail GC (zero repeating timers — `PERF-6`).
+        if !expiredThumbnailOrphans.isEmpty || notifyService {
+            self.launchThumbnailGCTask = Task { @MainActor [weak self] in
+                if expiredThumbnailOrphans.isEmpty {
+                    try? await Task.sleep(for: .seconds(5))
+                }
+                guard !Task.isCancelled, let self else { return }
+                let keeping = ScriptSyncCoordinator.referencedThumbnailIDs(
+                    in: self.allScripts,
+                    includeRecentlyDeleted: true
+                )
+                _ = await self.thumbnailStore.pruneUnreferencedAssets(
+                    keeping: keeping,
+                    immediatePurgeIDs: expiredThumbnailOrphans,
+                    sweepStaleTempFiles: true
+                )
+            }
+        }
     }
 
     private static func deletedLinkedFileHintsURL(alongside libraryFileURL: URL) -> URL {
@@ -859,8 +918,29 @@ final class ScriptLibraryStore {
             }
         }
 
+        let previousThumbnails = ScriptSyncCoordinator.referencedThumbnailIDs(
+            in: previousAll,
+            includeRecentlyDeleted: true
+        )
+        let nextThumbnails = ScriptSyncCoordinator.referencedThumbnailIDs(
+            in: nextAll,
+            includeRecentlyDeleted: true
+        )
+        let droppedThumbnails = previousThumbnails.subtracting(nextThumbnails)
+        let purgedScriptThumbnails = Set(previousAll.compactMap { script -> String? in
+            guard rehearsalPurgeIDs.contains(script.id) else { return nil }
+            return script.normalizedPackaging?.thumbnailAssetID
+        }).subtracting(nextThumbnails)
+
         allScripts = nextAll
         refreshDerivedVisibleScripts()
+
+        if !droppedThumbnails.isEmpty {
+            pruneUnreferencedThumbnails(
+                immediatePurgeIDs: purgedScriptThumbnails,
+                enqueueCloudDelete: triggerCloudSync && !purgedScriptThumbnails.isEmpty
+            )
+        }
 
         if let active = scripts.first(where: { $0.id == selectedScriptID }) {
             if notifyService,
@@ -875,6 +955,8 @@ final class ScriptLibraryStore {
                     TextreamService.shared.activeScriptLocaleIdentifier = active.localeIdentifier
                 }
             }
+            // Note: intentionally exclude `packaging` from `remoteReloadRevision` / `onActiveScriptUpdatedRemotely`
+            // so remote title/thumbnail sync never wipes the active NSTextView undo stack (`COR-5`).
             if previousActive?.pages != active.pages
                 || previousActive?.pageTitles != active.pageTitles
                 || previousActive?.title != active.title
@@ -1168,6 +1250,276 @@ final class ScriptLibraryStore {
         scheduleLANBroadcast()
     }
 
+    // MARK: - Title & Thumbnail Packaging Scratchpad (`#44`)
+
+    @discardableResult
+    func updateActivePackaging(
+        _ packaging: ScriptPackaging?,
+        immediateDiskWrite: Bool = false
+    ) -> Bool {
+        updatePackaging(
+            forScriptID: selectedScriptID,
+            packaging: packaging,
+            immediateDiskWrite: immediateDiskWrite
+        )
+    }
+
+    @discardableResult
+    func updatePackaging(
+        forScriptID scriptID: UUID,
+        packaging: ScriptPackaging?,
+        immediateDiskWrite: Bool = false
+    ) -> Bool {
+        applyPackaging(
+            forScriptID: scriptID,
+            nextPackaging: packaging?.normalizedOrNil(),
+            immediateDiskWrite: immediateDiskWrite
+        )
+    }
+
+    @discardableResult
+    func promoteWorkingTitleToScriptTitle(_ rawTitle: String) -> Bool {
+        let clean = ScriptPackaging.sanitizeWorkingTitle(rawTitle)
+        guard !clean.isEmpty else { return false }
+        updateActiveMetadata(title: clean)
+        return true
+    }
+
+    @discardableResult
+    func attachThumbnail(
+        fromFileURL url: URL,
+        toScriptID targetScriptID: UUID? = nil,
+        abortIfDeselected: Bool = true
+    ) async throws -> ThumbnailIngestResult {
+        let scriptID = targetScriptID ?? selectedScriptID
+        guard allScripts.contains(where: { $0.id == scriptID && !$0.isDeleted }) else {
+            throw CancellationError()
+        }
+        thumbnailAttachGenerationByScriptID[scriptID, default: 0] &+= 1
+        let generation = thumbnailAttachGenerationByScriptID[scriptID, default: 0]
+        // Exclude `scriptID` so replacing its sole-owned thumbnail still succeeds at the 500-asset quota ceiling.
+        let keeping = ScriptSyncCoordinator.referencedThumbnailIDs(
+            in: allScripts.filter { $0.id != scriptID },
+            includeRecentlyDeleted: true
+        )
+        let result = try await thumbnailStore.ingestImage(
+            fromFileURL: url,
+            keepingReferencedIDs: keeping,
+            pinAfterWrite: true
+        )
+        do {
+            let attached = try finishThumbnailAttach(
+                result,
+                forScriptID: scriptID,
+                expectedGeneration: generation,
+                abortIfDeselected: abortIfDeselected
+            )
+            await thumbnailStore.unpinAsset(result.assetID)
+            return attached
+        } catch {
+            await thumbnailStore.unpinAsset(result.assetID)
+            pruneUnreferencedThumbnails(immediatePurgeIDs: [result.assetID], enqueueCloudDelete: false)
+            throw error
+        }
+    }
+
+    @discardableResult
+    func attachThumbnail(
+        data: Data,
+        toScriptID targetScriptID: UUID? = nil,
+        abortIfDeselected: Bool = true
+    ) async throws -> ThumbnailIngestResult {
+        let scriptID = targetScriptID ?? selectedScriptID
+        guard allScripts.contains(where: { $0.id == scriptID && !$0.isDeleted }) else {
+            throw CancellationError()
+        }
+        thumbnailAttachGenerationByScriptID[scriptID, default: 0] &+= 1
+        let generation = thumbnailAttachGenerationByScriptID[scriptID, default: 0]
+        let keeping = ScriptSyncCoordinator.referencedThumbnailIDs(
+            in: allScripts.filter { $0.id != scriptID },
+            includeRecentlyDeleted: true
+        )
+        let result = try await thumbnailStore.ingestImage(
+            data: data,
+            keepingReferencedIDs: keeping,
+            pinAfterWrite: true
+        )
+        do {
+            let attached = try finishThumbnailAttach(
+                result,
+                forScriptID: scriptID,
+                expectedGeneration: generation,
+                abortIfDeselected: abortIfDeselected
+            )
+            await thumbnailStore.unpinAsset(result.assetID)
+            return attached
+        } catch {
+            await thumbnailStore.unpinAsset(result.assetID)
+            pruneUnreferencedThumbnails(immediatePurgeIDs: [result.assetID], enqueueCloudDelete: false)
+            throw error
+        }
+    }
+
+    func removeThumbnail(fromScriptID targetScriptID: UUID? = nil) {
+        let scriptID = targetScriptID ?? selectedScriptID
+        // Supersede any in-flight thumbnail attach for this script (`FAIL-4`).
+        thumbnailAttachGenerationByScriptID[scriptID, default: 0] &+= 1
+        guard let existing = allScripts.first(where: { $0.id == scriptID && !$0.isDeleted }) else {
+            return
+        }
+        let next = (existing.normalizedPackaging ?? ScriptPackaging())
+            .withThumbnailAssetID(nil)
+            .normalizedOrNil()
+        _ = applyPackaging(forScriptID: scriptID, nextPackaging: next, immediateDiskWrite: true)
+    }
+
+    func hydrateThumbnailIfNeeded(assetID: String) {
+        guard let validID = ScriptPackaging.validatedThumbnailAssetID(assetID) else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let keeping = ScriptSyncCoordinator.referencedThumbnailIDs(
+                in: self.allScripts,
+                includeRecentlyDeleted: true
+            )
+            _ = await self.syncCoordinator.hydrateThumbnailIfNeeded(
+                assetID: validID,
+                enabled: self.iCloudSyncEnabledProvider(),
+                keepingReferencedIDs: keeping
+            )
+        }
+    }
+
+    private func finishThumbnailAttach(
+        _ result: ThumbnailIngestResult,
+        forScriptID scriptID: UUID,
+        expectedGeneration: Int,
+        abortIfDeselected: Bool
+    ) throws -> ThumbnailIngestResult {
+        let isStillCurrent = thumbnailAttachGenerationByScriptID[scriptID] == expectedGeneration
+        let isStillSelected = !abortIfDeselected || selectedScriptID == scriptID
+        guard isStillCurrent,
+              isStillSelected,
+              let existing = allScripts.first(where: { $0.id == scriptID && !$0.isDeleted }) else {
+            throw CancellationError()
+        }
+        let next = (existing.normalizedPackaging ?? ScriptPackaging())
+            .withThumbnailAssetID(result.assetID)
+            .normalizedOrNil()
+        guard applyPackaging(forScriptID: scriptID, nextPackaging: next, immediateDiskWrite: true) else {
+            throw ScriptThumbnailError.writeFailed
+        }
+        thumbnailHydrationRevision &+= 1
+        return result
+    }
+
+    @discardableResult
+    private func applyPackaging(
+        forScriptID scriptID: UUID,
+        nextPackaging: ScriptPackaging?,
+        immediateDiskWrite: Bool
+    ) -> Bool {
+        guard let idx = allScripts.firstIndex(where: { $0.id == scriptID && !$0.isDeleted }) else {
+            return false
+        }
+        let previousAssetID = allScripts[idx].normalizedPackaging?.thumbnailAssetID
+        var candidate = allScripts[idx]
+        candidate.packaging = nextPackaging
+        guard candidate.estimatedPayloadUTF8Bytes <= StudioBonjour.maxSingleScriptBytes else {
+            return false
+        }
+        guard allScripts[idx].normalizedPackaging != nextPackaging else {
+            if immediateDiskWrite && diskSaveTask != nil {
+                persistScripts(immediateDiskWrite: true)
+            }
+            return true
+        }
+
+        var folderChanged = false
+        if let fid = candidate.folderID, !validFolderIDs.contains(fid) {
+            candidate.folderID = nil
+            folderChanged = true
+        }
+        candidate.updatedAt = DanteScript.nextMonotonicTimestamp(after: candidate.syncTimestamp)
+        allScripts[idx] = candidate
+
+        // Fast path (`COR-5`, `PERF-3`): update visible `scripts` and `variantGroupIndex` in place
+        // when the script already leads its pinned/unpinned partition and folder didn't change.
+        let visibleIdx = scripts.firstIndex(where: { $0.id == scriptID })
+        let needsResort: Bool = {
+            guard let vIdx = visibleIdx else { return true }
+            if vIdx == 0 { return false }
+            let prev = scripts[vIdx - 1]
+            return prev.isPinned == candidate.isPinned
+        }()
+        if needsResort || folderChanged {
+            allScripts = ScriptLibraryPersistence.sorted(allScripts)
+            refreshDerivedVisibleScripts()
+        } else if let visibleIdx {
+            scripts[visibleIdx] = candidate
+            if let groupID = ScriptLanguageVariants.validatedGroupID(candidate.linkedVariantGroupID),
+               var bucket = variantGroupIndex[groupID],
+               let bucketIdx = bucket.firstIndex(where: { $0.id == candidate.id }) {
+                bucket[bucketIdx] = candidate
+                variantGroupIndex[groupID] = bucket
+            }
+        } else {
+            refreshDerivedVisibleScripts()
+        }
+
+        persistScripts(immediateDiskWrite: immediateDiskWrite || !notifyService)
+
+        if let oldAssetID = previousAssetID, oldAssetID != nextPackaging?.thumbnailAssetID {
+            let stillReferenced = ScriptSyncCoordinator.referencedThumbnailIDs(
+                in: allScripts,
+                includeRecentlyDeleted: true
+            ).contains(oldAssetID)
+            if !stillReferenced {
+                pruneUnreferencedThumbnails(
+                    immediatePurgeIDs: [oldAssetID],
+                    enqueueCloudDelete: true
+                )
+            }
+        }
+
+        scheduleSync()
+        scheduleLANBroadcast()
+        return true
+    }
+
+    private func pruneUnreferencedThumbnails(
+        immediatePurgeIDs: Set<String>,
+        enqueueCloudDelete: Bool
+    ) {
+        let liveKeeping = ScriptSyncCoordinator.referencedThumbnailIDs(
+            in: allScripts,
+            includeRecentlyDeleted: true
+        )
+        let unreferencedImmediate = immediatePurgeIDs.subtracting(liveKeeping)
+        if enqueueCloudDelete && !unreferencedImmediate.isEmpty {
+            syncCoordinator.enqueueCloudThumbnailDeletes(unreferencedImmediate)
+        }
+        pendingImmediateThumbnailPurges.formUnion(unreferencedImmediate)
+        guard thumbnailPruneTask == nil else { return }
+        thumbnailPruneTask = Task { @MainActor [weak self] in
+            defer { self?.thumbnailPruneTask = nil }
+            while let self {
+                let keepingNow = ScriptSyncCoordinator.referencedThumbnailIDs(
+                    in: self.allScripts,
+                    includeRecentlyDeleted: true
+                )
+                let batchPurges = self.pendingImmediateThumbnailPurges.subtracting(keepingNow)
+                self.pendingImmediateThumbnailPurges.removeAll()
+                _ = await self.thumbnailStore.pruneUnreferencedAssets(
+                    keeping: keepingNow,
+                    immediatePurgeIDs: batchPurges
+                )
+                if self.pendingImmediateThumbnailPurges.isEmpty {
+                    break
+                }
+            }
+        }
+    }
+
     /// Final speech may arrive after navigation; never write it into a different or edited page.
     @discardableResult
     func updateDictatedPage(scriptID: UUID, page: Int, replacing expectedPages: [String], with text: String) -> Bool {
@@ -1440,6 +1792,7 @@ final class ScriptLibraryStore {
     }
 
     func deleteScript(id: UUID) {
+        thumbnailAttachGenerationByScriptID[id, default: 0] &+= 1
         guard let deletedSnapshot = ScriptTrashOperations.softDelete(id: id, in: &allScripts) else {
             return
         }
@@ -1497,6 +1850,10 @@ final class ScriptLibraryStore {
     }
 
     func permanentlyDeleteScript(id: UUID) {
+        thumbnailAttachGenerationByScriptID[id, default: 0] &+= 1
+        let purgedAssetID = allScripts
+            .first(where: { $0.id == id && !$0.isPermanentlyDeleted })?
+            .normalizedPackaging?.thumbnailAssetID
         let purged = ScriptTrashOperations.permanentlyDelete(ids: [id], in: &allScripts)
         guard !purged.isEmpty else { return }
         if deletedLinkedFileHints.removeValue(forKey: id) != nil {
@@ -1504,6 +1861,12 @@ final class ScriptLibraryStore {
         }
         refreshDerivedVisibleScripts()
         flushPendingLibrarySave()
+        if let purgedAssetID {
+            pruneUnreferencedThumbnails(
+                immediatePurgeIDs: [purgedAssetID],
+                enqueueCloudDelete: true
+            )
+        }
         if notifyService || rehearsalDirectoryURL != nil {
             RehearsalSessionStore.purgeInBackground(
                 scriptIDs: purged,
@@ -1517,6 +1880,13 @@ final class ScriptLibraryStore {
     func emptyRecentlyDeleted() {
         let ids = Set(recentlyDeletedScripts.map(\.id))
         guard !ids.isEmpty else { return }
+        for id in ids {
+            thumbnailAttachGenerationByScriptID[id, default: 0] &+= 1
+        }
+        let candidateAssets = Set(allScripts.compactMap { script -> String? in
+            guard ids.contains(script.id), !script.isPermanentlyDeleted else { return nil }
+            return script.normalizedPackaging?.thumbnailAssetID
+        })
         let purged = ScriptTrashOperations.permanentlyDelete(ids: ids, in: &allScripts)
         guard !purged.isEmpty else { return }
         var hintsChanged = false
@@ -1530,6 +1900,12 @@ final class ScriptLibraryStore {
         }
         refreshDerivedVisibleScripts()
         flushPendingLibrarySave()
+        if !candidateAssets.isEmpty {
+            pruneUnreferencedThumbnails(
+                immediatePurgeIDs: candidateAssets,
+                enqueueCloudDelete: true
+            )
+        }
         if notifyService || rehearsalDirectoryURL != nil {
             RehearsalSessionStore.purgeInBackground(
                 scriptIDs: purged,

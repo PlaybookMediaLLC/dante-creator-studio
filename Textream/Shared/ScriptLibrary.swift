@@ -322,6 +322,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
     var hookVariants: [String]
     var activeHookVariantIndex: Int
     var purgedAt: Date?
+    var packaging: ScriptPackaging?
 
     nonisolated static let maxTagsCount = 20
     nonisolated static let maxTagLength = 40
@@ -346,7 +347,8 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         linkedVariantGroupID: UUID? = nil,
         hookVariants: [String] = [],
         activeHookVariantIndex: Int = 0,
-        purgedAt: Date? = nil
+        purgedAt: Date? = nil,
+        packaging: ScriptPackaging? = nil
     ) {
         self.id = id
         self.purgedAt = purgedAt
@@ -367,6 +369,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
             self.linkedVariantGroupID = nil
             self.hookVariants = []
             self.activeHookVariantIndex = 0
+            self.packaging = nil
         } else {
             self.title = title
             self.pages = pages.isEmpty ? [""] : pages
@@ -384,6 +387,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
             self.linkedVariantGroupID = ScriptLanguageVariants.validatedGroupID(linkedVariantGroupID)
             self.hookVariants = hookVariants
             self.activeHookVariantIndex = Self.clampedHookVariantIndex(activeHookVariantIndex, count: hookVariants.count)
+            self.packaging = packaging.flatMap { $0.isCompletelyEmpty ? nil : $0 }
         }
     }
 
@@ -394,6 +398,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         case localeIdentifier, speakerVoiceAssignments
         case linkedVariantGroupID
         case hookVariants, activeHookVariantIndex
+        case packaging
     }
 
     /// Opt-in `CodingUserInfoKey` set by `StudioRemoteCodec.makeDecoder()` so untrusted LAN frames
@@ -423,6 +428,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         let localeIdentifier = try? container.decodeIfPresent(String.self, forKey: .localeIdentifier)
         let speakerVoiceAssignments = try? container.decodeIfPresent([String: SpeakerVoiceAssignment].self, forKey: .speakerVoiceAssignments)
         let linkedVariantGroupID = try? container.decodeIfPresent(UUID.self, forKey: .linkedVariantGroupID)
+        let packaging = try? container.decodeIfPresent(ScriptPackaging.self, forKey: .packaging)
 
         // Bound BOTH stored strings and total visited JSON elements so malformed/non-string
         // arrays (e.g. `[0, 0, ...]`) cannot cause O(n) CPU amplification during decode.
@@ -448,6 +454,11 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
         }
         let activeHookVariantIndex = (try? container.decodeIfPresent(Int.self, forKey: .activeHookVariantIndex)) ?? 0
 
+        let allowPackagingOverflowSentinel: Bool = {
+            guard let key = ScriptPackaging.allowPackagingOverflowSentinelKey else { return false }
+            return (decoder.userInfo[key] as? Bool) == true
+        }()
+
         self.init(
             id: id,
             title: title,
@@ -466,8 +477,41 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
             linkedVariantGroupID: linkedVariantGroupID,
             hookVariants: hookVariants,
             activeHookVariantIndex: activeHookVariantIndex,
-            purgedAt: purgedAt
+            purgedAt: purgedAt,
+            packaging: packaging
         )
+        if allowPackagingOverflowSentinel, purgedAt == nil, let rawPackaging = packaging {
+            self.packaging = rawPackaging
+        }
+    }
+
+    nonisolated func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(title, forKey: .title)
+        try container.encode(pages, forKey: .pages)
+        try container.encodeIfPresent(presetID, forKey: .presetID)
+        try container.encode(targetWPM, forKey: .targetWPM)
+        try container.encode(isPinned, forKey: .isPinned)
+        try container.encode(createdAt, forKey: .createdAt)
+        try container.encode(updatedAt, forKey: .updatedAt)
+        try container.encodeIfPresent(deletedAt, forKey: .deletedAt)
+        try container.encodeIfPresent(purgedAt, forKey: .purgedAt)
+        try container.encodeIfPresent(folderID, forKey: .folderID)
+        try container.encode(tags, forKey: .tags)
+        try container.encode(pageTitles, forKey: .pageTitles)
+        try container.encodeIfPresent(localeIdentifier, forKey: .localeIdentifier)
+        try container.encodeIfPresent(speakerVoiceAssignments, forKey: .speakerVoiceAssignments)
+        try container.encodeIfPresent(linkedVariantGroupID, forKey: .linkedVariantGroupID)
+        try container.encode(hookVariants, forKey: .hookVariants)
+        try container.encode(activeHookVariantIndex, forKey: .activeHookVariantIndex)
+        try container.encodeIfPresent(normalizedPackaging, forKey: .packaging)
+    }
+
+    /// Returns sanitized, non-empty packaging metadata (or `nil` when empty or permanently purged) (`#44` COR-1).
+    nonisolated var normalizedPackaging: ScriptPackaging? {
+        guard purgedAt == nil else { return nil }
+        return packaging?.normalizedOrNil()
     }
 
     nonisolated static func clampedHookVariantIndex(_ index: Int, count: Int) -> Int {
@@ -516,7 +560,8 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
                 }
             }
         }
-        return titleBytes + pageBytes + hookBytes + tagBytes + pageTitleBytes + localeBytes + groupBytes + assignmentsBytes
+        let packagingBytes = normalizedPackaging?.estimatedUTF8Bytes ?? 0
+        return titleBytes + pageBytes + hookBytes + tagBytes + pageTitleBytes + localeBytes + groupBytes + assignmentsBytes + packagingBytes
     }
 
     nonisolated var hasPlayableContent: Bool {
@@ -625,7 +670,8 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
               speakerVoiceAssignments == other.speakerVoiceAssignments,
               linkedVariantGroupID == other.linkedVariantGroupID,
               hookVariants == other.hookVariants,
-              clampedActiveHookVariantIndex == other.clampedActiveHookVariantIndex else {
+              clampedActiveHookVariantIndex == other.clampedActiveHookVariantIndex,
+              normalizedPackaging == other.normalizedPackaging else {
             return false
         }
         let tol = Self.syncDateToleranceSeconds
@@ -661,7 +707,7 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
 
     /// Canonical tie-breaker and content-digest key ensuring `DanteScript.merge(local: a, remote: b)`
     /// and `SyncedScriptFingerprint` stay strictly deterministic and in parity across all synced fields.
-    /// Preserves exact legacy digest for hookless standalone scripts so upgrades never trigger full-library CloudKit push storms.
+    /// Preserves exact legacy digest for hookless/unpackaged standalone scripts so upgrades never trigger full-library CloudKit push storms.
     nonisolated var canonicalTieBreakerKey: String {
         let joinedPages = pages.joined(separator: "\u{1F}")
         let joinedTags = tags.joined(separator: "\u{1F}")
@@ -688,9 +734,16 @@ nonisolated struct DanteScript: Identifiable, Codable, Equatable, Sendable {
             let millis = Int64((purgedAt.timeIntervalSince1970 * 1000).rounded())
             base += "\u{1E}pg:\(millis)"
         }
-        guard !hookVariants.isEmpty else { return base }
-        let joinedHooks = hookVariants.joined(separator: "\u{1F}")
-        return "\(base)\u{1E}\(joinedHooks)\u{1E}\(clampedActiveHookVariantIndex)"
+        if !hookVariants.isEmpty {
+            let joinedHooks = hookVariants.joined(separator: "\u{1F}")
+            base += "\u{1E}\(joinedHooks)\u{1E}\(clampedActiveHookVariantIndex)"
+        }
+        // Omit packaging suffix when nil so pre-upgrade SyncedScriptFingerprint baselines stay byte-identical,
+        // and append strictly AFTER hookVariants so packaged copies always win equal-timestamp tie-breaks against v1.16 (`#44` COR-1).
+        if let pkg = normalizedPackaging {
+            base += "\u{1E}pkg:\(pkg.canonicalKey)"
+        }
+        return base
     }
 
     /// Resolves a single-script LWW conflict between two snapshots of the same script ID.
@@ -1153,6 +1206,16 @@ nonisolated struct ScriptLibraryPersistence: Sendable {
                 if !script.tags.isEmpty,
                    script.tags.contains(where: { $0.localizedCaseInsensitiveContains(trimmedQuery) }) {
                     return true
+                }
+                if let packaging = script.normalizedPackaging {
+                    if !packaging.workingTitles.isEmpty,
+                       packaging.workingTitles.contains(where: { !$0.isEmpty && $0.localizedCaseInsensitiveContains(trimmedQuery) }) {
+                        return true
+                    }
+                    if !packaging.viewerPromise.isEmpty,
+                       packaging.viewerPromise.localizedCaseInsensitiveContains(trimmedQuery) {
+                        return true
+                    }
                 }
                 return false
             }
