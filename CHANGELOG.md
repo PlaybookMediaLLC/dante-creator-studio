@@ -1,3 +1,15 @@
+# [1.20.0](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.19.0...v1.20.0) (2026-12-05)
+
+
+### Bug Fixes
+
+* **updates:** check for updates automatically on launch and surface floating update card ([#154](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/154)) ([94aa132](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/94aa132ffcb20b87374cd3eaf76d3410366c77cd))
+
+
+### Features
+
+* **pre-production:** attached title & thumbnail scratchpad per script ([#44](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/44)) ([#150](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/150)) ([2132ca9](https://github.com/PlaybookMediaLLC/dante-creator-studio/commit/2132ca9245f6b59adea364c46f433497e40d6efe))
+
 # [1.19.0](https://github.com/PlaybookMediaLLC/dante-creator-studio/compare/v1.18.0...v1.19.0) (2026-12-05)
 
 
