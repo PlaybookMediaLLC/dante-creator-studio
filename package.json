@@ -15,6 +15,13 @@
     "guardrails": "python3 -B tooling/guardrails/cli.py all",
     "guardrails:fast": "python3 -B tooling/guardrails/cli.py all --fast",
     "guardrails:static": "python3 -B tooling/guardrails/cli.py static",
+    "guardrails:registry": "python3 -B tooling/guardrails/cli.py registry",
+    "guardrails:arch": "python3 -B tooling/guardrails/cli.py arch",
+    "guardrails:formal": "python3 -B tooling/guardrails/cli.py formal --require-tlc",
+    "guardrails:impact": "python3 -B tooling/guardrails/cli.py impact --base-ref origin/master",
+    "guardrails:mutate": "python3 -B tooling/guardrails/cli.py mutate",
+    "guardrails:integrity": "python3 -B tooling/guardrails/cli.py integrity --base-ref origin/master",
+    "guardrails:dashboard": "python3 -B tooling/guardrails/cli.py dashboard",
     "guardrails:perf": "npm --prefix web run build && python3 -B tooling/guardrails/cli.py web-budgets && npm --prefix web run test",
     "guardrails:e2e": "python3 -B tooling/guardrails/cli.py e2e --with-perf",
     "guardrails:install-hooks": "bash scripts/install-git-hooks.sh"

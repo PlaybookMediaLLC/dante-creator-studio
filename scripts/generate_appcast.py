@@ -88,7 +88,15 @@ def is_valid_ed25519_signature(raw: str | None) -> bool:
 
 def _has_unsafe_path_traversal(raw_path: str) -> bool:
     lowered = raw_path.lower()
-    if "\\" in raw_path or "%2e" in lowered or "%2f" in lowered or "%5c" in lowered:
+    if (
+        "\\" in raw_path
+        or "%2e" in lowered
+        or "%2f" in lowered
+        or "%5c" in lowered
+        or "%252e" in lowered
+        or "%252f" in lowered
+        or "%255c" in lowered
+    ):
         return True
     for candidate in (raw_path, unquote(raw_path)):
         if "\\" in candidate:
@@ -106,22 +114,32 @@ def is_allowed_https_url(
 ) -> bool:
     if not raw or not raw.strip():
         return False
-    parsed = urlparse(raw.strip())
+    trimmed = raw.strip()
+    if any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in trimmed):
+        return False
+    try:
+        parsed = urlparse(trimmed)
+        port = parsed.port
+    except ValueError:
+        return False
     if parsed.scheme.lower() != "https":
         return False
     if parsed.username or parsed.password:
         return False
-    if parsed.port not in (None, 443):
+    if port not in (None, 443):
         return False
     host = (parsed.hostname or "").lower()
     if host not in allowed_hosts:
         return False
     if _has_unsafe_path_traversal(parsed.path):
         return False
-    normalized_path = posixpath.normpath(parsed.path or "/")
+    collapsed_path = re.sub(r"/+", "/", parsed.path or "/")
+    normalized_path = posixpath.normpath(collapsed_path)
     if parsed.path.endswith("/") and not normalized_path.endswith("/"):
         normalized_path += "/"
     if host == "github.com" and not normalized_path.startswith(GITHUB_REPO_PREFIXES):
+        return False
+    if host == "creators.usedante.app" and normalized_path.rstrip("/").lower() == "/appcast.xml":
         return False
     return True
 
@@ -141,7 +159,7 @@ def is_allowed_release_notes_url(raw: str | None) -> bool:
 
 
 INTERNAL_CHANGELOG_SCOPES = frozenset({
-    "build", "chore", "ci", "deps", "docs", "ios", "release", "sync", "test", "tests", "web",
+    "build", "chore", "ci", "deps", "docs", "guardrails", "ios", "release", "sync", "test", "tests", "tooling", "web",
 })
 UNRELEASED_MAC_CLAIMS_RE = re.compile(r"\b(?:iOS|iPhone|iPad|App Store|iCloud|CloudKit)\b", re.IGNORECASE)
 SCOPE_PREFIX_RE = re.compile(r"^\*\*([^*:]+):\*\*")
@@ -202,8 +220,10 @@ def _clean_heading_text(raw: str) -> str:
 
 def _is_public_mac_entry(raw: str) -> bool:
     scope_match = SCOPE_PREFIX_RE.match(raw)
-    if scope_match and scope_match.group(1).strip().lower() in INTERNAL_CHANGELOG_SCOPES:
-        return False
+    if scope_match:
+        parts = [p.strip().lower() for p in scope_match.group(1).split(",") if p.strip()]
+        if parts and all(p in INTERNAL_CHANGELOG_SCOPES for p in parts):
+            return False
     return not UNRELEASED_MAC_CLAIMS_RE.search(_clean_changelog_entry(raw))
 
 
@@ -421,7 +441,7 @@ def _extract_valid_previous_items(
     exclude_versions: set[str],
     limit: int,
 ) -> list[ET.Element]:
-    if limit <= 0:
+    if limit <= 0 or len(previous_xml.encode("utf-8")) > MAX_APPCAST_BYTES:
         return []
     try:
         _reject_dtd_or_entities(previous_xml)
@@ -552,6 +572,7 @@ def validate_appcast_xml(xml_text: str, *, expected_archive_size: int | None = N
         raise ValueError("Appcast contains zero <item> elements")
 
     parsed_items: list[dict[str, str]] = []
+    seen_builds: set[str] = set()
     for index, item in enumerate(items):
         enclosure = item.find("enclosure")
         if enclosure is None:
@@ -576,6 +597,9 @@ def validate_appcast_xml(xml_text: str, *, expected_archive_size: int | None = N
             )
         if not BUILD_NUMBER_RE.match(build):
             raise ValueError(f"Item #{index} has invalid sparkle:version: {build!r}")
+        if build in seen_builds:
+            raise ValueError(f"Item #{index} has duplicate sparkle:version build number: {build!r}")
+        seen_builds.add(build)
         if not SEMVER_RE.match(short):
             raise ValueError(f"Item #{index} has invalid sparkle:shortVersionString: {short!r}")
         parsed_items.append({

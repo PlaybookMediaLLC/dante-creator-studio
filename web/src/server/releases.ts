@@ -1,10 +1,11 @@
 import { createServerFn } from '@tanstack/react-start'
 import { FALLBACK_RELEASE, SITE, type ReleaseInfo } from '../data/site'
+import { parseAllowedGitHubDownloadUrl, readBoundedText } from './urlPolicy'
 
 interface GitHubAsset {
-  name: string
-  browser_download_url: string
-  size: number
+  name?: string
+  browser_download_url?: string
+  size?: number
 }
 
 interface GitHubReleaseResponse {
@@ -13,15 +14,11 @@ interface GitHubReleaseResponse {
   assets?: GitHubAsset[]
 }
 
-const ALLOWED_DOWNLOAD_HOSTS = new Set([
-  'github.com',
-  'objects.githubusercontent.com',
-  'release-assets.githubusercontent.com',
-])
-
 const SUCCESS_CACHE_TTL_MS = 10 * 60 * 1000
 const FAILURE_BACKOFF_TTL_MS = 60 * 1000
 const FETCH_TIMEOUT_MS = 1500
+const MAX_RELEASE_JSON_BYTES = 512 * 1024
+const SEMVER_TAG_RE = /^v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/
 
 let cachedRelease: { value: ReleaseInfo; expiresAt: number } | null = null
 let inflightFetch: Promise<ReleaseInfo> | null = null
@@ -31,20 +28,9 @@ export function _resetReleaseCacheForTests() {
   inflightFetch = null
 }
 
+/** Single-parse URL sanitizer delegating strictly to canonical urlPolicy.ts (ADR-001). */
 export function sanitizeGitHubUrl(raw: string | undefined, fallback: string): string {
-  if (!raw) return fallback
-  try {
-    const parsed = new URL(raw)
-    if (
-      parsed.protocol === 'https:' &&
-      ALLOWED_DOWNLOAD_HOSTS.has(parsed.hostname.toLowerCase())
-    ) {
-      return parsed.toString()
-    }
-  } catch {
-    // Fall through to safe fallback
-  }
-  return fallback
+  return parseAllowedGitHubDownloadUrl(raw) ?? fallback
 }
 
 export function formatMegabytes(bytes: number): string {
@@ -55,21 +41,26 @@ export function formatMegabytes(bytes: number): string {
 }
 
 export function mapGitHubRelease(payload: GitHubReleaseResponse): ReleaseInfo {
-  const rawTag = payload.tag_name?.trim()
-  const safeTag = rawTag && /^v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(rawTag)
+  const rawTag = typeof payload.tag_name === 'string' ? payload.tag_name.trim() : undefined
+  const safeTag = rawTag && SEMVER_TAG_RE.test(rawTag)
     ? rawTag
     : FALLBACK_RELEASE.tag
   const version = safeTag.replace(/^v/i, '')
-  const dmgAsset = payload.assets?.find((asset) =>
-    asset.name.toLowerCase().endsWith('.dmg'),
+  const assets = Array.isArray(payload.assets) ? payload.assets : []
+  const dmgAsset = assets.find(
+    (asset) => typeof asset?.name === 'string' && asset.name.toLowerCase().endsWith('.dmg'),
   )
 
   const releaseUrl = sanitizeGitHubUrl(
-    payload.html_url,
+    typeof payload.html_url === 'string' ? payload.html_url : undefined,
     FALLBACK_RELEASE.releaseUrl,
   )
   const dmgUrl = sanitizeGitHubUrl(
-    dmgAsset?.browser_download_url ?? payload.html_url,
+    typeof dmgAsset?.browser_download_url === 'string'
+      ? dmgAsset.browser_download_url
+      : typeof payload.html_url === 'string'
+        ? payload.html_url
+        : undefined,
     FALLBACK_RELEASE.dmgUrl,
   )
 
@@ -78,8 +69,20 @@ export function mapGitHubRelease(payload: GitHubReleaseResponse): ReleaseInfo {
     tag: safeTag,
     releaseUrl,
     dmgUrl,
-    sizeLabel: dmgAsset ? formatMegabytes(dmgAsset.size) : FALLBACK_RELEASE.sizeLabel,
+    sizeLabel: typeof dmgAsset?.size === 'number' ? formatMegabytes(dmgAsset.size) : FALLBACK_RELEASE.sizeLabel,
   }
+}
+
+function isValidReleasePayload(payload: unknown): payload is GitHubReleaseResponse {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return false
+  }
+  const obj = payload as GitHubReleaseResponse
+  if (obj.assets !== undefined && !Array.isArray(obj.assets)) {
+    return false
+  }
+  const tag = obj.tag_name
+  return typeof tag === 'string' && SEMVER_TAG_RE.test(tag.trim())
 }
 
 export async function fetchLatestRelease(
@@ -108,6 +111,7 @@ export async function fetchLatestRelease(
           Accept: 'application/vnd.github+json',
           'User-Agent': 'dante-for-creators-web/1.0',
         },
+        redirect: 'manual',
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         cf: {
           cacheEverything: true,
@@ -121,6 +125,7 @@ export async function fetchLatestRelease(
       )
 
       if (!response.ok) {
+        await response.body?.cancel().catch(() => {})
         cachedRelease = {
           value: staleValue,
           expiresAt: Date.now() + FAILURE_BACKOFF_TTL_MS,
@@ -128,8 +133,23 @@ export async function fetchLatestRelease(
         return staleValue
       }
 
-      const payload = (await response.json()) as GitHubReleaseResponse
-      const mapped = mapGitHubRelease(payload)
+      const rawText = await readBoundedText(response, MAX_RELEASE_JSON_BYTES)
+      if (!rawText) {
+        cachedRelease = {
+          value: staleValue,
+          expiresAt: Date.now() + FAILURE_BACKOFF_TTL_MS,
+        }
+        return staleValue
+      }
+      const parsed: unknown = JSON.parse(rawText)
+      if (!isValidReleasePayload(parsed)) {
+        cachedRelease = {
+          value: staleValue,
+          expiresAt: Date.now() + FAILURE_BACKOFF_TTL_MS,
+        }
+        return staleValue
+      }
+      const mapped = mapGitHubRelease(parsed)
       cachedRelease = {
         value: mapped,
         expiresAt: Date.now() + SUCCESS_CACHE_TTL_MS,

@@ -1,7 +1,7 @@
 import { createRouter, Link } from '@tanstack/react-router'
 import { routeTree } from './routeTree.gen'
 
-function NotFoundPage() {
+export function NotFoundPage() {
   return (
     <section className="band">
       <title>Page Not Found — Dante for Creators</title>

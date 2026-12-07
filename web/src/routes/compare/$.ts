@@ -5,7 +5,11 @@ import { createFileRoute } from '@tanstack/react-router'
 const redirectHome = () =>
   new Response(null, {
     status: 301,
-    headers: { Location: '/', 'Cache-Control': 'public, max-age=86400' },
+    headers: {
+      Location: '/',
+      'Cache-Control': 'public, max-age=86400',
+      'X-Content-Type-Options': 'nosniff',
+    },
   })
 
 export const Route = createFileRoute('/compare/$')({

@@ -26,15 +26,37 @@ const SCOPE = /^\*\*([^*:]+):\*\*/
  * Commit scopes that describe build, CI, website, or in-development iPhone &
  * iPad work rather than changes Mac users can see.
  */
-const INTERNAL_SCOPES = new Set(['build', 'chore', 'ci', 'deps', 'docs', 'ios', 'release', 'sync', 'test', 'tests', 'web'])
+const INTERNAL_SCOPES = new Set([
+  'build',
+  'chore',
+  'ci',
+  'deps',
+  'docs',
+  'guardrails',
+  'ios',
+  'release',
+  'sync',
+  'test',
+  'tests',
+  'tooling',
+  'web',
+])
 
 /** Work that is not shipping yet (see ROADMAP_ITEMS) must never read as released. */
 const UNRELEASED_CLAIMS = /\b(iOS|iPhone|iPad|App Store|iCloud|CloudKit)\b/i
 
 /** True when a raw semantic-release bullet describes a user-facing Mac change. */
 export function isPublicEntry(raw: string): boolean {
-  const scope = SCOPE.exec(raw)?.[1]?.trim().toLowerCase()
-  if (scope && INTERNAL_SCOPES.has(scope)) return false
+  const rawScope = SCOPE.exec(raw)?.[1]?.trim().toLowerCase()
+  if (rawScope) {
+    const parts = rawScope
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (parts.length > 0 && parts.every((part) => INTERNAL_SCOPES.has(part))) {
+      return false
+    }
+  }
   return !UNRELEASED_CLAIMS.test(cleanEntry(raw))
 }
 

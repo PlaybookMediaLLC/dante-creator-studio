@@ -1,0 +1,23 @@
+# Protected Verification Infrastructure, Architectural Laws & Trust Boundaries (`ADR-012`)
+#
+# Changes to any file listed below require explicit repository owner review and
+# cannot be self-approved by automated coding agents.
+
+/AGENTS.md @PlaybookMediaLLC/maintainers
+/CLAUDE.md @PlaybookMediaLLC/maintainers
+/.github/CODEOWNERS @PlaybookMediaLLC/maintainers
+/.github/workflows/ @PlaybookMediaLLC/maintainers
+/tooling/guardrails/ @PlaybookMediaLLC/maintainers
+/tooling/pr-video-evidence/ @PlaybookMediaLLC/maintainers
+/verification/ @PlaybookMediaLLC/maintainers
+/docs/adr/ @PlaybookMediaLLC/maintainers
+/benchmarks/speech-tracking/run.go @PlaybookMediaLLC/maintainers
+/benchmarks/speech-tracking/Sources/ @PlaybookMediaLLC/maintainers
+/benchmarks/desktop/run.go @PlaybookMediaLLC/maintainers
+/scripts/verify_bundle_compliance.py @PlaybookMediaLLC/maintainers
+/scripts/verify_synthesis_catalog_sync.py @PlaybookMediaLLC/maintainers
+/scripts/generate_appcast.py @PlaybookMediaLLC/maintainers
+/Textream/build.sh @PlaybookMediaLLC/maintainers
+/Textream/**/*.entitlements @PlaybookMediaLLC/maintainers
+/Textream/**/PrivacyInfo.xcprivacy @PlaybookMediaLLC/maintainers
+/web/src/server/urlPolicy.ts @PlaybookMediaLLC/maintainers

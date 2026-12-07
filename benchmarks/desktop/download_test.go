@@ -193,3 +193,54 @@ func TestDownloadWithRetryFailsFastOn403_404AndChecksumMismatch(t *testing.T) {
 		t.Fatalf("expected initialDelay clamped to 30s, got %v", sleeps)
 	}
 }
+
+func TestCompareFailsOnDroppedOrWeakenedGatedMetric(t *testing.T) {
+	base := Report{
+		Metrics: map[string]*Metric{
+			"layout_ms": {Median: 10.0, MAD: 0.2, Lower: true, Gate: true},
+			"info_kb":   {Median: 100.0, MAD: 1.0, Lower: true, Gate: false},
+		},
+	}
+
+	// Dropping or renaming a gated metric must fail closed.
+	curMissing := Report{
+		Metrics: map[string]*Metric{
+			"info_kb": {Median: 100.0, MAD: 1.0, Lower: true, Gate: false},
+		},
+	}
+	table, regressed := compare(base, curMissing)
+	if !regressed || !strings.Contains(table, "missing gated metric") {
+		t.Fatalf("expected missing gated metric to fail compare, regressed=%v table=%s", regressed, table)
+	}
+
+	// Flipping cur.Gate = false while base.Gate = true must still fail on regression.
+	curWeakened := Report{
+		Metrics: map[string]*Metric{
+			"layout_ms": {Median: 20.0, MAD: 0.2, Lower: true, Gate: false},
+			"info_kb":   {Median: 100.0, MAD: 1.0, Lower: true, Gate: false},
+		},
+	}
+	table2, regressed2 := compare(base, curWeakened)
+	if !regressed2 || !strings.Contains(table2, "❌ regression") {
+		t.Fatalf("expected base-gated regression to fail even when cur.Gate=false, regressed=%v table=%s", regressed2, table2)
+	}
+
+	// Null/nil baseline metric entry must not panic even when present in cur.
+	baseWithNil := Report{
+		Metrics: map[string]*Metric{
+			"null_metric": nil,
+			"info_kb":     {Median: 100.0, MAD: 1.0, Lower: true, Gate: false},
+		},
+	}
+	curWithVal := Report{
+		Metrics: map[string]*Metric{
+			"null_metric": {Median: 5.0, MAD: 0.1, Lower: true, Gate: true},
+			"info_kb":     {Median: 100.0, MAD: 1.0, Lower: true, Gate: false},
+		},
+	}
+	_, regressed3 := compare(baseWithNil, curWithVal)
+	if regressed3 {
+		t.Fatalf("expected nil baseline metric to be skipped without panic or regression")
+	}
+}
+

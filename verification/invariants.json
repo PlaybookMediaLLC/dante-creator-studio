@@ -1,0 +1,298 @@
+{
+  "schema_version": 1,
+  "invariants": [
+    {
+      "id": "INV-01",
+      "title": "HTTPS Allowlist & Anti-SSRF/Traversal Boundary",
+      "statement": "All Sparkle appcast URLs, GitHub release download URLs, release-notes links, and web article imports MUST enforce HTTPS port 443, disallow userinfo/credentials, reject path traversal (including encoded %2e/%2f/%5c), and restrict hosts/repo prefixes via canonical allowlists.",
+      "enforcement_layers": ["domain", "server_boundary", "static_architecture", "ci"],
+      "golden_paths": ["GP-03", "GP-09"],
+      "formal_spec_ref": "SPEC-APPCAST-CACHE",
+      "positive_verification": [
+        "web/tests/appcast.test.ts",
+        "web/tests/golden_paths_properties.test.ts",
+        "tests/test_appcast_generator.py",
+        "tests/test_security_fuzz_and_migration.py"
+      ],
+      "negative_verification": [
+        "web/tests/appcast.test.ts",
+        "web/tests/golden_paths_properties.test.ts",
+        "tests/test_appcast_generator.py",
+        "tests/test_security_fuzz_and_migration.py"
+      ],
+      "bypass_proof": "Validated directly on server functions (`urlPolicy.ts`, `appcast.ts`, `releases.ts`) and Python generator (`generate_appcast.py`) without UI involvement."
+    },
+    {
+      "id": "INV-02",
+      "title": "Appcast XML Integrity, Ed25519 Signature & Anti-XXE/XSS",
+      "statement": "No Sparkle appcast XML payload may be served or emitted if it exceeds 256 KiB UTF-8, contains DOCTYPE/ENTITY/CDATA, lacks valid non-zero 64-byte Base64 Ed25519 signatures, shadows enclosure attributes, uses alternate namespace prefixes to smuggle unsafe releaseNotesLink, duplicates build numbers, or injects active scripts in descriptions.",
+      "enforcement_layers": ["domain", "server_boundary", "release_script", "ci"],
+      "golden_paths": ["GP-09"],
+      "formal_spec_ref": "SPEC-APPCAST-CACHE",
+      "positive_verification": [
+        "web/tests/appcast.test.ts",
+        "web/tests/golden_paths_properties.test.ts",
+        "tests/test_appcast_generator.py"
+      ],
+      "negative_verification": [
+        "web/tests/appcast.test.ts",
+        "web/tests/golden_paths_properties.test.ts",
+        "tests/test_appcast_generator.py",
+        "tests/test_security_fuzz_and_migration.py"
+      ],
+      "bypass_proof": "Verified via direct XML payload validation and HTTP route handler tests bypassing React UI."
+    },
+    {
+      "id": "INV-03",
+      "title": "Single-Flight Cache Coalescing & Stale-on-Error Resilience",
+      "statement": "Concurrent cold or TTL-expired requests to `fetchSparkleAppcast` and `fetchLatestRelease` MUST coalesce into at most 1 upstream network request (`inflightFetch`), never cache invalid payloads, enter 60s failure backoff on upstream error, and serve validated stale cache when available.",
+      "enforcement_layers": ["server_boundary", "formal_tla", "static_architecture"],
+      "golden_paths": ["GP-09"],
+      "formal_spec_ref": "SPEC-APPCAST-CACHE",
+      "positive_verification": [
+        "web/tests/golden_paths_properties.test.ts",
+        "web/tests/perf.test.ts",
+        "web/tests/site.test.tsx"
+      ],
+      "negative_verification": [
+        "verification/specs/tla/AppcastProxyCache_Buggy.tla",
+        "web/tests/golden_paths_properties.test.ts",
+        "tests/test_mutation_suite.py"
+      ],
+      "bypass_proof": "Verified by TLC model checking (`BoundedConcurrentUpstreamFetches`), 100-way concurrent Vitest stress tests, and mutation testing removing `inflightFetch`."
+    },
+    {
+      "id": "INV-04",
+      "title": "Public Changelog & Release Notes Internal-Scope Isolation",
+      "statement": "Internal commit scopes (including multi-scope tags such as `web,tooling`) and unreleased/roadmap claims (iOS, iPad, App Store, iCloud, CloudKit, Stream Deck, Handoff Pack) MUST never appear in shipping Mac website copy, `/changelog`, or Sparkle appcast release notes.",
+      "enforcement_layers": ["domain", "contract_parity", "ci"],
+      "golden_paths": ["GP-09", "GP-10"],
+      "formal_spec_ref": null,
+      "positive_verification": [
+        "web/tests/site.test.tsx",
+        "web/tests/routes.test.tsx",
+        "tests/test_appcast_generator.py",
+        "tests/test_security_fuzz_and_migration.py"
+      ],
+      "negative_verification": [
+        "web/tests/golden_paths_properties.test.ts",
+        "web/tests/routes.test.tsx",
+        "tests/test_security_fuzz_and_migration.py"
+      ],
+      "bypass_proof": "Cross-language contract test asserts exact scope-filtering parity between `web/src/data/changelog.ts` and `scripts/generate_appcast.py`."
+    },
+    {
+      "id": "INV-05",
+      "title": "Two-Tier LAN Authorization, Token/PIN Isolation & Lockout",
+      "statement": "Unauthenticated LAN WebSocket connections MUST NOT execute commands; `.webDirector` browser tokens MUST NEVER execute `.studioRemotePIN`-only library/sync/cue commands; disabling HTTP MUST immediately revoke active `.webDirector` sessions; failed PIN attempts MUST trigger lockout and rotation.",
+      "enforcement_layers": ["protocol", "server_boundary", "formal_tla"],
+      "golden_paths": ["GP-04"],
+      "formal_spec_ref": "SPEC-DIRECTOR-AUTH",
+      "positive_verification": [
+        "Textream/TextreamTests/StudioIntegrationsTests.swift",
+        "tooling/guardrails/e2e_and_perf.py"
+      ],
+      "negative_verification": [
+        "verification/specs/tla/DirectorAuthAndSession_Buggy.tla",
+        "Textream/TextreamTests/StudioIntegrationsTests.swift",
+        "tests/test_security_fuzz_and_migration.py"
+      ],
+      "bypass_proof": "Verified via direct WebSocket protocol tests bypassing the web UI plus TLC model checking."
+    },
+    {
+      "id": "INV-06",
+      "title": "Embedded Web Server XSS & Strict DOM Sink Hygiene",
+      "statement": "Embedded HTML/JS served by `BrowserServer.swift` and `DirectorServer.swift` MUST parse cleanly under `node --check`, contain zero dangerous DOM/eval sinks (`eval`, `new Function`, `document.write`, `outerHTML`, `insertAdjacentHTML`, dynamic `innerHTML`), and render adversarial script payloads inertly via `textContent`.",
+      "enforcement_layers": ["static_analysis", "playwright_e2e"],
+      "golden_paths": ["GP-04"],
+      "formal_spec_ref": "SPEC-DIRECTOR-AUTH",
+      "positive_verification": [
+        "tests/test_guardrails.py",
+        "tests/test_smart_text_fit.py",
+        "tooling/guardrails/e2e_and_perf.py"
+      ],
+      "negative_verification": [
+        "tests/test_guardrails.py",
+        "tests/test_smart_text_fit.py",
+        "tooling/guardrails/e2e_and_perf.py"
+      ],
+      "bypass_proof": "Playwright live WebSocket harnesses inject `<img src=x onerror=...>` directly over WS bypassing UI."
+    },
+    {
+      "id": "INV-07",
+      "title": "OBS Sync Loop-Freedom, Ownership & Fail-Closed Desktop Audio Gate",
+      "statement": "OBSSyncCoordinator MUST never enter an infinite Start/Stop feedback loop, MUST never stop an OBS recording not initiated by Dante, and MUST force desktop-audio safety fail-closed upon disconnect until `GetInputList` + `GetInputMute` audit completes.",
+      "enforcement_layers": ["domain", "formal_tla", "unit_tests"],
+      "golden_paths": ["GP-05"],
+      "formal_spec_ref": "SPEC-OBS-SYNC",
+      "positive_verification": [
+        "Textream/TextreamTests/StudioIntegrationsTests.swift"
+      ],
+      "negative_verification": [
+        "verification/specs/tla/OBSSyncStateMachine_Buggy.tla",
+        "Textream/TextreamTests/StudioIntegrationsTests.swift"
+      ],
+      "bypass_proof": "Verified via TLC 6-state model checking and mock WebSocket transport event injection."
+    },
+    {
+      "id": "INV-08",
+      "title": "Script Library Active Floor, Scrubbed Purge & Monotonic LWW Sync",
+      "statement": "Every local library retains at least 1 active script, permanently purged scripts scrub all content fields (`title`, `pages`, `tags`, `hooks`, `packaging`), and LWW sync merges are deterministic, commutative, and idempotent without stale resurrection within tombstone retention.",
+      "enforcement_layers": ["domain", "persistence", "formal_tla"],
+      "golden_paths": ["GP-02"],
+      "formal_spec_ref": "SPEC-SCRIPT-TRASH-SYNC",
+      "positive_verification": [
+        "Textream/TextreamTests/ScriptTrashTests.swift",
+        "Textream/TextreamTests/ScriptSyncTests.swift"
+      ],
+      "negative_verification": [
+        "verification/specs/tla/ScriptTrashAndSync_Buggy.tla",
+        "Textream/TextreamTests/ScriptTrashTests.swift"
+      ],
+      "bypass_proof": "Verified via TLC multi-device model checking and direct `DanteScript.merge`/`ScriptTrashOperations` tests."
+    },
+    {
+      "id": "INV-09",
+      "title": "Linked Local File Single-Watcher, No Remote Write-Back (S-6) & POSIX Safety",
+      "statement": "At most one file watcher is active (`activeWatcherCount <= 1`), remote CloudKit/LAN merges NEVER auto-write back to local linked files (`S-6`), and linked file reads/writes reject symlinks/FIFOs with `O_NOFOLLOW | O_NONBLOCK` and `0o600` sidecar permissions.",
+      "enforcement_layers": ["domain", "persistence"],
+      "golden_paths": ["GP-03"],
+      "formal_spec_ref": null,
+      "positive_verification": [
+        "Textream/TextreamTests/LocalFileSyncTests.swift",
+        "Textream/TextreamiOSTests/LocalFileSyncIOSTests.swift"
+      ],
+      "negative_verification": [
+        "Textream/TextreamTests/LocalFileSyncTests.swift",
+        "Textream/TextreamiOSTests/LocalFileSyncIOSTests.swift"
+      ],
+      "bypass_proof": "Verified directly against `LocalFileSyncCoordinator` and `LinkedFileIO` with symlinks, FIFOs, and simulated remote merges."
+    },
+    {
+      "id": "INV-10",
+      "title": "Smart Follow Monotonicity, Annotation Skip & Speech-Tracking Launch Bar",
+      "statement": "Speech alignment MUST skip bracket annotations and chapter headings cleanly, avoid spurious forward jumps on noise/silence, and pass all gating Layer A (30 seeds) and Layer B (real audio) cases in `benchmarks/speech-tracking`.",
+      "enforcement_layers": ["domain", "benchmark_gate"],
+      "golden_paths": ["GP-01"],
+      "formal_spec_ref": null,
+      "positive_verification": [
+        "Textream/TextreamTests/SmartRetakeTests.swift",
+        "Textream/TextreamiOSTests/PromptMatcherTests.swift",
+        "benchmarks/speech-tracking/run_test.go"
+      ],
+      "negative_verification": [
+        "Textream/TextreamTests/SmartRetakeTests.swift",
+        "benchmarks/speech-tracking/run_test.go"
+      ],
+      "bypass_proof": "Verified via deterministic replay of 30 synthetic seeds and real audio fixtures against shipping `PromptMatcher`."
+    },
+    {
+      "id": "INV-11",
+      "title": "Crash-Safe Take Persistence Ordering, Symlink Rejection & Valid NLE Exports",
+      "statement": "Take saves write sidecar atomically before `index.json` (deletes reverse order), reject symlinks and >16 MiB indices, guard future schema versions read-only, and export valid SRT/VTT/FCPXML/EDL/CSV/Premiere JSON free of CSV formula injection.",
+      "enforcement_layers": ["persistence", "domain"],
+      "golden_paths": ["GP-07"],
+      "formal_spec_ref": null,
+      "positive_verification": [
+        "Textream/TextreamTests/TakeExportTests.swift",
+        "Textream/TextreamTests/RoughCutBuilderTests.swift",
+        "Textream/TextreamTests/EndToEndWorkflowGuardrailTests.swift"
+      ],
+      "negative_verification": [
+        "Textream/TextreamTests/TakeExportTests.swift",
+        "Textream/TextreamTests/RoughCutBuilderTests.swift"
+      ],
+      "bypass_proof": "Tested directly against `TakeHistoryPersistence` and exporter functions with corrupted JSON, symlinks, and formula payloads."
+    },
+    {
+      "id": "INV-12",
+      "title": "Strict Entitlements, App Sandbox, Privacy Manifest & Universal Binary Compliance",
+      "statement": "App Store entitlements MUST keep `com.apple.security.app-sandbox = true`; all builds forbid JIT/debug/dyld entitlements, require `NSPrivacyTracking = false`, require universal `arm64 + x86_64` binaries, enforce `REQUIRE_NOTARIZATION=1`, and keep Sparkle isolated from App Store builds.",
+      "enforcement_layers": ["static_analysis", "release_script", "ci"],
+      "golden_paths": ["GP-11"],
+      "formal_spec_ref": null,
+      "positive_verification": [
+        "tests/test_bundle_compliance.py",
+        "tests/test_release_signing.py",
+        "tests/test_guardrails.py"
+      ],
+      "negative_verification": [
+        "tests/test_bundle_compliance.py",
+        "tests/test_release_signing.py",
+        "tests/test_guardrails.py"
+      ],
+      "bypass_proof": "Verified by `verify_bundle_compliance.py`, `static_guardrails.py`, and stubbed `build.sh` signing/notarization tests."
+    },
+    {
+      "id": "INV-13",
+      "title": "Zero-GPL Copyleft Exclusion & Immutable Model/Synthesis SHA Pinning",
+      "statement": "All local speech and synthesis model catalogs MUST pin 40-char commit SHAs and 64-char SHA-256 digests, exclude banned repos and copyleft GPL assets (`LuxTtsG2pResources`, `*luxtts*`, `*espeak*`), and stay in lockstep with active (non-comment) `Package.swift` manifests.",
+      "enforcement_layers": ["static_analysis", "release_script", "ci"],
+      "golden_paths": ["GP-08", "GP-11"],
+      "formal_spec_ref": null,
+      "positive_verification": [
+        "tests/test_synthesis_catalog_sync.py",
+        "tests/test_bundle_compliance.py",
+        "tests/test_guardrails.py"
+      ],
+      "negative_verification": [
+        "tests/test_synthesis_catalog_sync.py",
+        "tests/test_bundle_compliance.py",
+        "tests/test_security_fuzz_and_migration.py"
+      ],
+      "bypass_proof": "Verified directly against catalog JSON, bundle trees, and comment-stripped SwiftPM manifests."
+    },
+    {
+      "id": "INV-14",
+      "title": "Swift 6 Concurrency Safety, #if DEBUG Flag Isolation & Shared Purity",
+      "statement": "Production Swift code MUST respect `budgets.json` ratchets (zero `try!`, zero `DispatchQueue.main.sync`, no increase in `@unchecked Sendable`/`fatalError`), guard all debug/preview launch flags inside `#if DEBUG`, keep `Shared/` free of unguarded `AppKit`/`UIKit` imports, and keep decomposed Studio files <= 1,000 lines.",
+      "enforcement_layers": ["static_analysis", "ci"],
+      "golden_paths": ["GP-01", "GP-02", "GP-06", "GP-12"],
+      "formal_spec_ref": null,
+      "positive_verification": [
+        "tests/test_guardrails.py",
+        "tests/test_golden_path_protection.py"
+      ],
+      "negative_verification": [
+        "tests/test_guardrails.py",
+        "tests/test_golden_path_protection.py"
+      ],
+      "bypass_proof": "Enforced via comment/string-aware Swift lexer in `static_guardrails.py` on every commit and PR."
+    },
+    {
+      "id": "INV-15",
+      "title": "Web Bundle, SSR Speed, Web Vitals & 50k-Word Performance Budgets",
+      "statement": "Production web bundles, SSR p95/burst latency, browser Web Vitals, 50k-word BrowserServer render/Smart-Text-Fit timing, and gated desktop micro-benchmark metrics MUST stay within declared budgets without dropping gated metrics.",
+      "enforcement_layers": ["perf_gate", "playwright_e2e", "benchmark_gate"],
+      "golden_paths": ["GP-04", "GP-06", "GP-10"],
+      "formal_spec_ref": null,
+      "positive_verification": [
+        "web/tests/perf.test.ts",
+        "tooling/guardrails/web_budgets.py",
+        "tooling/guardrails/e2e_and_perf.py",
+        "benchmarks/desktop/download_test.go"
+      ],
+      "negative_verification": [
+        "tests/test_guardrails.py",
+        "benchmarks/desktop/download_test.go",
+        "tests/test_golden_path_protection.py"
+      ],
+      "bypass_proof": "Enforced against real Vite builds, live Workerd/Chromium runs, and Go `compare()` missing-metric checks."
+    },
+    {
+      "id": "INV-16",
+      "title": "Verification Infrastructure Anti-Tamper & AGENTS.md Preservation",
+      "statement": "No PR may silently delete tests, inject skips/suppressions, loosen `budgets.json` or mutation thresholds, weaken CI workflows, unregister golden paths, alter pre-existing `AGENTS.md` content (SHA-256 prefix `c09db7460c03b0f708297d9c59866a877ff096bad5de53e1b612492f11927fcf`), or remove mandatory Golden Path Protection instructions from `AGENTS.md`.",
+      "enforcement_layers": ["static_analysis", "ci_anti_tamper", "codeowners"],
+      "golden_paths": ["GP-12"],
+      "formal_spec_ref": null,
+      "positive_verification": [
+        "tests/test_golden_path_protection.py"
+      ],
+      "negative_verification": [
+        "tests/test_golden_path_protection.py"
+      ],
+      "bypass_proof": "Verified via `verification_integrity.py` against base-branch policy plus red-team acceptance scenario suite."
+    }
+  ]
+}

@@ -167,3 +167,79 @@ Use these exact terms across macOS, iOS, LAN web UIs, and Creator Guide docs:
 | **iOS Studio Remote** | Mac Studio Remote | iPhone/iPad LAN remote control |
 | **Speakability** | Raw score badge | Inline plain English (*"2 lines are hard to say"*); numeric score inside popover |
 
+
+---
+
+## Mandatory Golden Path Protection and Regression Verification
+
+This repository enforces a permanent, executable Golden Path Protection, Formal Verification, and Regression Prevention system (`ADR-001` – `ADR-013`). Documentation alone never satisfies verification: every change MUST pass the executable registries, architectural rules, formal models, and regression suites corresponding to its direct and transitive impact.
+
+### Canonical Sources of Truth
+
+- **Golden Path Registry:** `verification/golden-paths.json` (authoritative map of `GP-01` – `GP-12`, owning modules, protected files, transitive dependencies, invariants, specs, and required tests/CI checks).
+- **Business Invariant Registry:** `verification/invariants.json` (`INV-01` – `INV-16`, positive & negative verification requirements).
+- **Formal Behavioral Specifications & Mapping:** `verification/specs/tla/` (TLA+ models + deliberately defective counterexample models) and `verification/specs/spec-map.json`.
+- **Core Architectural ADRs:** `docs/adr/README.md` (`ADR-001` – `ADR-013`).
+- **Dependency Graph & Incident Registry:** `verification/dependency-graph.json` and `verification/incidents.json` (workflow in `docs/verification/incident-regression-workflow.md`).
+- **Quality Dashboard & Audit Risk Inventory:** `verification/reports/quality-dashboard.md` and `verification/audit/risk-inventory.json`.
+- **Protected Verification Files (`.github/CODEOWNERS`):** `AGENTS.md`, `CLAUDE.md`, `.github/CODEOWNERS`, `.github/workflows/`, `tooling/guardrails/`, `tooling/pr-video-evidence/`, `verification/`, `docs/adr/`, `benchmarks/**/run.go`, `scripts/verify_*.py`, `scripts/generate_appcast.py`, `Textream/build.sh`, entitlements, `PrivacyInfo.xcprivacy`, and `web/src/server/urlPolicy.ts`.
+
+### Determining Impact & Verification Commands
+
+Run change-impact analysis before and after edits:
+- Change-impact & tier selection: `python3 -B tooling/guardrails/cli.py impact --base-ref origin/master`
+- Tier 0 (every change): `python3 -B tooling/guardrails/cli.py static` and `python3 -B tooling/guardrails/cli.py integrity --base-ref origin/master`
+- Registry & ADR enforcement: `python3 -B tooling/guardrails/cli.py registry` and `python3 -B tooling/guardrails/cli.py arch`
+- Formal TLA+ verification (TLC + counterexamples): `python3 -B tooling/guardrails/cli.py formal --require-tlc`
+- Mutation testing (critical golden paths): `python3 -B tooling/guardrails/cli.py mutate`
+- Full local guardrail suite (web + Python + Playwright E2E): `python3 -B tooling/guardrails/cli.py all`
+- Engineering quality dashboard: `python3 -B tooling/guardrails/cli.py dashboard`
+
+### Mandatory pre-implementation workflow
+
+Before modifying application code, every coding agent MUST:
+1. Read this `AGENTS.md` and any applicable directory-specific instructions.
+2. Consult `verification/golden-paths.json` and run `tooling/guardrails/cli.py impact`.
+3. Identify every affected golden path, including indirect/transitive dependencies.
+4. Read the applicable ADRs in `docs/adr/`.
+5. Identify every business invariant in `verification/invariants.json` that must remain true.
+6. Inspect existing formal specs (`verification/specs/`), incident regressions (`verification/incidents.json`), and test suites.
+7. Determine the required verification tier (Tier 0–4) for the proposed change.
+8. Determine whether the change modifies an existing golden path or introduces a new critical path requiring registration.
+
+### Mandatory implementation requirements
+
+During implementation, every coding agent MUST:
+- Preserve all registered business invariants at the authoritative boundary (not UI-only).
+- Use canonical implementations (e.g., `web/src/server/urlPolicy.ts`, `PromptScript`, `StudioRemoteProtocol`) rather than duplicating logic.
+- Maintain directional architectural boundaries (`ADR-003`) and cross-platform `Textream/Shared/` purity.
+- Update formal TLA+ specifications and conformance tests whenever state-machine behavior intentionally changes (never satisfy spec review with whitespace/comment-only edits).
+- Follow `docs/verification/incident-regression-workflow.md` (`ADR-011`) for every confirmed defect: add a failing-first regression test, audit sibling modules, and register the incident in `verification/incidents.json`.
+- Add positive, negative, boundary, concurrency, and failure-recovery tests as applicable.
+- Register every newly introduced critical route, server, persistence module, or script in `verification/golden-paths.json` (`ADR-002`).
+- Investigate and fix the root cause of any verification or architectural failure rather than weakening checks.
+
+### Mandatory post-implementation workflow
+
+Before declaring any task complete, every coding agent MUST:
+1. Run `python3 -B tooling/guardrails/cli.py impact --base-ref origin/master` to confirm impacted golden paths and tier.
+2. Execute all required Tier 0–3 verification suites (unit, property, integration, contract, formal TLC, mutation, E2E/perf) for the affected paths.
+3. Run `tooling/guardrails/cli.py registry`, `arch`, and `integrity --base-ref origin/master`.
+4. Confirm existing protected behavior and incident regression tests remain green.
+5. Confirm new behavior has positive and negative test coverage.
+6. Inspect `git diff` for unintended edits, secrets, or binary artifacts.
+7. Confirm zero verification mechanisms, budgets, ratchets, or `AGENTS.md` instructions were weakened.
+8. Provide concrete execution evidence (commands, outputs, commit SHA, independent reviews, and narrated PR video evidence per §2).
+9. Explicitly disclose any platform-limited checks (e.g., `xcodebuild` / `speech-tracking` on Linux VMs) and never claim an unexecuted test passed.
+
+### Prohibited agent behavior
+
+Coding agents MUST NOT:
+- Skip required verification or add bypass flags (`continue-on-error: true`, `|| true`, `--no-verify`, `DANTE_SKIP_GUARDRAILS`).
+- Delete, disable, or skip failing tests (`@unittest.skip`, `it.skip`, `XCTSkip`, `xit`).
+- Remove assertions, weaken `expect`/`assert` checks, or author empty/superficial tests.
+- Silently regenerate snapshots or loosen `tooling/guardrails/budgets.json` / `verification/mutation-config.json` thresholds.
+- Suppress type/lint checks (`@ts-ignore`, `@ts-expect-error`, `as any`, `eslint-disable`) in protected modules.
+- Unregister golden paths, invariants, formal specs, or incident entries, or modify CI workflows to exclude impacted tests.
+- Alter or truncate pre-existing `AGENTS.md` instructions or remove this section (enforced mechanically via SHA-256 prefix and directive verification in `tooling/guardrails/verification_integrity.py`).
+- Claim verification passed without actual execution output.

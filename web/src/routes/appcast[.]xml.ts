@@ -17,11 +17,16 @@ async function handleAppcastRequest(includeBody: boolean): Promise<Response> {
     )
   }
 
+  const cacheControl =
+    result.source === 'stale'
+      ? 'public, max-age=60, s-maxage=60, stale-while-revalidate=60'
+      : 'public, max-age=300, s-maxage=300, stale-while-revalidate=300'
+
   return new Response(includeBody ? result.xml : null, {
     status: 200,
     headers: {
       'Content-Type': 'application/rss+xml; charset=utf-8',
-      'Cache-Control': 'public, max-age=300, s-maxage=300, stale-while-revalidate=300',
+      'Cache-Control': cacheControl,
       'X-Content-Type-Options': 'nosniff',
     },
   })

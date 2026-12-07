@@ -1,0 +1,1490 @@
+{
+  "schema_version": 1,
+  "node_count": 162,
+  "edge_count": 481,
+  "dependencies": {
+    "Textream/Shared/ArchiveZipReader.swift": [
+      "Textream/Shared/ScriptLibrary.swift",
+      "Textream/Shared/TalkingPointsDeck.swift"
+    ],
+    "Textream/Shared/CreatorPreset.swift": [
+      "Textream/Shared/PromptTextProcessor.swift",
+      "web/src/data/features.ts"
+    ],
+    "Textream/Shared/DanteAppLinks.swift": [
+      "Textream/Shared/StudioRemoteProtocol.swift",
+      "Textream/Textream/NotchOverlayController.swift"
+    ],
+    "Textream/Shared/HTMLReadabilityExtractor.swift": [
+      "Textream/Shared/ScriptLibrary.swift",
+      "Textream/Shared/TalkingPointsDeck.swift"
+    ],
+    "Textream/Shared/HardwareControlBridge.swift": [
+      "Textream/Shared/StudioRemoteProtocol.swift",
+      "Textream/Textream/NotchOverlayController.swift"
+    ],
+    "Textream/Shared/HookVariants.swift": [
+      "Textream/Shared/SectionRuntimeBudget.swift",
+      "Textream/Shared/StudioRemoteProtocol.swift"
+    ],
+    "Textream/Shared/KeynoteIWAReader.swift": [
+      "Textream/Shared/ScriptLibrary.swift",
+      "Textream/Shared/TalkingPointsDeck.swift"
+    ],
+    "Textream/Shared/LinkedFileStorage.swift": [
+      "Textream/Shared/ScriptLibrary.swift",
+      "Textream/Shared/TalkingPointsDeck.swift"
+    ],
+    "Textream/Shared/LinkedScriptFile.swift": [
+      "Textream/Shared/ScriptLibrary.swift",
+      "Textream/Shared/TalkingPointsDeck.swift"
+    ],
+    "Textream/Shared/LocalFileSyncCoordinator.swift": [
+      "Textream/Shared/ScriptLibrary.swift",
+      "Textream/Shared/TalkingPointsDeck.swift"
+    ],
+    "Textream/Shared/OBSWebSocketProtocol.swift": [
+      "Textream/Shared/StudioRemoteProtocol.swift",
+      "Textream/Textream/NotchOverlayController.swift"
+    ],
+    "Textream/Shared/PaceCalibrationEngine.swift": [
+      "Textream/Shared/PromptTextProcessor.swift",
+      "web/src/data/features.ts"
+    ],
+    "Textream/Shared/PacingCoachEngine.swift": [
+      "Textream/Shared/PromptTextProcessor.swift",
+      "web/src/data/features.ts"
+    ],
+    "Textream/Shared/PromptMatcher.swift": [
+      "Textream/Shared/PronunciationDictionary.swift",
+      "Textream/Shared/TalkingPointsDeck.swift",
+      "Textream/Textream/NotchSettings.swift",
+      "benchmarks/speech-tracking/Sources/bench/main.swift",
+      "benchmarks/speech-tracking/run.go"
+    ],
+    "Textream/Shared/PromptTextProcessor.swift": [
+      "Textream/Shared/PronunciationDictionary.swift",
+      "Textream/Shared/TalkingPointsDeck.swift",
+      "Textream/Textream/NotchSettings.swift",
+      "benchmarks/speech-tracking/Sources/bench/main.swift",
+      "benchmarks/speech-tracking/run.go"
+    ],
+    "Textream/Shared/PronunciationDictionary.swift": [
+      "Textream/Shared/PromptTextProcessor.swift",
+      "web/src/data/features.ts"
+    ],
+    "Textream/Shared/RambleScriptEngine.swift": [
+      "Textream/Shared/PromptTextProcessor.swift",
+      "web/src/data/features.ts"
+    ],
+    "Textream/Shared/RecognitionRestartPolicy.swift": [
+      "Textream/Shared/PronunciationDictionary.swift",
+      "Textream/Shared/TalkingPointsDeck.swift",
+      "Textream/Textream/NotchSettings.swift",
+      "benchmarks/speech-tracking/Sources/bench/main.swift",
+      "benchmarks/speech-tracking/run.go"
+    ],
+    "Textream/Shared/RoughCutBuilder.swift": [
+      "Textream/Shared/OBSWebSocketProtocol.swift",
+      "Textream/Shared/PromptTextProcessor.swift"
+    ],
+    "Textream/Shared/ScriptImporter.swift": [
+      "Textream/Shared/ScriptLibrary.swift",
+      "Textream/Shared/TalkingPointsDeck.swift"
+    ],
+    "Textream/Shared/ScriptLanguageVariants.swift": [
+      "Textream/Shared/SectionRuntimeBudget.swift",
+      "Textream/Shared/StudioRemoteProtocol.swift"
+    ],
+    "Textream/Shared/ScriptLibrary.swift": [
+      "Textream/Shared/SectionRuntimeBudget.swift",
+      "Textream/Shared/StudioRemoteProtocol.swift"
+    ],
+    "Textream/Shared/ScriptPackaging.swift": [
+      "Textream/Shared/SectionRuntimeBudget.swift",
+      "Textream/Shared/StudioRemoteProtocol.swift"
+    ],
+    "Textream/Shared/ScriptSyncEngine.swift": [
+      "Textream/Shared/SectionRuntimeBudget.swift",
+      "Textream/Shared/StudioRemoteProtocol.swift"
+    ],
+    "Textream/Shared/ScriptThumbnailStore.swift": [
+      "Textream/Shared/SectionRuntimeBudget.swift",
+      "Textream/Shared/StudioRemoteProtocol.swift"
+    ],
+    "Textream/Shared/ScriptTrashOperations.swift": [
+      "Textream/Shared/SectionRuntimeBudget.swift",
+      "Textream/Shared/StudioRemoteProtocol.swift"
+    ],
+    "Textream/Shared/SectionRuntimeBudget.swift": [
+      "Textream/Shared/PromptTextProcessor.swift",
+      "web/src/data/features.ts"
+    ],
+    "Textream/Shared/SmartTextFitEngine.swift": [
+      "Textream/Shared/PromptTextProcessor.swift",
+      "web/src/data/features.ts"
+    ],
+    "Textream/Shared/SpeakabilityAnalyzer.swift": [
+      "Textream/Shared/PromptTextProcessor.swift",
+      "web/src/data/features.ts"
+    ],
+    "Textream/Shared/SpeechTextAlignment.swift": [
+      "Textream/Shared/PronunciationDictionary.swift",
+      "Textream/Shared/TalkingPointsDeck.swift",
+      "Textream/Textream/NotchSettings.swift",
+      "benchmarks/speech-tracking/Sources/bench/main.swift",
+      "benchmarks/speech-tracking/run.go"
+    ],
+    "Textream/Shared/StudioRemoteProtocol.swift": [
+      "Textream/Shared/PromptTextProcessor.swift",
+      "Textream/Shared/ScriptLibrary.swift",
+      "Textream/Shared/SmartTextFitEngine.swift",
+      "tooling/guardrails/e2e_and_perf.py"
+    ],
+    "Textream/Shared/StudioSnippet.swift": [
+      "Textream/Shared/SectionRuntimeBudget.swift",
+      "Textream/Shared/StudioRemoteProtocol.swift"
+    ],
+    "Textream/Shared/TakeExporters.swift": [
+      "Textream/Shared/OBSWebSocketProtocol.swift",
+      "Textream/Shared/PromptTextProcessor.swift"
+    ],
+    "Textream/Shared/TakeHistoryPersistence.swift": [
+      "Textream/Shared/OBSWebSocketProtocol.swift",
+      "Textream/Shared/PromptTextProcessor.swift"
+    ],
+    "Textream/Shared/TakeTimelineRecorder.swift": [
+      "Textream/Shared/OBSWebSocketProtocol.swift",
+      "Textream/Shared/PromptTextProcessor.swift"
+    ],
+    "Textream/Shared/TranscriptJSONExporter.swift": [
+      "Textream/Shared/OBSWebSocketProtocol.swift",
+      "Textream/Shared/PromptTextProcessor.swift"
+    ],
+    "Textream/Shared/URLArticleScriptConverter.swift": [
+      "Textream/Shared/ScriptLibrary.swift",
+      "Textream/Shared/TalkingPointsDeck.swift"
+    ],
+    "Textream/Shared/WebArticleFetcher.swift": [
+      "Textream/Shared/ScriptLibrary.swift",
+      "Textream/Shared/TalkingPointsDeck.swift"
+    ],
+    "Textream/Textream/AppUpdateController.swift": [
+      "Textream/Info-AppStore.plist",
+      "Textream/Info.plist",
+      "web/src/data/changelog.ts",
+      "web/src/data/site.ts"
+    ],
+    "Textream/Textream/BrowserServer.swift": [
+      "Textream/Shared/PromptTextProcessor.swift",
+      "Textream/Shared/ScriptLibrary.swift",
+      "Textream/Shared/SmartTextFitEngine.swift",
+      "tooling/guardrails/e2e_and_perf.py"
+    ],
+    "Textream/Textream/DirectorServer.swift": [
+      "Textream/Shared/PromptTextProcessor.swift",
+      "Textream/Shared/ScriptLibrary.swift",
+      "Textream/Shared/SmartTextFitEngine.swift",
+      "tooling/guardrails/e2e_and_perf.py"
+    ],
+    "Textream/Textream/GlobalHotkeyMonitor.swift": [
+      "Textream/Shared/StudioRemoteProtocol.swift",
+      "Textream/Textream/NotchOverlayController.swift"
+    ],
+    "Textream/Textream/LocalSpeechEngine.swift": [
+      "Textream/Shared/PronunciationDictionary.swift",
+      "Textream/Shared/TalkingPointsDeck.swift",
+      "Textream/Textream/NotchSettings.swift",
+      "benchmarks/speech-tracking/Sources/bench/main.swift",
+      "benchmarks/speech-tracking/run.go"
+    ],
+    "Textream/Textream/ModelDownloadManager.swift": [
+      "scripts/verify_bundle_compliance.py",
+      "tooling/guardrails/static_guardrails.py"
+    ],
+    "Textream/Textream/ModelRepositoryStore.swift": [
+      "scripts/verify_bundle_compliance.py",
+      "tooling/guardrails/static_guardrails.py"
+    ],
+    "Textream/Textream/NotchOverlayController.swift": [
+      "Textream/Shared/PronunciationDictionary.swift",
+      "Textream/Shared/TalkingPointsDeck.swift",
+      "Textream/Textream/NotchSettings.swift",
+      "benchmarks/speech-tracking/Sources/bench/main.swift",
+      "benchmarks/speech-tracking/run.go"
+    ],
+    "Textream/Textream/OBSSyncCoordinator.swift": [
+      "Textream/Shared/StudioRemoteProtocol.swift",
+      "Textream/Textream/NotchOverlayController.swift"
+    ],
+    "Textream/Textream/OBSWebSocketClient.swift": [
+      "Textream/Shared/StudioRemoteProtocol.swift",
+      "Textream/Textream/NotchOverlayController.swift"
+    ],
+    "Textream/Textream/Resources/SpeechModelCatalog.json": [
+      "scripts/verify_bundle_compliance.py",
+      "tooling/guardrails/static_guardrails.py"
+    ],
+    "Textream/Textream/ScriptLibraryStore.swift": [
+      "Textream/Shared/SectionRuntimeBudget.swift",
+      "Textream/Shared/StudioRemoteProtocol.swift"
+    ],
+    "Textream/Textream/SpeechModelCatalog.swift": [
+      "scripts/verify_bundle_compliance.py",
+      "tooling/guardrails/static_guardrails.py"
+    ],
+    "Textream/Textream/SpeechRecognizer.swift": [
+      "Textream/Shared/PronunciationDictionary.swift",
+      "Textream/Shared/TalkingPointsDeck.swift",
+      "Textream/Textream/NotchSettings.swift",
+      "benchmarks/speech-tracking/Sources/bench/main.swift",
+      "benchmarks/speech-tracking/run.go"
+    ],
+    "Textream/Textream/TakeHistoryStore.swift": [
+      "Textream/Shared/OBSWebSocketProtocol.swift",
+      "Textream/Shared/PromptTextProcessor.swift"
+    ],
+    "Textream/Textream/TakeSessionController.swift": [
+      "Textream/Shared/OBSWebSocketProtocol.swift",
+      "Textream/Shared/PromptTextProcessor.swift"
+    ],
+    "Textream/Textream/TextreamService.swift": [
+      "Textream/Shared/StudioRemoteProtocol.swift",
+      "Textream/Textream/NotchOverlayController.swift"
+    ],
+    "Textream/TextreamiOS/Models/StudioRemoteClient.swift": [
+      "Textream/Shared/PromptTextProcessor.swift",
+      "Textream/Shared/ScriptLibrary.swift",
+      "Textream/Shared/SmartTextFitEngine.swift",
+      "tooling/guardrails/e2e_and_perf.py"
+    ],
+    "Textream/TextreamiOS/Speech/SpeechFollower.swift": [
+      "Textream/Shared/PronunciationDictionary.swift",
+      "Textream/Shared/TalkingPointsDeck.swift",
+      "Textream/Textream/NotchSettings.swift",
+      "benchmarks/speech-tracking/Sources/bench/main.swift",
+      "benchmarks/speech-tracking/run.go"
+    ],
+    "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Resources/SynthesisModelCatalog.json": [
+      "scripts/verify_bundle_compliance.py",
+      "tooling/guardrails/static_guardrails.py"
+    ],
+    "Textream/build.sh": [
+      ".github/workflows/ci-apple.yml",
+      ".github/workflows/release.yml",
+      "scripts/generate_appcast.py"
+    ],
+    "Textream/scripts/resolve-spm.sh": [
+      ".github/workflows/ci-apple.yml",
+      ".github/workflows/release.yml",
+      "scripts/generate_appcast.py"
+    ],
+    "scripts/generate_appcast.py": [
+      "Textream/Info-AppStore.plist",
+      "Textream/Info.plist",
+      "web/src/data/changelog.ts",
+      "web/src/data/site.ts"
+    ],
+    "scripts/provision-sparkle-keys.sh": [
+      ".github/workflows/ci-apple.yml",
+      ".github/workflows/release.yml",
+      "scripts/generate_appcast.py"
+    ],
+    "scripts/verify_bundle_compliance.py": [
+      ".github/workflows/ci-apple.yml",
+      ".github/workflows/release.yml",
+      "scripts/generate_appcast.py"
+    ],
+    "scripts/verify_synthesis_catalog_sync.py": [
+      "scripts/verify_bundle_compliance.py",
+      "tooling/guardrails/static_guardrails.py"
+    ],
+    "tests/test_appcast_generator.py": [],
+    "tests/test_bundle_compliance.py": [],
+    "tests/test_dictation.py": [],
+    "tests/test_golden_path_protection.py": [
+      "tooling/guardrails/architecture_rules.py",
+      "tooling/guardrails/cli.py",
+      "tooling/guardrails/dashboard.py",
+      "tooling/guardrails/formal_verifier.py",
+      "tooling/guardrails/impact.py",
+      "tooling/guardrails/registry.py",
+      "tooling/guardrails/verification_integrity.py"
+    ],
+    "tests/test_guardrails.py": [
+      "tooling/guardrails/cli.py",
+      "tooling/guardrails/e2e_and_perf.py",
+      "tooling/guardrails/static_guardrails.py",
+      "tooling/guardrails/web_budgets.py"
+    ],
+    "tests/test_mutation_suite.py": [
+      "tooling/guardrails/mutation_runner.py"
+    ],
+    "tests/test_phase_d_benchmarks_and_docs.py": [],
+    "tests/test_pr_video_evidence.py": [],
+    "tests/test_release_signing.py": [],
+    "tests/test_security_fuzz_and_migration.py": [
+      "tooling/guardrails/e2e_and_perf.py",
+      "tooling/guardrails/pbt.py"
+    ],
+    "tests/test_smart_text_fit.py": [],
+    "tests/test_spm_resolution.py": [
+      "tests/test_release_signing.py"
+    ],
+    "tests/test_synthesis_catalog_sync.py": [
+      "scripts/verify_synthesis_catalog_sync.py"
+    ],
+    "tooling/guardrails/__init__.py": [],
+    "tooling/guardrails/architecture_rules.py": [
+      "docs/adr/README.md",
+      "package.json",
+      "tooling/guardrails/registry.py",
+      "tooling/guardrails/static_guardrails.py"
+    ],
+    "tooling/guardrails/cli.py": [
+      "docs/adr/README.md",
+      "package.json",
+      "tooling/guardrails/architecture_rules.py",
+      "tooling/guardrails/dashboard.py",
+      "tooling/guardrails/e2e_and_perf.py",
+      "tooling/guardrails/formal_verifier.py",
+      "tooling/guardrails/impact.py",
+      "tooling/guardrails/mutation_runner.py",
+      "tooling/guardrails/registry.py",
+      "tooling/guardrails/static_guardrails.py",
+      "tooling/guardrails/verification_integrity.py",
+      "tooling/guardrails/web_budgets.py"
+    ],
+    "tooling/guardrails/dashboard.py": [
+      "docs/adr/README.md",
+      "package.json",
+      "tooling/guardrails/architecture_rules.py",
+      "tooling/guardrails/formal_verifier.py",
+      "tooling/guardrails/impact.py",
+      "tooling/guardrails/mutation_runner.py",
+      "tooling/guardrails/registry.py",
+      "tooling/guardrails/static_guardrails.py",
+      "tooling/guardrails/verification_integrity.py"
+    ],
+    "tooling/guardrails/e2e_and_perf.py": [
+      "docs/adr/README.md",
+      "package.json",
+      "tooling/guardrails/static_guardrails.py"
+    ],
+    "tooling/guardrails/formal_verifier.py": [
+      "docs/adr/README.md",
+      "package.json",
+      "tooling/guardrails/static_guardrails.py"
+    ],
+    "tooling/guardrails/impact.py": [
+      "docs/adr/README.md",
+      "package.json",
+      "tooling/guardrails/registry.py",
+      "tooling/guardrails/static_guardrails.py"
+    ],
+    "tooling/guardrails/mutation_runner.py": [
+      "docs/adr/README.md",
+      "package.json",
+      "tooling/guardrails/static_guardrails.py"
+    ],
+    "tooling/guardrails/pbt.py": [
+      "docs/adr/README.md",
+      "package.json"
+    ],
+    "tooling/guardrails/registry.py": [
+      "docs/adr/README.md",
+      "package.json",
+      "tooling/guardrails/static_guardrails.py"
+    ],
+    "tooling/guardrails/static_guardrails.py": [
+      "docs/adr/README.md",
+      "package.json"
+    ],
+    "tooling/guardrails/verification_integrity.py": [
+      "docs/adr/README.md",
+      "package.json",
+      "tooling/guardrails/architecture_rules.py",
+      "tooling/guardrails/formal_verifier.py",
+      "tooling/guardrails/static_guardrails.py"
+    ],
+    "tooling/guardrails/verify_acceptance_scenarios.py": [
+      "docs/adr/README.md",
+      "package.json",
+      "tooling/guardrails/architecture_rules.py",
+      "tooling/guardrails/formal_verifier.py",
+      "tooling/guardrails/impact.py",
+      "tooling/guardrails/mutation_runner.py",
+      "tooling/guardrails/registry.py",
+      "tooling/guardrails/verification_integrity.py"
+    ],
+    "tooling/guardrails/web_budgets.py": [
+      "docs/adr/README.md",
+      "package.json",
+      "tooling/guardrails/static_guardrails.py"
+    ],
+    "tooling/pr-video-evidence/__init__.py": [],
+    "tooling/pr-video-evidence/cli.py": [],
+    "tooling/pr-video-evidence/composer.py": [],
+    "tooling/pr-video-evidence/evidence.py": [],
+    "tooling/pr-video-evidence/playwright_capture.py": [],
+    "tooling/pr-video-evidence/scenarios/smart_text_fit_harness.py": [],
+    "tooling/pr-video-evidence/scenarios/terminal_verification.py": [],
+    "tooling/pr-video-evidence/tts.py": [],
+    "tooling/pr-video-evidence/validator.py": [
+      "docs/adr/README.md",
+      "package.json"
+    ],
+    "web/src/components/features/EveryCreatorSection.tsx": [
+      "web/src/components/layout/BandFrame.tsx",
+      "web/src/data/features.ts"
+    ],
+    "web/src/components/features/FeaturesBento.tsx": [
+      "web/src/components/layout/BandFrame.tsx",
+      "web/src/components/layout/DownloadContext.tsx"
+    ],
+    "web/src/components/hero/HeroSection.tsx": [
+      "web/src/components/hero/MacStudioShowcase.tsx",
+      "web/src/components/icons/Icons.tsx",
+      "web/src/components/layout/BandFrame.tsx",
+      "web/src/components/layout/DownloadContext.tsx",
+      "web/src/data/site.ts"
+    ],
+    "web/src/components/hero/MacStudioShowcase.tsx": [],
+    "web/src/components/icons/Icons.tsx": [],
+    "web/src/components/layout/BandFrame.tsx": [],
+    "web/src/components/layout/DownloadContext.tsx": [
+      "web/src/data/site.ts"
+    ],
+    "web/src/components/layout/DownloadModal.tsx": [
+      "web/src/components/icons/Icons.tsx",
+      "web/src/components/layout/DownloadContext.tsx",
+      "web/src/data/site.ts"
+    ],
+    "web/src/components/layout/SiteFooter.tsx": [
+      "web/src/components/icons/Icons.tsx",
+      "web/src/components/layout/BandFrame.tsx",
+      "web/src/components/layout/DownloadContext.tsx",
+      "web/src/data/navigation.ts",
+      "web/src/data/site.ts"
+    ],
+    "web/src/components/layout/SiteHeader.tsx": [
+      "web/src/components/icons/Icons.tsx",
+      "web/src/components/layout/DownloadContext.tsx",
+      "web/src/components/layout/ThemeToggle.tsx",
+      "web/src/data/navigation.ts",
+      "web/src/data/site.ts"
+    ],
+    "web/src/components/layout/ThemeToggle.tsx": [],
+    "web/src/components/sections/FaqSection.tsx": [
+      "web/src/components/layout/BandFrame.tsx",
+      "web/src/data/features.ts",
+      "web/src/data/site.ts"
+    ],
+    "web/src/components/sections/FinalCtaBand.tsx": [
+      "web/src/components/layout/BandFrame.tsx",
+      "web/src/components/layout/DownloadContext.tsx"
+    ],
+    "web/src/components/sections/FreeEditionsSection.tsx": [
+      "web/src/components/icons/Icons.tsx",
+      "web/src/components/layout/BandFrame.tsx",
+      "web/src/components/layout/DownloadContext.tsx",
+      "web/src/data/site.ts"
+    ],
+    "web/src/components/sections/IosShowcaseSection.tsx": [
+      "web/src/components/icons/Icons.tsx",
+      "web/src/components/layout/BandFrame.tsx"
+    ],
+    "web/src/components/sections/PillarsRow.tsx": [
+      "web/src/components/icons/Icons.tsx",
+      "web/src/components/layout/BandFrame.tsx",
+      "web/src/data/site.ts"
+    ],
+    "web/src/components/sections/ProofLaurelsSection.tsx": [
+      "web/src/components/icons/Icons.tsx",
+      "web/src/components/layout/BandFrame.tsx",
+      "web/src/data/site.ts"
+    ],
+    "web/src/components/sections/TrustSection.tsx": [
+      "web/src/components/icons/Icons.tsx",
+      "web/src/components/layout/BandFrame.tsx"
+    ],
+    "web/src/data/changelog.ts": [
+      "CHANGELOG.md",
+      "Textream/Shared/CreatorPreset.swift",
+      "Textream/Shared/DanteAppLinks.swift",
+      "web/src/server/releases.ts"
+    ],
+    "web/src/data/features.ts": [],
+    "web/src/data/navigation.ts": [],
+    "web/src/data/seo.ts": [
+      "web/src/data/site.ts"
+    ],
+    "web/src/data/site.ts": [
+      "CHANGELOG.md",
+      "Textream/Shared/CreatorPreset.swift",
+      "Textream/Shared/DanteAppLinks.swift",
+      "web/src/server/releases.ts"
+    ],
+    "web/src/routeTree.gen.ts": [
+      "web/src/router.tsx",
+      "web/src/routes/__root.tsx",
+      "web/src/routes/appcast[.]xml.ts",
+      "web/src/routes/changelog.tsx",
+      "web/src/routes/compare/$.ts",
+      "web/src/routes/docs/index.tsx",
+      "web/src/routes/index.tsx",
+      "web/src/routes/ios.tsx",
+      "web/src/routes/llms[.]txt.ts",
+      "web/src/routes/privacy.tsx",
+      "web/src/routes/privacy[.]html.tsx",
+      "web/src/routes/robots[.]txt.ts",
+      "web/src/routes/sitemap[.]xml.ts",
+      "web/src/routes/support.tsx",
+      "web/src/routes/support[.]html.tsx"
+    ],
+    "web/src/router.tsx": [
+      "CHANGELOG.md",
+      "Textream/Shared/CreatorPreset.swift",
+      "Textream/Shared/DanteAppLinks.swift",
+      "web/src/routeTree.gen.ts",
+      "web/src/server/releases.ts"
+    ],
+    "web/src/routes/__root.tsx": [
+      "CHANGELOG.md",
+      "Textream/Shared/CreatorPreset.swift",
+      "Textream/Shared/DanteAppLinks.swift",
+      "web/src/components/layout/DownloadContext.tsx",
+      "web/src/components/layout/DownloadModal.tsx",
+      "web/src/components/layout/SiteFooter.tsx",
+      "web/src/components/layout/SiteHeader.tsx",
+      "web/src/data/seo.ts",
+      "web/src/data/site.ts",
+      "web/src/server/releases.ts",
+      "web/src/styles/index.css"
+    ],
+    "web/src/routes/appcast[.]xml.ts": [
+      "Textream/Info-AppStore.plist",
+      "Textream/Info.plist",
+      "web/src/data/changelog.ts",
+      "web/src/data/site.ts",
+      "web/src/server/appcast.ts"
+    ],
+    "web/src/routes/changelog.tsx": [
+      "CHANGELOG.md",
+      "Textream/Shared/CreatorPreset.swift",
+      "Textream/Shared/DanteAppLinks.swift",
+      "web/src/components/layout/BandFrame.tsx",
+      "web/src/components/sections/FinalCtaBand.tsx",
+      "web/src/data/changelog.ts",
+      "web/src/data/seo.ts",
+      "web/src/data/site.ts",
+      "web/src/server/releases.ts"
+    ],
+    "web/src/routes/compare/$.ts": [
+      "CHANGELOG.md",
+      "Textream/Shared/CreatorPreset.swift",
+      "Textream/Shared/DanteAppLinks.swift",
+      "web/src/server/releases.ts"
+    ],
+    "web/src/routes/docs/index.tsx": [
+      "CHANGELOG.md",
+      "Textream/Shared/CreatorPreset.swift",
+      "Textream/Shared/DanteAppLinks.swift",
+      "web/src/components/layout/BandFrame.tsx",
+      "web/src/components/sections/FinalCtaBand.tsx",
+      "web/src/data/features.ts",
+      "web/src/data/seo.ts",
+      "web/src/data/site.ts",
+      "web/src/server/releases.ts"
+    ],
+    "web/src/routes/index.tsx": [
+      "CHANGELOG.md",
+      "Textream/Shared/CreatorPreset.swift",
+      "Textream/Shared/DanteAppLinks.swift",
+      "web/src/components/features/EveryCreatorSection.tsx",
+      "web/src/components/features/FeaturesBento.tsx",
+      "web/src/components/hero/HeroSection.tsx",
+      "web/src/components/sections/FaqSection.tsx",
+      "web/src/components/sections/FinalCtaBand.tsx",
+      "web/src/components/sections/FreeEditionsSection.tsx",
+      "web/src/components/sections/IosShowcaseSection.tsx",
+      "web/src/components/sections/PillarsRow.tsx",
+      "web/src/components/sections/ProofLaurelsSection.tsx",
+      "web/src/components/sections/TrustSection.tsx",
+      "web/src/data/features.ts",
+      "web/src/data/seo.ts",
+      "web/src/data/site.ts",
+      "web/src/server/releases.ts",
+      "web/src/styles/demos.css"
+    ],
+    "web/src/routes/ios.tsx": [
+      "CHANGELOG.md",
+      "Textream/Shared/CreatorPreset.swift",
+      "Textream/Shared/DanteAppLinks.swift",
+      "web/src/components/icons/Icons.tsx",
+      "web/src/components/layout/BandFrame.tsx",
+      "web/src/components/sections/FinalCtaBand.tsx",
+      "web/src/data/seo.ts",
+      "web/src/data/site.ts",
+      "web/src/server/releases.ts"
+    ],
+    "web/src/routes/llms[.]txt.ts": [
+      "CHANGELOG.md",
+      "Textream/Shared/CreatorPreset.swift",
+      "Textream/Shared/DanteAppLinks.swift",
+      "web/src/data/site.ts",
+      "web/src/server/releases.ts"
+    ],
+    "web/src/routes/privacy.tsx": [
+      "CHANGELOG.md",
+      "Textream/Shared/CreatorPreset.swift",
+      "Textream/Shared/DanteAppLinks.swift",
+      "web/src/components/layout/BandFrame.tsx",
+      "web/src/data/seo.ts",
+      "web/src/data/site.ts",
+      "web/src/server/releases.ts"
+    ],
+    "web/src/routes/privacy[.]html.tsx": [
+      "CHANGELOG.md",
+      "Textream/Shared/CreatorPreset.swift",
+      "Textream/Shared/DanteAppLinks.swift",
+      "web/src/data/site.ts",
+      "web/src/routes/privacy.tsx",
+      "web/src/server/releases.ts"
+    ],
+    "web/src/routes/robots[.]txt.ts": [
+      "CHANGELOG.md",
+      "Textream/Shared/CreatorPreset.swift",
+      "Textream/Shared/DanteAppLinks.swift",
+      "web/src/data/site.ts",
+      "web/src/server/releases.ts"
+    ],
+    "web/src/routes/sitemap[.]xml.ts": [
+      "CHANGELOG.md",
+      "Textream/Shared/CreatorPreset.swift",
+      "Textream/Shared/DanteAppLinks.swift",
+      "web/src/data/site.ts",
+      "web/src/server/releases.ts"
+    ],
+    "web/src/routes/support.tsx": [
+      "CHANGELOG.md",
+      "Textream/Shared/CreatorPreset.swift",
+      "Textream/Shared/DanteAppLinks.swift",
+      "web/src/components/layout/BandFrame.tsx",
+      "web/src/data/seo.ts",
+      "web/src/data/site.ts",
+      "web/src/server/releases.ts"
+    ],
+    "web/src/routes/support[.]html.tsx": [
+      "CHANGELOG.md",
+      "Textream/Shared/CreatorPreset.swift",
+      "Textream/Shared/DanteAppLinks.swift",
+      "web/src/data/site.ts",
+      "web/src/routes/support.tsx",
+      "web/src/server/releases.ts"
+    ],
+    "web/src/server/appcast.ts": [
+      "Textream/Info-AppStore.plist",
+      "Textream/Info.plist",
+      "web/src/data/changelog.ts",
+      "web/src/data/site.ts",
+      "web/src/server/urlPolicy.ts"
+    ],
+    "web/src/server/releases.ts": [
+      "Textream/Info-AppStore.plist",
+      "Textream/Info.plist",
+      "web/src/data/changelog.ts",
+      "web/src/data/site.ts",
+      "web/src/server/urlPolicy.ts"
+    ],
+    "web/src/server/urlPolicy.ts": [
+      "Textream/Info-AppStore.plist",
+      "Textream/Info.plist",
+      "web/src/data/changelog.ts",
+      "web/src/data/site.ts"
+    ],
+    "web/tests/appcast.test.ts": [
+      "web/src/server/appcast.ts"
+    ],
+    "web/tests/frontend_ux_and_a11y.test.tsx": [
+      "web/src/data/changelog.ts",
+      "web/src/router.tsx",
+      "web/src/routes/compare/$.ts",
+      "web/src/routes/llms[.]txt.ts",
+      "web/src/routes/robots[.]txt.ts",
+      "web/src/routes/sitemap[.]xml.ts"
+    ],
+    "web/tests/golden_paths_properties.test.ts": [
+      "web/src/data/changelog.ts",
+      "web/src/data/site.ts",
+      "web/src/routes/appcast[.]xml.ts",
+      "web/src/server/appcast.ts",
+      "web/src/server/releases.ts",
+      "web/src/server/urlPolicy.ts",
+      "web/tests/helpers/pbt.ts"
+    ],
+    "web/tests/helpers/pbt.ts": [],
+    "web/tests/perf.test.ts": [
+      "web/src/data/changelog.ts",
+      "web/src/server/appcast.ts",
+      "web/src/server/releases.ts"
+    ],
+    "web/tests/routes.test.tsx": [
+      "web/src/components/features/EveryCreatorSection.tsx",
+      "web/src/components/features/FeaturesBento.tsx",
+      "web/src/components/sections/FreeEditionsSection.tsx",
+      "web/src/components/sections/IosShowcaseSection.tsx",
+      "web/src/components/sections/TrustSection.tsx",
+      "web/src/data/navigation.ts",
+      "web/src/routes/compare/$.ts",
+      "web/src/routes/docs/index.tsx",
+      "web/src/routes/ios.tsx",
+      "web/src/routes/llms[.]txt.ts",
+      "web/src/routes/privacy.tsx",
+      "web/src/routes/sitemap[.]xml.ts",
+      "web/src/routes/support.tsx"
+    ],
+    "web/tests/site.test.tsx": [
+      "web/src/components/features/EveryCreatorSection.tsx",
+      "web/src/components/hero/MacStudioShowcase.tsx",
+      "web/src/components/layout/DownloadContext.tsx",
+      "web/src/components/layout/DownloadModal.tsx",
+      "web/src/components/layout/SiteFooter.tsx",
+      "web/src/components/layout/ThemeToggle.tsx",
+      "web/src/components/sections/TrustSection.tsx",
+      "web/src/data/changelog.ts",
+      "web/src/data/features.ts",
+      "web/src/data/navigation.ts",
+      "web/src/data/seo.ts",
+      "web/src/data/site.ts",
+      "web/src/server/releases.ts"
+    ]
+  },
+  "dependents": {
+    ".github/workflows/ci-apple.yml": [
+      "Textream/build.sh",
+      "Textream/scripts/resolve-spm.sh",
+      "scripts/provision-sparkle-keys.sh",
+      "scripts/verify_bundle_compliance.py"
+    ],
+    ".github/workflows/release.yml": [
+      "Textream/build.sh",
+      "Textream/scripts/resolve-spm.sh",
+      "scripts/provision-sparkle-keys.sh",
+      "scripts/verify_bundle_compliance.py"
+    ],
+    "CHANGELOG.md": [
+      "web/src/data/changelog.ts",
+      "web/src/data/site.ts",
+      "web/src/router.tsx",
+      "web/src/routes/__root.tsx",
+      "web/src/routes/changelog.tsx",
+      "web/src/routes/compare/$.ts",
+      "web/src/routes/docs/index.tsx",
+      "web/src/routes/index.tsx",
+      "web/src/routes/ios.tsx",
+      "web/src/routes/llms[.]txt.ts",
+      "web/src/routes/privacy.tsx",
+      "web/src/routes/privacy[.]html.tsx",
+      "web/src/routes/robots[.]txt.ts",
+      "web/src/routes/sitemap[.]xml.ts",
+      "web/src/routes/support.tsx",
+      "web/src/routes/support[.]html.tsx"
+    ],
+    "Textream/Info-AppStore.plist": [
+      "Textream/Textream/AppUpdateController.swift",
+      "scripts/generate_appcast.py",
+      "web/src/routes/appcast[.]xml.ts",
+      "web/src/server/appcast.ts",
+      "web/src/server/releases.ts",
+      "web/src/server/urlPolicy.ts"
+    ],
+    "Textream/Info.plist": [
+      "Textream/Textream/AppUpdateController.swift",
+      "scripts/generate_appcast.py",
+      "web/src/routes/appcast[.]xml.ts",
+      "web/src/server/appcast.ts",
+      "web/src/server/releases.ts",
+      "web/src/server/urlPolicy.ts"
+    ],
+    "Textream/Shared/ArchiveZipReader.swift": [],
+    "Textream/Shared/CreatorPreset.swift": [
+      "web/src/data/changelog.ts",
+      "web/src/data/site.ts",
+      "web/src/router.tsx",
+      "web/src/routes/__root.tsx",
+      "web/src/routes/changelog.tsx",
+      "web/src/routes/compare/$.ts",
+      "web/src/routes/docs/index.tsx",
+      "web/src/routes/index.tsx",
+      "web/src/routes/ios.tsx",
+      "web/src/routes/llms[.]txt.ts",
+      "web/src/routes/privacy.tsx",
+      "web/src/routes/privacy[.]html.tsx",
+      "web/src/routes/robots[.]txt.ts",
+      "web/src/routes/sitemap[.]xml.ts",
+      "web/src/routes/support.tsx",
+      "web/src/routes/support[.]html.tsx"
+    ],
+    "Textream/Shared/DanteAppLinks.swift": [
+      "web/src/data/changelog.ts",
+      "web/src/data/site.ts",
+      "web/src/router.tsx",
+      "web/src/routes/__root.tsx",
+      "web/src/routes/changelog.tsx",
+      "web/src/routes/compare/$.ts",
+      "web/src/routes/docs/index.tsx",
+      "web/src/routes/index.tsx",
+      "web/src/routes/ios.tsx",
+      "web/src/routes/llms[.]txt.ts",
+      "web/src/routes/privacy.tsx",
+      "web/src/routes/privacy[.]html.tsx",
+      "web/src/routes/robots[.]txt.ts",
+      "web/src/routes/sitemap[.]xml.ts",
+      "web/src/routes/support.tsx",
+      "web/src/routes/support[.]html.tsx"
+    ],
+    "Textream/Shared/HTMLReadabilityExtractor.swift": [],
+    "Textream/Shared/HardwareControlBridge.swift": [],
+    "Textream/Shared/HookVariants.swift": [],
+    "Textream/Shared/KeynoteIWAReader.swift": [],
+    "Textream/Shared/LinkedFileStorage.swift": [],
+    "Textream/Shared/LinkedScriptFile.swift": [],
+    "Textream/Shared/LocalFileSyncCoordinator.swift": [],
+    "Textream/Shared/OBSWebSocketProtocol.swift": [
+      "Textream/Shared/RoughCutBuilder.swift",
+      "Textream/Shared/TakeExporters.swift",
+      "Textream/Shared/TakeHistoryPersistence.swift",
+      "Textream/Shared/TakeTimelineRecorder.swift",
+      "Textream/Shared/TranscriptJSONExporter.swift",
+      "Textream/Textream/TakeHistoryStore.swift",
+      "Textream/Textream/TakeSessionController.swift"
+    ],
+    "Textream/Shared/PaceCalibrationEngine.swift": [],
+    "Textream/Shared/PacingCoachEngine.swift": [],
+    "Textream/Shared/PromptMatcher.swift": [],
+    "Textream/Shared/PromptTextProcessor.swift": [
+      "Textream/Shared/CreatorPreset.swift",
+      "Textream/Shared/PaceCalibrationEngine.swift",
+      "Textream/Shared/PacingCoachEngine.swift",
+      "Textream/Shared/PronunciationDictionary.swift",
+      "Textream/Shared/RambleScriptEngine.swift",
+      "Textream/Shared/RoughCutBuilder.swift",
+      "Textream/Shared/SectionRuntimeBudget.swift",
+      "Textream/Shared/SmartTextFitEngine.swift",
+      "Textream/Shared/SpeakabilityAnalyzer.swift",
+      "Textream/Shared/StudioRemoteProtocol.swift",
+      "Textream/Shared/TakeExporters.swift",
+      "Textream/Shared/TakeHistoryPersistence.swift",
+      "Textream/Shared/TakeTimelineRecorder.swift",
+      "Textream/Shared/TranscriptJSONExporter.swift",
+      "Textream/Textream/BrowserServer.swift",
+      "Textream/Textream/DirectorServer.swift",
+      "Textream/Textream/TakeHistoryStore.swift",
+      "Textream/Textream/TakeSessionController.swift",
+      "Textream/TextreamiOS/Models/StudioRemoteClient.swift"
+    ],
+    "Textream/Shared/PronunciationDictionary.swift": [
+      "Textream/Shared/PromptMatcher.swift",
+      "Textream/Shared/PromptTextProcessor.swift",
+      "Textream/Shared/RecognitionRestartPolicy.swift",
+      "Textream/Shared/SpeechTextAlignment.swift",
+      "Textream/Textream/LocalSpeechEngine.swift",
+      "Textream/Textream/NotchOverlayController.swift",
+      "Textream/Textream/SpeechRecognizer.swift",
+      "Textream/TextreamiOS/Speech/SpeechFollower.swift"
+    ],
+    "Textream/Shared/RambleScriptEngine.swift": [],
+    "Textream/Shared/RecognitionRestartPolicy.swift": [],
+    "Textream/Shared/RoughCutBuilder.swift": [],
+    "Textream/Shared/ScriptImporter.swift": [],
+    "Textream/Shared/ScriptLanguageVariants.swift": [],
+    "Textream/Shared/ScriptLibrary.swift": [
+      "Textream/Shared/ArchiveZipReader.swift",
+      "Textream/Shared/HTMLReadabilityExtractor.swift",
+      "Textream/Shared/KeynoteIWAReader.swift",
+      "Textream/Shared/LinkedFileStorage.swift",
+      "Textream/Shared/LinkedScriptFile.swift",
+      "Textream/Shared/LocalFileSyncCoordinator.swift",
+      "Textream/Shared/ScriptImporter.swift",
+      "Textream/Shared/StudioRemoteProtocol.swift",
+      "Textream/Shared/URLArticleScriptConverter.swift",
+      "Textream/Shared/WebArticleFetcher.swift",
+      "Textream/Textream/BrowserServer.swift",
+      "Textream/Textream/DirectorServer.swift",
+      "Textream/TextreamiOS/Models/StudioRemoteClient.swift"
+    ],
+    "Textream/Shared/ScriptPackaging.swift": [],
+    "Textream/Shared/ScriptSyncEngine.swift": [],
+    "Textream/Shared/ScriptThumbnailStore.swift": [],
+    "Textream/Shared/ScriptTrashOperations.swift": [],
+    "Textream/Shared/SectionRuntimeBudget.swift": [
+      "Textream/Shared/HookVariants.swift",
+      "Textream/Shared/ScriptLanguageVariants.swift",
+      "Textream/Shared/ScriptLibrary.swift",
+      "Textream/Shared/ScriptPackaging.swift",
+      "Textream/Shared/ScriptSyncEngine.swift",
+      "Textream/Shared/ScriptThumbnailStore.swift",
+      "Textream/Shared/ScriptTrashOperations.swift",
+      "Textream/Shared/StudioSnippet.swift",
+      "Textream/Textream/ScriptLibraryStore.swift"
+    ],
+    "Textream/Shared/SmartTextFitEngine.swift": [
+      "Textream/Shared/StudioRemoteProtocol.swift",
+      "Textream/Textream/BrowserServer.swift",
+      "Textream/Textream/DirectorServer.swift",
+      "Textream/TextreamiOS/Models/StudioRemoteClient.swift"
+    ],
+    "Textream/Shared/SpeakabilityAnalyzer.swift": [],
+    "Textream/Shared/SpeechTextAlignment.swift": [],
+    "Textream/Shared/StudioRemoteProtocol.swift": [
+      "Textream/Shared/DanteAppLinks.swift",
+      "Textream/Shared/HardwareControlBridge.swift",
+      "Textream/Shared/HookVariants.swift",
+      "Textream/Shared/OBSWebSocketProtocol.swift",
+      "Textream/Shared/ScriptLanguageVariants.swift",
+      "Textream/Shared/ScriptLibrary.swift",
+      "Textream/Shared/ScriptPackaging.swift",
+      "Textream/Shared/ScriptSyncEngine.swift",
+      "Textream/Shared/ScriptThumbnailStore.swift",
+      "Textream/Shared/ScriptTrashOperations.swift",
+      "Textream/Shared/StudioSnippet.swift",
+      "Textream/Textream/GlobalHotkeyMonitor.swift",
+      "Textream/Textream/OBSSyncCoordinator.swift",
+      "Textream/Textream/OBSWebSocketClient.swift",
+      "Textream/Textream/ScriptLibraryStore.swift",
+      "Textream/Textream/TextreamService.swift"
+    ],
+    "Textream/Shared/StudioSnippet.swift": [],
+    "Textream/Shared/TakeExporters.swift": [],
+    "Textream/Shared/TakeHistoryPersistence.swift": [],
+    "Textream/Shared/TakeTimelineRecorder.swift": [],
+    "Textream/Shared/TalkingPointsDeck.swift": [
+      "Textream/Shared/ArchiveZipReader.swift",
+      "Textream/Shared/HTMLReadabilityExtractor.swift",
+      "Textream/Shared/KeynoteIWAReader.swift",
+      "Textream/Shared/LinkedFileStorage.swift",
+      "Textream/Shared/LinkedScriptFile.swift",
+      "Textream/Shared/LocalFileSyncCoordinator.swift",
+      "Textream/Shared/PromptMatcher.swift",
+      "Textream/Shared/PromptTextProcessor.swift",
+      "Textream/Shared/RecognitionRestartPolicy.swift",
+      "Textream/Shared/ScriptImporter.swift",
+      "Textream/Shared/SpeechTextAlignment.swift",
+      "Textream/Shared/URLArticleScriptConverter.swift",
+      "Textream/Shared/WebArticleFetcher.swift",
+      "Textream/Textream/LocalSpeechEngine.swift",
+      "Textream/Textream/NotchOverlayController.swift",
+      "Textream/Textream/SpeechRecognizer.swift",
+      "Textream/TextreamiOS/Speech/SpeechFollower.swift"
+    ],
+    "Textream/Shared/TranscriptJSONExporter.swift": [],
+    "Textream/Shared/URLArticleScriptConverter.swift": [],
+    "Textream/Shared/WebArticleFetcher.swift": [],
+    "Textream/Textream/AppUpdateController.swift": [],
+    "Textream/Textream/BrowserServer.swift": [],
+    "Textream/Textream/DirectorServer.swift": [],
+    "Textream/Textream/GlobalHotkeyMonitor.swift": [],
+    "Textream/Textream/LocalSpeechEngine.swift": [],
+    "Textream/Textream/ModelDownloadManager.swift": [],
+    "Textream/Textream/ModelRepositoryStore.swift": [],
+    "Textream/Textream/NotchOverlayController.swift": [
+      "Textream/Shared/DanteAppLinks.swift",
+      "Textream/Shared/HardwareControlBridge.swift",
+      "Textream/Shared/OBSWebSocketProtocol.swift",
+      "Textream/Textream/GlobalHotkeyMonitor.swift",
+      "Textream/Textream/OBSSyncCoordinator.swift",
+      "Textream/Textream/OBSWebSocketClient.swift",
+      "Textream/Textream/TextreamService.swift"
+    ],
+    "Textream/Textream/NotchSettings.swift": [
+      "Textream/Shared/PromptMatcher.swift",
+      "Textream/Shared/PromptTextProcessor.swift",
+      "Textream/Shared/RecognitionRestartPolicy.swift",
+      "Textream/Shared/SpeechTextAlignment.swift",
+      "Textream/Textream/LocalSpeechEngine.swift",
+      "Textream/Textream/NotchOverlayController.swift",
+      "Textream/Textream/SpeechRecognizer.swift",
+      "Textream/TextreamiOS/Speech/SpeechFollower.swift"
+    ],
+    "Textream/Textream/OBSSyncCoordinator.swift": [],
+    "Textream/Textream/OBSWebSocketClient.swift": [],
+    "Textream/Textream/Resources/SpeechModelCatalog.json": [],
+    "Textream/Textream/ScriptLibraryStore.swift": [],
+    "Textream/Textream/SpeechModelCatalog.swift": [],
+    "Textream/Textream/SpeechRecognizer.swift": [],
+    "Textream/Textream/TakeHistoryStore.swift": [],
+    "Textream/Textream/TakeSessionController.swift": [],
+    "Textream/Textream/TextreamService.swift": [],
+    "Textream/TextreamiOS/Models/StudioRemoteClient.swift": [],
+    "Textream/TextreamiOS/Speech/SpeechFollower.swift": [],
+    "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Resources/SynthesisModelCatalog.json": [],
+    "Textream/build.sh": [],
+    "Textream/scripts/resolve-spm.sh": [],
+    "benchmarks/speech-tracking/Sources/bench/main.swift": [
+      "Textream/Shared/PromptMatcher.swift",
+      "Textream/Shared/PromptTextProcessor.swift",
+      "Textream/Shared/RecognitionRestartPolicy.swift",
+      "Textream/Shared/SpeechTextAlignment.swift",
+      "Textream/Textream/LocalSpeechEngine.swift",
+      "Textream/Textream/NotchOverlayController.swift",
+      "Textream/Textream/SpeechRecognizer.swift",
+      "Textream/TextreamiOS/Speech/SpeechFollower.swift"
+    ],
+    "benchmarks/speech-tracking/run.go": [
+      "Textream/Shared/PromptMatcher.swift",
+      "Textream/Shared/PromptTextProcessor.swift",
+      "Textream/Shared/RecognitionRestartPolicy.swift",
+      "Textream/Shared/SpeechTextAlignment.swift",
+      "Textream/Textream/LocalSpeechEngine.swift",
+      "Textream/Textream/NotchOverlayController.swift",
+      "Textream/Textream/SpeechRecognizer.swift",
+      "Textream/TextreamiOS/Speech/SpeechFollower.swift"
+    ],
+    "docs/adr/README.md": [
+      "tooling/guardrails/architecture_rules.py",
+      "tooling/guardrails/cli.py",
+      "tooling/guardrails/dashboard.py",
+      "tooling/guardrails/e2e_and_perf.py",
+      "tooling/guardrails/formal_verifier.py",
+      "tooling/guardrails/impact.py",
+      "tooling/guardrails/mutation_runner.py",
+      "tooling/guardrails/pbt.py",
+      "tooling/guardrails/registry.py",
+      "tooling/guardrails/static_guardrails.py",
+      "tooling/guardrails/verification_integrity.py",
+      "tooling/guardrails/verify_acceptance_scenarios.py",
+      "tooling/guardrails/web_budgets.py",
+      "tooling/pr-video-evidence/validator.py"
+    ],
+    "package.json": [
+      "tooling/guardrails/architecture_rules.py",
+      "tooling/guardrails/cli.py",
+      "tooling/guardrails/dashboard.py",
+      "tooling/guardrails/e2e_and_perf.py",
+      "tooling/guardrails/formal_verifier.py",
+      "tooling/guardrails/impact.py",
+      "tooling/guardrails/mutation_runner.py",
+      "tooling/guardrails/pbt.py",
+      "tooling/guardrails/registry.py",
+      "tooling/guardrails/static_guardrails.py",
+      "tooling/guardrails/verification_integrity.py",
+      "tooling/guardrails/verify_acceptance_scenarios.py",
+      "tooling/guardrails/web_budgets.py",
+      "tooling/pr-video-evidence/validator.py"
+    ],
+    "scripts/generate_appcast.py": [
+      "Textream/build.sh",
+      "Textream/scripts/resolve-spm.sh",
+      "scripts/provision-sparkle-keys.sh",
+      "scripts/verify_bundle_compliance.py"
+    ],
+    "scripts/provision-sparkle-keys.sh": [],
+    "scripts/verify_bundle_compliance.py": [
+      "Textream/Textream/ModelDownloadManager.swift",
+      "Textream/Textream/ModelRepositoryStore.swift",
+      "Textream/Textream/Resources/SpeechModelCatalog.json",
+      "Textream/Textream/SpeechModelCatalog.swift",
+      "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Resources/SynthesisModelCatalog.json",
+      "scripts/verify_synthesis_catalog_sync.py"
+    ],
+    "scripts/verify_synthesis_catalog_sync.py": [
+      "tests/test_synthesis_catalog_sync.py"
+    ],
+    "tests/test_appcast_generator.py": [],
+    "tests/test_bundle_compliance.py": [],
+    "tests/test_dictation.py": [],
+    "tests/test_golden_path_protection.py": [],
+    "tests/test_guardrails.py": [],
+    "tests/test_mutation_suite.py": [],
+    "tests/test_phase_d_benchmarks_and_docs.py": [],
+    "tests/test_pr_video_evidence.py": [],
+    "tests/test_release_signing.py": [
+      "tests/test_spm_resolution.py"
+    ],
+    "tests/test_security_fuzz_and_migration.py": [],
+    "tests/test_smart_text_fit.py": [],
+    "tests/test_spm_resolution.py": [],
+    "tests/test_synthesis_catalog_sync.py": [],
+    "tooling/guardrails/__init__.py": [],
+    "tooling/guardrails/architecture_rules.py": [
+      "tests/test_golden_path_protection.py",
+      "tooling/guardrails/cli.py",
+      "tooling/guardrails/dashboard.py",
+      "tooling/guardrails/verification_integrity.py",
+      "tooling/guardrails/verify_acceptance_scenarios.py"
+    ],
+    "tooling/guardrails/cli.py": [
+      "tests/test_golden_path_protection.py",
+      "tests/test_guardrails.py"
+    ],
+    "tooling/guardrails/dashboard.py": [
+      "tests/test_golden_path_protection.py",
+      "tooling/guardrails/cli.py"
+    ],
+    "tooling/guardrails/e2e_and_perf.py": [
+      "Textream/Shared/StudioRemoteProtocol.swift",
+      "Textream/Textream/BrowserServer.swift",
+      "Textream/Textream/DirectorServer.swift",
+      "Textream/TextreamiOS/Models/StudioRemoteClient.swift",
+      "tests/test_guardrails.py",
+      "tests/test_security_fuzz_and_migration.py",
+      "tooling/guardrails/cli.py"
+    ],
+    "tooling/guardrails/formal_verifier.py": [
+      "tests/test_golden_path_protection.py",
+      "tooling/guardrails/cli.py",
+      "tooling/guardrails/dashboard.py",
+      "tooling/guardrails/verification_integrity.py",
+      "tooling/guardrails/verify_acceptance_scenarios.py"
+    ],
+    "tooling/guardrails/impact.py": [
+      "tests/test_golden_path_protection.py",
+      "tooling/guardrails/cli.py",
+      "tooling/guardrails/dashboard.py",
+      "tooling/guardrails/verify_acceptance_scenarios.py"
+    ],
+    "tooling/guardrails/mutation_runner.py": [
+      "tests/test_mutation_suite.py",
+      "tooling/guardrails/cli.py",
+      "tooling/guardrails/dashboard.py",
+      "tooling/guardrails/verify_acceptance_scenarios.py"
+    ],
+    "tooling/guardrails/pbt.py": [
+      "tests/test_security_fuzz_and_migration.py"
+    ],
+    "tooling/guardrails/registry.py": [
+      "tests/test_golden_path_protection.py",
+      "tooling/guardrails/architecture_rules.py",
+      "tooling/guardrails/cli.py",
+      "tooling/guardrails/dashboard.py",
+      "tooling/guardrails/impact.py",
+      "tooling/guardrails/verify_acceptance_scenarios.py"
+    ],
+    "tooling/guardrails/static_guardrails.py": [
+      "Textream/Textream/ModelDownloadManager.swift",
+      "Textream/Textream/ModelRepositoryStore.swift",
+      "Textream/Textream/Resources/SpeechModelCatalog.json",
+      "Textream/Textream/SpeechModelCatalog.swift",
+      "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Resources/SynthesisModelCatalog.json",
+      "scripts/verify_synthesis_catalog_sync.py",
+      "tests/test_guardrails.py",
+      "tooling/guardrails/architecture_rules.py",
+      "tooling/guardrails/cli.py",
+      "tooling/guardrails/dashboard.py",
+      "tooling/guardrails/e2e_and_perf.py",
+      "tooling/guardrails/formal_verifier.py",
+      "tooling/guardrails/impact.py",
+      "tooling/guardrails/mutation_runner.py",
+      "tooling/guardrails/registry.py",
+      "tooling/guardrails/verification_integrity.py",
+      "tooling/guardrails/web_budgets.py"
+    ],
+    "tooling/guardrails/verification_integrity.py": [
+      "tests/test_golden_path_protection.py",
+      "tooling/guardrails/cli.py",
+      "tooling/guardrails/dashboard.py",
+      "tooling/guardrails/verify_acceptance_scenarios.py"
+    ],
+    "tooling/guardrails/verify_acceptance_scenarios.py": [],
+    "tooling/guardrails/web_budgets.py": [
+      "tests/test_guardrails.py",
+      "tooling/guardrails/cli.py"
+    ],
+    "tooling/pr-video-evidence/__init__.py": [],
+    "tooling/pr-video-evidence/cli.py": [],
+    "tooling/pr-video-evidence/composer.py": [],
+    "tooling/pr-video-evidence/evidence.py": [],
+    "tooling/pr-video-evidence/playwright_capture.py": [],
+    "tooling/pr-video-evidence/scenarios/smart_text_fit_harness.py": [],
+    "tooling/pr-video-evidence/scenarios/terminal_verification.py": [],
+    "tooling/pr-video-evidence/tts.py": [],
+    "tooling/pr-video-evidence/validator.py": [],
+    "web/src/components/features/EveryCreatorSection.tsx": [
+      "web/src/routes/index.tsx",
+      "web/tests/routes.test.tsx",
+      "web/tests/site.test.tsx"
+    ],
+    "web/src/components/features/FeaturesBento.tsx": [
+      "web/src/routes/index.tsx",
+      "web/tests/routes.test.tsx"
+    ],
+    "web/src/components/hero/HeroSection.tsx": [
+      "web/src/routes/index.tsx"
+    ],
+    "web/src/components/hero/MacStudioShowcase.tsx": [
+      "web/src/components/hero/HeroSection.tsx",
+      "web/tests/site.test.tsx"
+    ],
+    "web/src/components/icons/Icons.tsx": [
+      "web/src/components/hero/HeroSection.tsx",
+      "web/src/components/layout/DownloadModal.tsx",
+      "web/src/components/layout/SiteFooter.tsx",
+      "web/src/components/layout/SiteHeader.tsx",
+      "web/src/components/sections/FreeEditionsSection.tsx",
+      "web/src/components/sections/IosShowcaseSection.tsx",
+      "web/src/components/sections/PillarsRow.tsx",
+      "web/src/components/sections/ProofLaurelsSection.tsx",
+      "web/src/components/sections/TrustSection.tsx",
+      "web/src/routes/ios.tsx"
+    ],
+    "web/src/components/layout/BandFrame.tsx": [
+      "web/src/components/features/EveryCreatorSection.tsx",
+      "web/src/components/features/FeaturesBento.tsx",
+      "web/src/components/hero/HeroSection.tsx",
+      "web/src/components/layout/SiteFooter.tsx",
+      "web/src/components/sections/FaqSection.tsx",
+      "web/src/components/sections/FinalCtaBand.tsx",
+      "web/src/components/sections/FreeEditionsSection.tsx",
+      "web/src/components/sections/IosShowcaseSection.tsx",
+      "web/src/components/sections/PillarsRow.tsx",
+      "web/src/components/sections/ProofLaurelsSection.tsx",
+      "web/src/components/sections/TrustSection.tsx",
+      "web/src/routes/changelog.tsx",
+      "web/src/routes/docs/index.tsx",
+      "web/src/routes/ios.tsx",
+      "web/src/routes/privacy.tsx",
+      "web/src/routes/support.tsx"
+    ],
+    "web/src/components/layout/DownloadContext.tsx": [
+      "web/src/components/features/FeaturesBento.tsx",
+      "web/src/components/hero/HeroSection.tsx",
+      "web/src/components/layout/DownloadModal.tsx",
+      "web/src/components/layout/SiteFooter.tsx",
+      "web/src/components/layout/SiteHeader.tsx",
+      "web/src/components/sections/FinalCtaBand.tsx",
+      "web/src/components/sections/FreeEditionsSection.tsx",
+      "web/src/routes/__root.tsx",
+      "web/tests/site.test.tsx"
+    ],
+    "web/src/components/layout/DownloadModal.tsx": [
+      "web/src/routes/__root.tsx",
+      "web/tests/site.test.tsx"
+    ],
+    "web/src/components/layout/SiteFooter.tsx": [
+      "web/src/routes/__root.tsx",
+      "web/tests/site.test.tsx"
+    ],
+    "web/src/components/layout/SiteHeader.tsx": [
+      "web/src/routes/__root.tsx"
+    ],
+    "web/src/components/layout/ThemeToggle.tsx": [
+      "web/src/components/layout/SiteHeader.tsx",
+      "web/tests/site.test.tsx"
+    ],
+    "web/src/components/sections/FaqSection.tsx": [
+      "web/src/routes/index.tsx"
+    ],
+    "web/src/components/sections/FinalCtaBand.tsx": [
+      "web/src/routes/changelog.tsx",
+      "web/src/routes/docs/index.tsx",
+      "web/src/routes/index.tsx",
+      "web/src/routes/ios.tsx"
+    ],
+    "web/src/components/sections/FreeEditionsSection.tsx": [
+      "web/src/routes/index.tsx",
+      "web/tests/routes.test.tsx"
+    ],
+    "web/src/components/sections/IosShowcaseSection.tsx": [
+      "web/src/routes/index.tsx",
+      "web/tests/routes.test.tsx"
+    ],
+    "web/src/components/sections/PillarsRow.tsx": [
+      "web/src/routes/index.tsx"
+    ],
+    "web/src/components/sections/ProofLaurelsSection.tsx": [
+      "web/src/routes/index.tsx"
+    ],
+    "web/src/components/sections/TrustSection.tsx": [
+      "web/src/routes/index.tsx",
+      "web/tests/routes.test.tsx",
+      "web/tests/site.test.tsx"
+    ],
+    "web/src/data/changelog.ts": [
+      "Textream/Textream/AppUpdateController.swift",
+      "scripts/generate_appcast.py",
+      "web/src/routes/appcast[.]xml.ts",
+      "web/src/routes/changelog.tsx",
+      "web/src/server/appcast.ts",
+      "web/src/server/releases.ts",
+      "web/src/server/urlPolicy.ts",
+      "web/tests/frontend_ux_and_a11y.test.tsx",
+      "web/tests/golden_paths_properties.test.ts",
+      "web/tests/perf.test.ts",
+      "web/tests/site.test.tsx"
+    ],
+    "web/src/data/features.ts": [
+      "Textream/Shared/CreatorPreset.swift",
+      "Textream/Shared/PaceCalibrationEngine.swift",
+      "Textream/Shared/PacingCoachEngine.swift",
+      "Textream/Shared/PronunciationDictionary.swift",
+      "Textream/Shared/RambleScriptEngine.swift",
+      "Textream/Shared/SectionRuntimeBudget.swift",
+      "Textream/Shared/SmartTextFitEngine.swift",
+      "Textream/Shared/SpeakabilityAnalyzer.swift",
+      "web/src/components/features/EveryCreatorSection.tsx",
+      "web/src/components/sections/FaqSection.tsx",
+      "web/src/routes/docs/index.tsx",
+      "web/src/routes/index.tsx",
+      "web/tests/site.test.tsx"
+    ],
+    "web/src/data/navigation.ts": [
+      "web/src/components/layout/SiteFooter.tsx",
+      "web/src/components/layout/SiteHeader.tsx",
+      "web/tests/routes.test.tsx",
+      "web/tests/site.test.tsx"
+    ],
+    "web/src/data/seo.ts": [
+      "web/src/routes/__root.tsx",
+      "web/src/routes/changelog.tsx",
+      "web/src/routes/docs/index.tsx",
+      "web/src/routes/index.tsx",
+      "web/src/routes/ios.tsx",
+      "web/src/routes/privacy.tsx",
+      "web/src/routes/support.tsx",
+      "web/tests/site.test.tsx"
+    ],
+    "web/src/data/site.ts": [
+      "Textream/Textream/AppUpdateController.swift",
+      "scripts/generate_appcast.py",
+      "web/src/components/hero/HeroSection.tsx",
+      "web/src/components/layout/DownloadContext.tsx",
+      "web/src/components/layout/DownloadModal.tsx",
+      "web/src/components/layout/SiteFooter.tsx",
+      "web/src/components/layout/SiteHeader.tsx",
+      "web/src/components/sections/FaqSection.tsx",
+      "web/src/components/sections/FreeEditionsSection.tsx",
+      "web/src/components/sections/PillarsRow.tsx",
+      "web/src/components/sections/ProofLaurelsSection.tsx",
+      "web/src/data/seo.ts",
+      "web/src/routes/__root.tsx",
+      "web/src/routes/appcast[.]xml.ts",
+      "web/src/routes/changelog.tsx",
+      "web/src/routes/docs/index.tsx",
+      "web/src/routes/index.tsx",
+      "web/src/routes/ios.tsx",
+      "web/src/routes/llms[.]txt.ts",
+      "web/src/routes/privacy.tsx",
+      "web/src/routes/privacy[.]html.tsx",
+      "web/src/routes/robots[.]txt.ts",
+      "web/src/routes/sitemap[.]xml.ts",
+      "web/src/routes/support.tsx",
+      "web/src/routes/support[.]html.tsx",
+      "web/src/server/appcast.ts",
+      "web/src/server/releases.ts",
+      "web/src/server/urlPolicy.ts",
+      "web/tests/golden_paths_properties.test.ts",
+      "web/tests/site.test.tsx"
+    ],
+    "web/src/routeTree.gen.ts": [
+      "web/src/router.tsx"
+    ],
+    "web/src/router.tsx": [
+      "web/src/routeTree.gen.ts",
+      "web/tests/frontend_ux_and_a11y.test.tsx"
+    ],
+    "web/src/routes/__root.tsx": [
+      "web/src/routeTree.gen.ts"
+    ],
+    "web/src/routes/appcast[.]xml.ts": [
+      "web/src/routeTree.gen.ts",
+      "web/tests/golden_paths_properties.test.ts"
+    ],
+    "web/src/routes/changelog.tsx": [
+      "web/src/routeTree.gen.ts"
+    ],
+    "web/src/routes/compare/$.ts": [
+      "web/src/routeTree.gen.ts",
+      "web/tests/frontend_ux_and_a11y.test.tsx",
+      "web/tests/routes.test.tsx"
+    ],
+    "web/src/routes/docs/index.tsx": [
+      "web/src/routeTree.gen.ts",
+      "web/tests/routes.test.tsx"
+    ],
+    "web/src/routes/index.tsx": [
+      "web/src/routeTree.gen.ts"
+    ],
+    "web/src/routes/ios.tsx": [
+      "web/src/routeTree.gen.ts",
+      "web/tests/routes.test.tsx"
+    ],
+    "web/src/routes/llms[.]txt.ts": [
+      "web/src/routeTree.gen.ts",
+      "web/tests/frontend_ux_and_a11y.test.tsx",
+      "web/tests/routes.test.tsx"
+    ],
+    "web/src/routes/privacy.tsx": [
+      "web/src/routeTree.gen.ts",
+      "web/src/routes/privacy[.]html.tsx",
+      "web/tests/routes.test.tsx"
+    ],
+    "web/src/routes/privacy[.]html.tsx": [
+      "web/src/routeTree.gen.ts"
+    ],
+    "web/src/routes/robots[.]txt.ts": [
+      "web/src/routeTree.gen.ts",
+      "web/tests/frontend_ux_and_a11y.test.tsx"
+    ],
+    "web/src/routes/sitemap[.]xml.ts": [
+      "web/src/routeTree.gen.ts",
+      "web/tests/frontend_ux_and_a11y.test.tsx",
+      "web/tests/routes.test.tsx"
+    ],
+    "web/src/routes/support.tsx": [
+      "web/src/routeTree.gen.ts",
+      "web/src/routes/support[.]html.tsx",
+      "web/tests/routes.test.tsx"
+    ],
+    "web/src/routes/support[.]html.tsx": [
+      "web/src/routeTree.gen.ts"
+    ],
+    "web/src/server/appcast.ts": [
+      "web/src/routes/appcast[.]xml.ts",
+      "web/tests/appcast.test.ts",
+      "web/tests/golden_paths_properties.test.ts",
+      "web/tests/perf.test.ts"
+    ],
+    "web/src/server/releases.ts": [
+      "web/src/data/changelog.ts",
+      "web/src/data/site.ts",
+      "web/src/router.tsx",
+      "web/src/routes/__root.tsx",
+      "web/src/routes/changelog.tsx",
+      "web/src/routes/compare/$.ts",
+      "web/src/routes/docs/index.tsx",
+      "web/src/routes/index.tsx",
+      "web/src/routes/ios.tsx",
+      "web/src/routes/llms[.]txt.ts",
+      "web/src/routes/privacy.tsx",
+      "web/src/routes/privacy[.]html.tsx",
+      "web/src/routes/robots[.]txt.ts",
+      "web/src/routes/sitemap[.]xml.ts",
+      "web/src/routes/support.tsx",
+      "web/src/routes/support[.]html.tsx",
+      "web/tests/golden_paths_properties.test.ts",
+      "web/tests/perf.test.ts",
+      "web/tests/site.test.tsx"
+    ],
+    "web/src/server/urlPolicy.ts": [
+      "web/src/server/appcast.ts",
+      "web/src/server/releases.ts",
+      "web/tests/golden_paths_properties.test.ts"
+    ],
+    "web/src/styles/demos.css": [
+      "web/src/routes/index.tsx"
+    ],
+    "web/src/styles/index.css": [
+      "web/src/routes/__root.tsx"
+    ],
+    "web/tests/appcast.test.ts": [],
+    "web/tests/frontend_ux_and_a11y.test.tsx": [],
+    "web/tests/golden_paths_properties.test.ts": [],
+    "web/tests/helpers/pbt.ts": [
+      "web/tests/golden_paths_properties.test.ts"
+    ],
+    "web/tests/perf.test.ts": [],
+    "web/tests/routes.test.tsx": [],
+    "web/tests/site.test.tsx": []
+  }
+}

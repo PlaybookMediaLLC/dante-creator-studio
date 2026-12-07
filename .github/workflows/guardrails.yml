@@ -26,6 +26,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -39,6 +41,21 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
+      - name: Set up Java 21 for TLA+ TLC
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install PyYAML for strict workflow YAML parsing
+        run: python3 -m pip install "pyyaml==6.0.2"
+
+      - name: Cache TLA+ tla2tools.jar
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/dante-verification
+          key: tla2tools-v1.8.0-28db9aef
+
       - name: Run fast static safety, concurrency, security & hygiene guardrails
         run: |
           set +e
@@ -49,6 +66,17 @@ jobs:
           set -e
           [ -f "$RUNNER_TEMP/static-scorecard.md" ] && cat "$RUNNER_TEMP/static-scorecard.md" >> "$GITHUB_STEP_SUMMARY"
           exit "$STATUS"
+
+      - name: Run change-impact analysis & diff-based anti-tamper verification on pull requests
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: origin/${{ github.event.pull_request.base.ref }}
+        run: |
+          python3 -B tooling/guardrails/cli.py impact --base-ref "$BASE_REF"
+          python3 -B tooling/guardrails/cli.py integrity --base-ref "$BASE_REF"
+
+      - name: Run TLA+ TLC formal verification (valid + deliberate counterexample models)
+        run: python3 -B tooling/guardrails/cli.py formal --download-tlc --require-tlc
 
       - name: Install web dependencies
         working-directory: web
@@ -119,6 +147,9 @@ jobs:
         run: |
           npm ci
           npm run build
+
+      - name: Run live Playwright SmartTextFit E2E suite (closes non-Playwright skip gap)
+        run: python3 -B -m unittest tests/test_smart_text_fit.py -v
 
       - name: Run live E2E, SSR latency/burst, Web Vitals & embedded server 50k-word speed suite
         run: |

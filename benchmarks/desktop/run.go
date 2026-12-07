@@ -333,13 +333,25 @@ func loadReport(path string) Report {
 func compare(base, cur Report) (string, bool) {
 	out := "| Metric | Baseline | Now | Change | Verdict |\n|---|---|---|---|---|\n"
 	names := make([]string, 0)
-	for n := range cur.Metrics {
-		if base.Metrics[n] != nil {
+	missingGated := make([]string, 0)
+	for n, b := range base.Metrics {
+		if b == nil {
+			continue
+		}
+		if cur.Metrics[n] != nil {
 			names = append(names, n)
+		} else if b.Gate {
+			missingGated = append(missingGated, n)
 		}
 	}
 	sort.Strings(names)
+	sort.Strings(missingGated)
 	regressed := false
+	for _, n := range missingGated {
+		b := base.Metrics[n]
+		out += fmt.Sprintf("| %s | %s | MISSING | n/a | ❌ missing gated metric |\n", n, num(b.Median))
+		regressed = true
+	}
 	for _, n := range names {
 		b, c := base.Metrics[n], cur.Metrics[n]
 		if b.Median == 0 {
@@ -354,7 +366,7 @@ func compare(base, cur Report) (string, bool) {
 		verdict := "ok"
 		if worse {
 			if math.Max(b.MAD, c.MAD) < gap/2 {
-				if c.Gate {
+				if c.Gate || b.Gate {
 					verdict = "❌ regression"
 					regressed = true
 				} else {

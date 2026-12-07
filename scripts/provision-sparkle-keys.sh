@@ -2,12 +2,12 @@
 set -euo pipefail
 
 # One-time maintainer helper to provision Sparkle 2 Ed25519 signing keys
-# for Dante for Creators (PlaybookMediaLLC/textream).
+# for Dante for Creators (PlaybookMediaLLC/dante-creator-studio).
 #
 # Run this on a trusted macOS workstation with `gh` authenticated and Sparkle's
 # `generate_keys` binary available (either via PATH or SPM artifacts).
 
-REPO="${GITHUB_REPOSITORY:-PlaybookMediaLLC/textream}"
+REPO="${GITHUB_REPOSITORY:-PlaybookMediaLLC/dante-creator-studio}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 INFO_PLIST="$ROOT_DIR/Textream/Info.plist"

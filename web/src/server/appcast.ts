@@ -1,27 +1,12 @@
 import { SITE } from '../data/site'
+import {
+  isAllowedAppcastUrl,
+  isAllowedReleaseNotesUrl,
+  readBoundedText,
+  utf8ByteLength,
+} from './urlPolicy'
 
-const GITHUB_REPO_PREFIXES = [
-  `/${SITE.githubRepo}/`,
-  // Older appcast items still point at the pre-rename repository path.
-  '/PlaybookMediaLLC/textream/',
-]
-
-const GITHUB_RELEASE_PREFIXES = [
-  `/${SITE.githubRepo}/releases/`,
-  '/PlaybookMediaLLC/textream/releases/',
-]
-
-const ALLOWED_APPCAST_HOSTS = new Set([
-  'github.com',
-  'objects.githubusercontent.com',
-  'release-assets.githubusercontent.com',
-  'creators.usedante.app',
-])
-
-const ALLOWED_RELEASE_NOTES_HOSTS = new Set([
-  'creators.usedante.app',
-  'github.com',
-])
+export { isAllowedAppcastUrl, isAllowedReleaseNotesUrl }
 
 const SUCCESS_CACHE_TTL_MS = 5 * 60 * 1000
 const FAILURE_BACKOFF_TTL_MS = 60 * 1000
@@ -40,77 +25,12 @@ export interface AppcastFetchResult {
 
 let cachedAppcast: { xml: string; expiresAt: number } | null = null
 let failureBackoffUntil = 0
+let inflightFetch: Promise<AppcastFetchResult> | null = null
 
 export function _resetAppcastCacheForTests() {
   cachedAppcast = null
   failureBackoffUntil = 0
-}
-
-function hasUnsafePathTraversal(rawUrl: string, pathname: string): boolean {
-  const beforeQuery = rawUrl.split(/[?#]/, 1)[0] ?? ''
-  if (beforeQuery.includes('\\')) {
-    return true
-  }
-  const authorityAndPath = beforeQuery.split('://', 2)[1] ?? ''
-  const firstSlash = authorityAndPath.indexOf('/')
-  const rawPath = firstSlash >= 0 ? authorityAndPath.slice(firstSlash) : ''
-  const lowerRawPath = rawPath.toLowerCase()
-  if (
-    lowerRawPath.includes('%2e') ||
-    lowerRawPath.includes('%2f') ||
-    lowerRawPath.includes('%5c')
-  ) {
-    return true
-  }
-  for (const candidate of [rawPath, pathname]) {
-    if (candidate.split('/').some((seg) => seg === '.' || seg === '..')) {
-      return true
-    }
-  }
-  return false
-}
-
-export function isAllowedAppcastUrl(raw: string | undefined): boolean {
-  if (!raw || !raw.trim()) return false
-  const trimmed = raw.trim()
-  try {
-    const parsed = new URL(trimmed)
-    if (parsed.protocol !== 'https:') return false
-    if (parsed.username || parsed.password) return false
-    if (parsed.port && parsed.port !== '443') return false
-    if (hasUnsafePathTraversal(trimmed, parsed.pathname)) return false
-    const host = parsed.hostname.toLowerCase()
-    if (!ALLOWED_APPCAST_HOSTS.has(host)) return false
-    if (host === 'github.com' && !GITHUB_REPO_PREFIXES.some((prefix) => parsed.pathname.startsWith(prefix))) {
-      return false
-    }
-    return true
-  } catch {
-    return false
-  }
-}
-
-export function isAllowedReleaseNotesUrl(raw: string | undefined): boolean {
-  if (!raw || !raw.trim()) return false
-  const trimmed = raw.trim()
-  try {
-    const parsed = new URL(trimmed)
-    if (parsed.protocol !== 'https:') return false
-    if (parsed.username || parsed.password) return false
-    if (parsed.port && parsed.port !== '443') return false
-    if (hasUnsafePathTraversal(trimmed, parsed.pathname)) return false
-    const host = parsed.hostname.toLowerCase()
-    if (!ALLOWED_RELEASE_NOTES_HOSTS.has(host)) return false
-    if (host === 'creators.usedante.app') {
-      return parsed.pathname === '/changelog' || parsed.pathname === '/changelog/'
-    }
-    if (host === 'github.com') {
-      return GITHUB_RELEASE_PREFIXES.some((prefix) => parsed.pathname.startsWith(prefix))
-    }
-    return false
-  } catch {
-    return false
-  }
+  inflightFetch = null
 }
 
 export function isValidBase64Ed25519Signature(raw: string | undefined): boolean {
@@ -153,13 +73,52 @@ function stripXmlComments(input: string): string | null {
   return out.trim()
 }
 
+function decodeNumericEntities(input: string): string {
+  return input
+    .replace(/&#x([0-9a-fA-F]{1,6});/g, (_m, hex: string) => {
+      const cp = Number.parseInt(hex, 16)
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
+    })
+    .replace(/&#(\d{1,7});/g, (_m, dec: string) => {
+      const cp = Number.parseInt(dec, 10)
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
+    })
+}
+
+function hasUnsafeDescriptionHtml(rawBody: string): boolean {
+  const decoded = decodeNumericEntities(rawBody)
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .toLowerCase()
+  // Strip ASCII control characters (\t, \r, \n, NUL) that HTML/WebKit URL parsers ignore inside schemes.
+  const controlStripped = decoded.replace(/[\u0000-\u001f\u007f]+/g, '')
+
+  if (
+    /<\/?(?:script|iframe|object|embed|svg|meta|base|link|form|style)\b/.test(controlStripped) ||
+    /\b(?:javascript|vbscript)\s*:/.test(controlStripped) ||
+    /data\s*:\s*text\/html/.test(controlStripped)
+  ) {
+    return true
+  }
+  // Check event-handler attributes (`on*=`) inside HTML tag boundaries (allowing whitespace, `/`, or quotes as delimiters).
+  for (const tag of controlStripped.matchAll(/<[a-z][^>]*>/g)) {
+    if (/(?:[\s/"'`])on[a-z]+\s*=/.test(tag[0])) {
+      return true
+    }
+  }
+  return false
+}
+
 /**
  * Validates that an upstream Sparkle appcast payload is well-formed enough to
- * serve safely, contains no DTD/entity declarations, has valid 64-byte Ed25519
- * signatures, and uses allowlisted HTTPS hosts for all enclosures and release notes.
+ * serve safely, contains no DTD/entity/CDATA declarations, has valid 64-byte Ed25519
+ * signatures, uses allowlisted HTTPS hosts for all enclosures and release notes,
+ * and contains zero active XSS payloads inside `<description>` or `<content:encoded>`.
  */
 export function validateAppcastXmlPayload(xml: string): boolean {
-  if (xml.length > MAX_APPCAST_BYTES) {
+  if (utf8ByteLength(xml) > MAX_APPCAST_BYTES) {
     return false
   }
   const trimmed = xml.trim()
@@ -167,8 +126,8 @@ export function validateAppcastXmlPayload(xml: string): boolean {
     return false
   }
 
-  // Reject XML entity expansion / DOCTYPE tricks before stripping comments
-  if (/<!DOCTYPE\b|<!ENTITY\b/i.test(trimmed)) {
+  // Reject XML entity expansion / DOCTYPE / CDATA smuggling before stripping comments
+  if (/<!DOCTYPE\b|<!ENTITY\b|<!\[CDATA\[/i.test(trimmed)) {
     return false
   }
 
@@ -181,7 +140,7 @@ export function validateAppcastXmlPayload(xml: string): boolean {
   if (!/<rss\b[^>]*>/i.test(withoutComments) || !/<channel\b[^>]*>/i.test(withoutComments)) {
     return false
   }
-  if (!/<\/rss>\s*$/i.test(withoutComments)) {
+  if (!/<\/rss\s*>\s*$/i.test(withoutComments)) {
     return false
   }
 
@@ -192,10 +151,17 @@ export function validateAppcastXmlPayload(xml: string): boolean {
 
   for (const match of enclosureMatches) {
     const attrs = match[1] ?? ''
-    const urlMatch = /\burl\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs)
-    const sigMatch = /\bsparkle:edSignature\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs)
-    const rawUrl = urlMatch?.[1] ?? urlMatch?.[2]
-    const rawSig = sigMatch?.[1] ?? sigMatch?.[2]
+    // Require whitespace boundary before attribute name so `data-url="..."` or `x:url="..."`
+    // cannot shadow the real `url="..."` attribute, and reject duplicate attributes.
+    const urlMatches = [...attrs.matchAll(/(?:^|\s)url\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)]
+    const sigMatches = [
+      ...attrs.matchAll(/(?:^|\s)(?:[A-Za-z_][\w.-]*:)?edSignature\s*=\s*(?:"([^"]*)"|'([^']*)')/gi),
+    ]
+    if (urlMatches.length !== 1 || sigMatches.length !== 1) {
+      return false
+    }
+    const rawUrl = urlMatches[0]?.[1] ?? urlMatches[0]?.[2]
+    const rawSig = sigMatches[0]?.[1] ?? sigMatches[0]?.[2]
 
     // Reject XML character/entity references inside URLs so `&#46;&#46;` cannot smuggle path traversal.
     if (!rawUrl || rawUrl.includes('&') || !isAllowedAppcastUrl(rawUrl) || !isValidBase64Ed25519Signature(rawSig)) {
@@ -203,16 +169,45 @@ export function validateAppcastXmlPayload(xml: string): boolean {
     }
   }
 
-  const releaseNotesOpenCount = [...withoutComments.matchAll(/<sparkle:releaseNotesLink\b/gi)].length
+  // Match any namespace prefix (or default namespace) for releaseNotesLink so alternate xmlns prefixes
+  // like `<s:releaseNotesLink>` cannot bypass validation.
+  const releaseNotesOpenCount = [
+    ...withoutComments.matchAll(/<(?:[A-Za-z_][\w.-]*:)?releaseNotesLink\b/gi),
+  ].length
   const releaseNotesMatches = [
-    ...withoutComments.matchAll(/<sparkle:releaseNotesLink\b[^>]*>([^<]*)<\/sparkle:releaseNotesLink>/gi),
+    ...withoutComments.matchAll(
+      /<(?:([A-Za-z_][\w.-]*):)?releaseNotesLink\b[^>]*>([^<]*)<\/(?:([A-Za-z_][\w.-]*):)?releaseNotesLink\s*>/gi,
+    ),
   ]
   if (releaseNotesMatches.length !== releaseNotesOpenCount) {
     return false
   }
   for (const match of releaseNotesMatches) {
-    const link = (match[1] ?? '').trim()
+    if ((match[1] ?? '') !== (match[3] ?? '')) {
+      return false
+    }
+    const link = (match[2] ?? '').trim()
     if (link.includes('&') || !isAllowedReleaseNotesUrl(link)) {
+      return false
+    }
+  }
+
+  // Reject `<content:encoded>` outright (unused by Sparkle feed generator, avoids WebView XSS surface).
+  if (/<(?:[A-Za-z_][\w.-]*:)?encoded\b/i.test(withoutComments)) {
+    return false
+  }
+
+  // Fail-closed `<description>` open/close parity (supporting valid XML `</description >` whitespace)
+  // plus decoded entity & active HTML XSS scanning.
+  const descriptionOpenCount = [...withoutComments.matchAll(/<description\b/gi)].length
+  const descriptionMatches = [
+    ...withoutComments.matchAll(/<description\b[^>]*>([\s\S]*?)<\/description\s*>/gi),
+  ]
+  if (descriptionMatches.length !== descriptionOpenCount) {
+    return false
+  }
+  for (const match of descriptionMatches) {
+    if (hasUnsafeDescriptionHtml(match[1] ?? '')) {
       return false
     }
   }
@@ -220,49 +215,12 @@ export function validateAppcastXmlPayload(xml: string): boolean {
   return true
 }
 
-async function readBoundedText(response: Response, maxBytes: number): Promise<string | null> {
-  const declared = Number(response.headers.get('content-length') ?? '')
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    void response.body?.cancel()
-    return null
-  }
-  if (!response.body) {
-    const text = await response.text()
-    return text.length <= maxBytes ? text : null
-  }
-
-  const reader = response.body.getReader()
-  const chunks: Uint8Array[] = []
-  let total = 0
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (!value) continue
-      total += value.byteLength
-      if (total > maxBytes) {
-        void reader.cancel()
-        return null
-      }
-      chunks.push(value)
-    }
-  } finally {
-    reader.releaseLock()
-  }
-
-  const combined = new Uint8Array(total)
-  let offset = 0
-  for (const chunk of chunks) {
-    combined.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return new TextDecoder('utf-8').decode(combined)
-}
-
 async function fetchWithValidatedRedirects(
   startUrl: string,
   fetchImpl: typeof fetch,
 ): Promise<Response | null> {
+  // Share one overall timeout budget across the entire redirect chain (prevents 6x timeout amplification).
+  const totalDeadlineSignal = AbortSignal.timeout(FETCH_TIMEOUT_MS)
   let currentUrl = startUrl
   for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
     if (!isAllowedAppcastUrl(currentUrl)) {
@@ -279,7 +237,7 @@ async function fetchWithValidatedRedirects(
         'User-Agent': 'dante-for-creators-appcast/1.0',
       },
       redirect: 'manual',
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      signal: totalDeadlineSignal,
       cf: {
         cacheEverything: true,
         cacheTtlByStatus: { '200-299': 300, '400-599': 60 },
@@ -290,7 +248,7 @@ async function fetchWithValidatedRedirects(
 
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location')
-      void response.body?.cancel()
+      await response.body?.cancel().catch(() => {})
       if (!location) return null
       try {
         currentUrl = new URL(location, currentUrl).toString()
@@ -301,7 +259,7 @@ async function fetchWithValidatedRedirects(
     }
 
     if (response.url && !isAllowedAppcastUrl(response.url)) {
-      void response.body?.cancel()
+      await response.body?.cancel().catch(() => {})
       return null
     }
     return response
@@ -324,45 +282,56 @@ export async function fetchSparkleAppcast(
     return { ok: false, status: 503, source: 'unavailable' }
   }
 
-  try {
-    const response = await fetchWithValidatedRedirects(UPSTREAM_APPCAST_URL, fetchImpl)
-    if (!response) {
-      failureBackoffUntil = Date.now() + FAILURE_BACKOFF_TTL_MS
-      if (cachedAppcast) {
-        return { ok: true, xml: cachedAppcast.xml, status: 200, source: 'stale' }
-      }
-      return { ok: false, status: 502, source: 'unavailable' }
-    }
+  // Coalesce concurrent upstream fetches (`ADR-009`, `AppcastProxyCache.tla`) to prevent cache stampedes.
+  if (inflightFetch) {
+    return inflightFetch
+  }
 
-    if (!response.ok) {
-      void response.body?.cancel()
+  inflightFetch = (async (): Promise<AppcastFetchResult> => {
+    try {
+      const response = await fetchWithValidatedRedirects(UPSTREAM_APPCAST_URL, fetchImpl)
+      if (!response) {
+        failureBackoffUntil = Date.now() + FAILURE_BACKOFF_TTL_MS
+        if (cachedAppcast) {
+          return { ok: true, xml: cachedAppcast.xml, status: 200, source: 'stale' }
+        }
+        return { ok: false, status: 502, source: 'unavailable' }
+      }
+
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {})
+        failureBackoffUntil = Date.now() + FAILURE_BACKOFF_TTL_MS
+        if (cachedAppcast) {
+          return { ok: true, xml: cachedAppcast.xml, status: 200, source: 'stale' }
+        }
+        return { ok: false, status: 503, source: 'unavailable' }
+      }
+
+      const body = await readBoundedText(response, MAX_APPCAST_BYTES)
+      if (!body || !validateAppcastXmlPayload(body)) {
+        failureBackoffUntil = Date.now() + FAILURE_BACKOFF_TTL_MS
+        if (cachedAppcast) {
+          return { ok: true, xml: cachedAppcast.xml, status: 200, source: 'stale' }
+        }
+        return { ok: false, status: 502, source: 'unavailable' }
+      }
+
+      cachedAppcast = {
+        xml: body,
+        expiresAt: Date.now() + SUCCESS_CACHE_TTL_MS,
+      }
+      failureBackoffUntil = 0
+      return { ok: true, xml: body, status: 200, source: 'fresh' }
+    } catch {
       failureBackoffUntil = Date.now() + FAILURE_BACKOFF_TTL_MS
       if (cachedAppcast) {
         return { ok: true, xml: cachedAppcast.xml, status: 200, source: 'stale' }
       }
       return { ok: false, status: 503, source: 'unavailable' }
+    } finally {
+      inflightFetch = null
     }
+  })()
 
-    const body = await readBoundedText(response, MAX_APPCAST_BYTES)
-    if (!body || !validateAppcastXmlPayload(body)) {
-      failureBackoffUntil = Date.now() + FAILURE_BACKOFF_TTL_MS
-      if (cachedAppcast) {
-        return { ok: true, xml: cachedAppcast.xml, status: 200, source: 'stale' }
-      }
-      return { ok: false, status: 502, source: 'unavailable' }
-    }
-
-    cachedAppcast = {
-      xml: body,
-      expiresAt: Date.now() + SUCCESS_CACHE_TTL_MS,
-    }
-    failureBackoffUntil = 0
-    return { ok: true, xml: body, status: 200, source: 'fresh' }
-  } catch {
-    failureBackoffUntil = Date.now() + FAILURE_BACKOFF_TTL_MS
-    if (cachedAppcast) {
-      return { ok: true, xml: cachedAppcast.xml, status: 200, source: 'stale' }
-    }
-    return { ok: false, status: 503, source: 'unavailable' }
-  }
+  return inflightFetch
 }

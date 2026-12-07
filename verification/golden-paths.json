@@ -1,0 +1,1021 @@
+{
+  "schema_version": 1,
+  "repository": "PlaybookMediaLLC/dante-creator-studio",
+  "critical_discovery_globs": [
+    "web/src/routes/**/*.ts",
+    "web/src/routes/**/*.tsx",
+    "web/src/server/**/*.ts",
+    "scripts/*.py",
+    "Textream/Textream/*Server*.swift",
+    "tooling/guardrails/*.py"
+  ],
+  "discovery_exclusions": [
+    "tooling/guardrails/__init__.py",
+    "web/src/routeTree.gen.ts"
+  ],
+  "golden_paths": [
+    {
+      "id": "GP-01",
+      "name": "Smart Follow Voice-Synced Teleprompter & Speech Alignment",
+      "description": "Parses creator scripts with markup/cues, runs streaming Smith-Waterman Smart Follow alignment, handles Smart Retake and silence/restart recovery across macOS and iOS prompter surfaces.",
+      "criticality": "critical",
+      "owning_module": "Textream/Shared/PromptMatcher",
+      "platform_execution": "macos",
+      "entry_points": [
+        "NotchOverlayController.show",
+        "PromptSessionController.startSession",
+        "PromptMatcher.matchWithEvent"
+      ],
+      "canonical_implementation": [
+        "Textream/Shared/PromptMatcher.swift",
+        "Textream/Shared/PromptTextProcessor.swift",
+        "Textream/Shared/SpeechTextAlignment.swift",
+        "Textream/Shared/RecognitionRestartPolicy.swift",
+        "Textream/Textream/SpeechRecognizer.swift",
+        "Textream/Textream/LocalSpeechEngine.swift",
+        "Textream/Textream/NotchOverlayController.swift",
+        "Textream/TextreamiOS/Speech/SpeechFollower.swift"
+      ],
+      "protected_files": [
+        "Textream/Shared/PromptMatcher.swift",
+        "Textream/Shared/PromptTextProcessor.swift",
+        "Textream/Shared/SpeechTextAlignment.swift",
+        "Textream/Shared/RecognitionRestartPolicy.swift",
+        "Textream/Shared/PreRollCountdown.swift",
+        "Textream/Shared/TimedScrollSchedule.swift",
+        "Textream/Shared/StageCueMetadata.swift",
+        "Textream/Textream/SpeechRecognizer.swift",
+        "Textream/Textream/LocalSpeechEngine.swift",
+        "Textream/Textream/NotchOverlayController.swift",
+        "Textream/Textream/ExternalDisplayController.swift",
+        "Textream/Textream/VoiceActivityDetector.swift",
+        "Textream/TextreamiOS/Speech/SpeechFollower.swift",
+        "Textream/TextreamiOS/Speech/VoiceActivityDetector.swift"
+      ],
+      "transitive_dependencies": [
+        "Textream/Shared/PronunciationDictionary.swift",
+        "Textream/Shared/TalkingPointsDeck.swift",
+        "Textream/Textream/NotchSettings.swift",
+        "benchmarks/speech-tracking/run.go",
+        "benchmarks/speech-tracking/Sources/bench/main.swift"
+      ],
+      "persistence_models": [
+        "UserDefaults(NotchSettings)",
+        "benchmarks/speech-tracking/results"
+      ],
+      "invariants": ["INV-10", "INV-14"],
+      "specifications": [
+        "benchmarks/speech-tracking/PLAN.md"
+      ],
+      "tests": {
+        "unit": [
+          "Textream/TextreamTests/SmartRetakeTests.swift",
+          "Textream/TextreamiOSTests/PromptMatcherTests.swift",
+          "Textream/TextreamiOSTests/PromptCoreTests.swift",
+          "benchmarks/speech-tracking/run_test.go"
+        ],
+        "integration": [
+          "Textream/TextreamTests/EndToEndWorkflowGuardrailTests.swift",
+          "Textream/TextreamTests/GlobalHotkeyAndPreRollTests.swift"
+        ],
+        "contract": [
+          "Textream/TextreamTests/RedrawAndBroadcastTests.swift"
+        ],
+        "e2e": [
+          "Textream/TextreamUITests/StudioJourneyUITests.swift",
+          "benchmarks/speech-tracking/run.go"
+        ]
+      },
+      "security_requirements": [
+        "On-device speech processing only (zero cloud audio upload)",
+        "Strict Swift 6 concurrency ratchets and #if DEBUG launch-flag isolation"
+      ],
+      "performance_requirements": [
+        "Pass all Layer A (30 seeds) and Layer B real-audio gating cases in benchmarks/speech-tracking (-check)",
+        "Zero regression beyond 10% MAD threshold on desktop micro layout/broadcast benchmarks"
+      ],
+      "adrs": ["ADR-003", "ADR-005", "ADR-009"],
+      "required_ci_checks": [
+        "Static Safety, Unit, Query-Perf & Bundle Budgets",
+        "macOS & iOS Build + Unit Tests + Speech Benchmark",
+        "Speech tracking benchmark"
+      ]
+    },
+    {
+      "id": "GP-02",
+      "name": "Script Library, Projects, Packaging, Trash & Cross-Device Sync",
+      "description": "Persists scripts, projects, snippets, hooks, language variants, and content-addressed thumbnails; manages soft-delete/restore/scrubbed-purge and LWW sync across CloudKit and LAN.",
+      "criticality": "critical",
+      "owning_module": "Textream/Shared/ScriptLibrary",
+      "platform_execution": "both",
+      "entry_points": [
+        "ScriptLibraryStore.init",
+        "ScriptTrashOperations.softDelete",
+        "ScriptSyncCoordinator.sync",
+        "ScriptThumbnailStore.ingestImage"
+      ],
+      "canonical_implementation": [
+        "Textream/Shared/ScriptLibrary.swift",
+        "Textream/Shared/ScriptSyncEngine.swift",
+        "Textream/Shared/ScriptTrashOperations.swift",
+        "Textream/Shared/ScriptPackaging.swift",
+        "Textream/Shared/ScriptThumbnailStore.swift",
+        "Textream/Shared/HookVariants.swift",
+        "Textream/Shared/ScriptLanguageVariants.swift",
+        "Textream/Shared/StudioSnippet.swift",
+        "Textream/Textream/ScriptLibraryStore.swift"
+      ],
+      "protected_files": [
+        "Textream/Shared/ScriptLibrary.swift",
+        "Textream/Shared/ScriptSyncEngine.swift",
+        "Textream/Shared/ScriptTrashOperations.swift",
+        "Textream/Shared/ScriptPackaging.swift",
+        "Textream/Shared/ScriptThumbnailStore.swift",
+        "Textream/Shared/HookVariants.swift",
+        "Textream/Shared/ScriptLanguageVariants.swift",
+        "Textream/Shared/StudioSnippet.swift",
+        "Textream/Shared/ScriptQueue.swift",
+        "Textream/Textream/ScriptLibraryStore.swift",
+        "Textream/TextreamiOS/Models/AppModel.swift"
+      ],
+      "transitive_dependencies": [
+        "Textream/Shared/StudioRemoteProtocol.swift",
+        "Textream/Shared/SectionRuntimeBudget.swift"
+      ],
+      "persistence_models": [
+        "Library/scripts.json",
+        "Library/folders.json",
+        "Library/snippets.json",
+        "Library/Thumbnails/<sha256>.jpg",
+        "CloudKit:DanteScriptsZone",
+        "CloudKit:DanteThumbnailsZone"
+      ],
+      "invariants": ["INV-08", "INV-14"],
+      "specifications": [
+        "verification/specs/tla/ScriptTrashAndSync.tla"
+      ],
+      "tests": {
+        "unit": [
+          "Textream/TextreamTests/ScriptTrashTests.swift",
+          "Textream/TextreamTests/ScriptSyncTests.swift",
+          "Textream/TextreamTests/ScriptPackagingTests.swift",
+          "Textream/TextreamTests/HookVariantsTests.swift",
+          "Textream/TextreamTests/MultiLanguageVariantsTests.swift",
+          "Textream/TextreamTests/StudioSnippetsTests.swift"
+        ],
+        "integration": [
+          "Textream/TextreamiOSTests/ScriptPackagingIOSTests.swift",
+          "Textream/TextreamiOSTests/HookVariantsiOSTests.swift",
+          "Textream/TextreamiOSTests/MultiLanguageVariantsIOSTests.swift",
+          "Textream/TextreamiOSTests/StudioSnippetsIOSTests.swift"
+        ],
+        "contract": [
+          "verification/specs/tla/ScriptTrashAndSync.tla"
+        ],
+        "e2e": [
+          "Textream/TextreamTests/EndToEndWorkflowGuardrailTests.swift",
+          "Textream/TextreamUITests/StudioJourneyUITests.swift"
+        ]
+      },
+      "security_requirements": [
+        "0o600/0o700 atomic persistence, EXIF/GPS stripping on thumbnails, symlink/FIFO rejection on image ingest",
+        "Scrubbed permanent purge clears all script content fields"
+      ],
+      "performance_requirements": [
+        "Thumbnail quota capped at 128 MB / 500 assets and <= 512 KB per JPEG",
+        "Debounced disk saves (350 ms) and coalesced single-flight CloudKit sync"
+      ],
+      "adrs": ["ADR-006", "ADR-007", "ADR-009"],
+      "required_ci_checks": [
+        "Static Safety, Unit, Query-Perf & Bundle Budgets",
+        "macOS & iOS Build + Unit Tests + Speech Benchmark"
+      ]
+    },
+    {
+      "id": "GP-03",
+      "name": "Two-Way Linked Local Files & Document/URL Script Import",
+      "description": "Provides bidirectional 3-way hash sync with local Markdown/text files and hardened import from TXT, MD, RTF, DOCX, PPTX, Keynote IWA, and web article URLs.",
+      "criticality": "high",
+      "owning_module": "Textream/Shared/LocalFileSyncAndImport",
+      "platform_execution": "macos",
+      "entry_points": [
+        "LocalFileSyncCoordinator.linkFile",
+        "ScriptImporter.importDocument",
+        "URLSessionWebArticleFetcher.fetch"
+      ],
+      "canonical_implementation": [
+        "Textream/Shared/LocalFileSyncCoordinator.swift",
+        "Textream/Shared/LinkedScriptFile.swift",
+        "Textream/Shared/LinkedFileStorage.swift",
+        "Textream/Shared/ScriptImporter.swift",
+        "Textream/Shared/ArchiveZipReader.swift",
+        "Textream/Shared/KeynoteIWAReader.swift",
+        "Textream/Shared/WebArticleFetcher.swift",
+        "Textream/Shared/HTMLReadabilityExtractor.swift",
+        "Textream/Shared/URLArticleScriptConverter.swift"
+      ],
+      "protected_files": [
+        "Textream/Shared/LocalFileSyncCoordinator.swift",
+        "Textream/Shared/LinkedScriptFile.swift",
+        "Textream/Shared/LinkedFileStorage.swift",
+        "Textream/Shared/LinkedFileStatusBar.swift",
+        "Textream/Shared/ScriptImporter.swift",
+        "Textream/Shared/ArchiveZipReader.swift",
+        "Textream/Shared/KeynoteIWAReader.swift",
+        "Textream/Shared/PresentationNotesExtractor.swift",
+        "Textream/Shared/WebArticleFetcher.swift",
+        "Textream/Shared/HTMLReadabilityExtractor.swift",
+        "Textream/Shared/URLArticleScriptConverter.swift",
+        "Textream/Textream/ScriptLibraryStore+LocalFileSync.swift",
+        "Textream/Textream/LinkedFileActionsMac.swift"
+      ],
+      "transitive_dependencies": [
+        "Textream/Shared/ScriptLibrary.swift",
+        "Textream/Shared/TalkingPointsDeck.swift"
+      ],
+      "persistence_models": [
+        "Library/linked-files.json"
+      ],
+      "invariants": ["INV-01", "INV-09", "INV-14"],
+      "specifications": [
+        "docs/adr/ADR-007-persistence-and-migration-integrity.md"
+      ],
+      "tests": {
+        "unit": [
+          "Textream/TextreamTests/LocalFileSyncTests.swift",
+          "Textream/TextreamTests/ScriptImporterTests.swift",
+          "Textream/TextreamTests/URLArticleImporterTests.swift"
+        ],
+        "integration": [
+          "Textream/TextreamiOSTests/LocalFileSyncIOSTests.swift",
+          "Textream/TextreamiOSTests/URLArticleImporterIOSTests.swift"
+        ],
+        "contract": [
+          "Textream/TextreamTests/LocalFileSyncTests.swift"
+        ],
+        "e2e": [
+          "Textream/TextreamTests/EndToEndWorkflowGuardrailTests.swift"
+        ]
+      },
+      "security_requirements": [
+        "S-6: remote CloudKit/LAN merges never trigger automatic local file write-back",
+        "Cookieless HTTPS port-443 web import with fail-closed SSRF IPv4/IPv6/NAT64 filtering and zero URL persistence",
+        "O_NOFOLLOW/O_NONBLOCK POSIX guards on linked files and XXE/ZIP-bomb caps on imports"
+      ],
+      "performance_requirements": [
+        "Linked files capped at 4 MiB; web article import capped at 4 MiB / 20s / 60k DOM nodes / 400 KiB script output"
+      ],
+      "adrs": ["ADR-004", "ADR-007", "ADR-008"],
+      "required_ci_checks": [
+        "Static Safety, Unit, Query-Perf & Bundle Budgets",
+        "macOS & iOS Build + Unit Tests + Speech Benchmark"
+      ]
+    },
+    {
+      "id": "GP-04",
+      "name": "LAN Browser Monitor, Director Console & iOS Studio Remote Protocol",
+      "description": "Serves embedded read-only Browser Monitor and interactive Director Console over LAN HTTP+WebSocket, plus Bonjour-discovered 6-digit PIN iOS Studio Remote control and 1-RTT sync.",
+      "criticality": "critical",
+      "owning_module": "Textream/LANServers",
+      "platform_execution": "both",
+      "entry_points": [
+        "BrowserServer.start",
+        "DirectorServer.start",
+        "StudioRemoteClient.connect"
+      ],
+      "canonical_implementation": [
+        "Textream/Textream/BrowserServer.swift",
+        "Textream/Textream/DirectorServer.swift",
+        "Textream/Shared/StudioRemoteProtocol.swift",
+        "Textream/TextreamiOS/Models/StudioRemoteClient.swift"
+      ],
+      "protected_files": [
+        "Textream/Textream/BrowserServer.swift",
+        "Textream/Textream/DirectorServer.swift",
+        "Textream/Shared/StudioRemoteProtocol.swift",
+        "Textream/TextreamiOS/Models/StudioRemoteClient.swift"
+      ],
+      "transitive_dependencies": [
+        "Textream/Shared/PromptTextProcessor.swift",
+        "Textream/Shared/SmartTextFitEngine.swift",
+        "Textream/Shared/ScriptLibrary.swift",
+        "tooling/guardrails/e2e_and_perf.py"
+      ],
+      "persistence_models": [
+        "In-memory WebSocket session state & Bonjour TXT metadata"
+      ],
+      "invariants": ["INV-05", "INV-06", "INV-15"],
+      "specifications": [
+        "verification/specs/tla/DirectorAuthAndSession.tla"
+      ],
+      "tests": {
+        "unit": [
+          "Textream/TextreamTests/StudioIntegrationsTests.swift",
+          "Textream/TextreamTests/RedrawAndBroadcastTests.swift",
+          "Textream/TextreamiOSTests/CreatorFeaturesTests.swift",
+          "tests/test_guardrails.py"
+        ],
+        "integration": [
+          "tests/test_smart_text_fit.py",
+          "tests/test_security_fuzz_and_migration.py"
+        ],
+        "contract": [
+          "verification/specs/tla/DirectorAuthAndSession.tla",
+          "tests/test_guardrails.py"
+        ],
+        "e2e": [
+          "tooling/guardrails/e2e_and_perf.py",
+          "tests/test_smart_text_fit.py"
+        ]
+      },
+      "security_requirements": [
+        "Constant-time 256-bit token and 6-digit PIN authentication, 30s lockout + rotation",
+        "Strict .webDirector vs .studioRemotePIN command isolation and HTTP-disable session revocation",
+        "Zero eval/innerHTML XSS sinks in embedded HTML/JS"
+      ],
+      "performance_requirements": [
+        "BrowserServer 50k-word render <= 2500 ms and Smart Text Fit compute <= 500 ms",
+        "DirectorServer live state update p95 <= 100 ms"
+      ],
+      "adrs": ["ADR-006", "ADR-008", "ADR-009"],
+      "required_ci_checks": [
+        "Static Safety, Unit, Query-Perf & Bundle Budgets",
+        "Live Playwright E2E, SSR Speed, Web Vitals & Embedded Server Benchmarks",
+        "macOS & iOS Build + Unit Tests + Speech Benchmark"
+      ]
+    },
+    {
+      "id": "GP-05",
+      "name": "OBS WebSocket v5 Recording Sync, Hotkeys & Deep Links",
+      "description": "Synchronizes teleprompter takes with OBS Studio recording via 6-state loop-free WebSocket v5 client, handles background clicker/pedal hotkeys, and validates dante:// deep links.",
+      "criticality": "high",
+      "owning_module": "Textream/Integrations",
+      "platform_execution": "both",
+      "entry_points": [
+        "OBSSyncCoordinator.beginPrompterLaunch",
+        "OBSWebSocketClient.connect",
+        "StudioKeyMonitor.start",
+        "TextreamService.handleURL"
+      ],
+      "canonical_implementation": [
+        "Textream/Shared/OBSWebSocketProtocol.swift",
+        "Textream/Textream/OBSWebSocketClient.swift",
+        "Textream/Textream/OBSSyncCoordinator.swift",
+        "Textream/Textream/GlobalHotkeyMonitor.swift",
+        "Textream/Shared/HardwareControlBridge.swift",
+        "Textream/Shared/DanteAppLinks.swift",
+        "Textream/Textream/TextreamService.swift"
+      ],
+      "protected_files": [
+        "Textream/Shared/OBSWebSocketProtocol.swift",
+        "Textream/Textream/OBSWebSocketClient.swift",
+        "Textream/Textream/OBSSyncCoordinator.swift",
+        "Textream/Textream/GlobalHotkeyMonitor.swift",
+        "Textream/Shared/HardwareControlBridge.swift",
+        "Textream/Shared/DanteAppLinks.swift",
+        "Textream/Textream/TextreamService.swift",
+        "Textream/Textream/TextreamApp.swift"
+      ],
+      "transitive_dependencies": [
+        "Textream/Shared/StudioRemoteProtocol.swift",
+        "Textream/Textream/NotchOverlayController.swift"
+      ],
+      "persistence_models": [
+        "UserDefaults(NotchSettings OBS & hotkey bindings)"
+      ],
+      "invariants": ["INV-07", "INV-14"],
+      "specifications": [
+        "verification/specs/tla/OBSSyncStateMachine.tla"
+      ],
+      "tests": {
+        "unit": [
+          "Textream/TextreamTests/StudioIntegrationsTests.swift",
+          "Textream/TextreamTests/GlobalHotkeyAndPreRollTests.swift",
+          "Textream/TextreamTests/AppWindowLifecycleTests.swift"
+        ],
+        "integration": [
+          "web/tests/site.test.tsx",
+          "Textream/TextreamTests/StudioIntegrationsTests.swift"
+        ],
+        "contract": [
+          "verification/specs/tla/OBSSyncStateMachine.tla"
+        ],
+        "e2e": [
+          "Textream/TextreamTests/EndToEndWorkflowGuardrailTests.swift"
+        ]
+      },
+      "security_requirements": [
+        "Fail-closed desktop-audio safety audit on OBS connect/disconnect",
+        "Zero-keystroke-logging contract for GlobalHotkeyMonitor honoring Secure Event Input",
+        "Strict dante://read?text= validation blocking spoken cue routes"
+      ],
+      "performance_requirements": [
+        "OBS WebSocket message frame cap 64 KiB; 3s/5s bounded start-wait fallback"
+      ],
+      "adrs": ["ADR-006", "ADR-008", "ADR-009"],
+      "required_ci_checks": [
+        "Static Safety, Unit, Query-Perf & Bundle Budgets",
+        "macOS & iOS Build + Unit Tests + Speech Benchmark"
+      ]
+    },
+    {
+      "id": "GP-06",
+      "name": "Rehearsal, Speakability, Runtime Budgeting, Smart Text Fit & Ramble",
+      "description": "Analyzes script speakability, pronunciation dictionaries, section runtime budgets, Smart Text Fit layout optimization, pace calibration, and Ramble-to-Script authoring.",
+      "criticality": "high",
+      "owning_module": "Textream/Shared/RehearsalAndAuthoring",
+      "platform_execution": "macos",
+      "entry_points": [
+        "SpeakabilityAnalyzer.analyze",
+        "SectionRuntimeScanner.parsePage",
+        "SmartTextFitEngine.computeOptimalFitAdjustment",
+        "RambleScriptEngine.build"
+      ],
+      "canonical_implementation": [
+        "Textream/Shared/SpeakabilityAnalyzer.swift",
+        "Textream/Shared/PronunciationDictionary.swift",
+        "Textream/Shared/SectionRuntimeBudget.swift",
+        "Textream/Shared/SmartTextFitEngine.swift",
+        "Textream/Shared/PaceCalibrationEngine.swift",
+        "Textream/Shared/PacingCoachEngine.swift",
+        "Textream/Shared/RambleScriptEngine.swift",
+        "Textream/Shared/CreatorPreset.swift"
+      ],
+      "protected_files": [
+        "Textream/Shared/SpeakabilityAnalyzer.swift",
+        "Textream/Shared/PronunciationDictionary.swift",
+        "Textream/Shared/SectionRuntimeBudget.swift",
+        "Textream/Shared/SmartTextFitEngine.swift",
+        "Textream/Shared/PaceCalibrationEngine.swift",
+        "Textream/Shared/PacingCoachEngine.swift",
+        "Textream/Shared/RambleScriptEngine.swift",
+        "Textream/Shared/RambleRefinementService.swift",
+        "Textream/Shared/CreatorPreset.swift",
+        "Textream/Shared/ReadingErgonomics.swift",
+        "Textream/Textream/DictationManager.swift",
+        "Textream/Textream/DictationText.swift"
+      ],
+      "transitive_dependencies": [
+        "Textream/Shared/PromptTextProcessor.swift",
+        "web/src/data/features.ts"
+      ],
+      "persistence_models": [
+        "Application Support PronunciationDictionary & PaceCalibration"
+      ],
+      "invariants": ["INV-14", "INV-15"],
+      "specifications": [
+        "docs/adr/ADR-003-architectural-boundaries.md"
+      ],
+      "tests": {
+        "unit": [
+          "Textream/TextreamTests/SpeakabilityTests.swift",
+          "Textream/TextreamTests/SectionRuntimeBudgetTests.swift",
+          "Textream/TextreamTests/SmartTextFitTests.swift",
+          "Textream/TextreamTests/PaceCalibrationTests.swift",
+          "Textream/TextreamTests/PacingCoachTests.swift",
+          "Textream/TextreamTests/RambleScriptEngineTests.swift",
+          "Textream/TextreamTests/PronunciationDictionaryFeatureTests.swift",
+          "tests/test_dictation.py"
+        ],
+        "integration": [
+          "Textream/TextreamiOSTests/SpeakabilityiOSTests.swift",
+          "Textream/TextreamiOSTests/SectionRuntimeBudgetIOSTests.swift",
+          "Textream/TextreamiOSTests/SmartTextFitIOSTests.swift",
+          "web/tests/site.test.tsx"
+        ],
+        "contract": [
+          "web/tests/site.test.tsx",
+          "tests/test_smart_text_fit.py"
+        ],
+        "e2e": [
+          "tests/test_smart_text_fit.py",
+          "Textream/TextreamTests/PerformanceAndQueryGuardrailTests.swift"
+        ]
+      },
+      "security_requirements": [
+        "Zero external network calls during offline rehearsal, speakability, or dictation"
+      ],
+      "performance_requirements": [
+        "O(N) section runtime scanning and <= 500 ms Smart Text Fit on 50k words"
+      ],
+      "adrs": ["ADR-001", "ADR-003", "ADR-010"],
+      "required_ci_checks": [
+        "Static Safety, Unit, Query-Perf & Bundle Budgets",
+        "Live Playwright E2E, SSR Speed, Web Vitals & Embedded Server Benchmarks",
+        "macOS & iOS Build + Unit Tests + Speech Benchmark"
+      ]
+    },
+    {
+      "id": "GP-07",
+      "name": "Take Recording, Crash-Safe Persistence & NLE/Caption Exports",
+      "description": "Records word-aligned take timelines and markers, persists sidecars and index crash-safely, and exports SRT, VTT, FCPXML, EDL, Premiere CSV/JSON, and Rough Cuts.",
+      "criticality": "critical",
+      "owning_module": "Textream/Shared/TakesAndExports",
+      "platform_execution": "macos",
+      "entry_points": [
+        "TakeSessionController.beginSession",
+        "TakeHistoryStore.recordCompletedTake",
+        "TakeExportFormat.render"
+      ],
+      "canonical_implementation": [
+        "Textream/Shared/TakeTimelineRecorder.swift",
+        "Textream/Shared/TakeHistoryPersistence.swift",
+        "Textream/Shared/TakeExporters.swift",
+        "Textream/Shared/TranscriptJSONExporter.swift",
+        "Textream/Shared/RoughCutBuilder.swift",
+        "Textream/Textream/TakeSessionController.swift",
+        "Textream/Textream/TakeHistoryStore.swift"
+      ],
+      "protected_files": [
+        "Textream/Shared/TakeTimelineRecorder.swift",
+        "Textream/Shared/TakeHistoryPersistence.swift",
+        "Textream/Shared/TakeExporters.swift",
+        "Textream/Shared/TranscriptJSONExporter.swift",
+        "Textream/Shared/RoughCutBuilder.swift",
+        "Textream/Shared/KineticCaptionPlan.swift",
+        "Textream/Textream/TakeSessionController.swift",
+        "Textream/Textream/TakeHistoryStore.swift",
+        "Textream/TextreamiOS/Capture/SavedRecordingsStore.swift"
+      ],
+      "transitive_dependencies": [
+        "Textream/Shared/PromptTextProcessor.swift",
+        "Textream/Shared/OBSWebSocketProtocol.swift"
+      ],
+      "persistence_models": [
+        "TakeHistory/index.json",
+        "TakeSidecars/mac-take-<uuid>.json"
+      ],
+      "invariants": ["INV-11", "INV-14"],
+      "specifications": [
+        "docs/adr/ADR-007-persistence-and-migration-integrity.md"
+      ],
+      "tests": {
+        "unit": [
+          "Textream/TextreamTests/TakeExportTests.swift",
+          "Textream/TextreamTests/RoughCutBuilderTests.swift",
+          "Textream/TextreamTests/PhaseCProductionTests.swift"
+        ],
+        "integration": [
+          "Textream/TextreamTests/EndToEndWorkflowGuardrailTests.swift",
+          "Textream/TextreamiOSTests/PhaseCiOSTests.swift"
+        ],
+        "contract": [
+          "Textream/TextreamTests/TakeExportTests.swift"
+        ],
+        "e2e": [
+          "Textream/TextreamTests/EndToEndWorkflowGuardrailTests.swift"
+        ]
+      },
+      "security_requirements": [
+        "Symlink rejection, 16 MiB cap, 0o600 permissions, CSV formula-injection escaping, XML escaping"
+      ],
+      "performance_requirements": [
+        "500 retained takes max; fast linear export generation verified in PerformanceAndQueryGuardrailTests"
+      ],
+      "adrs": ["ADR-007", "ADR-010"],
+      "required_ci_checks": [
+        "Static Safety, Unit, Query-Perf & Bundle Budgets",
+        "macOS & iOS Build + Unit Tests + Speech Benchmark"
+      ]
+    },
+    {
+      "id": "GP-08",
+      "name": "Local AI Speech Models, Voiceover Synthesis & GPL-Free Catalog Compliance",
+      "description": "Manages immutable SHA-pinned speech recognition and Kokoro synthesis catalogs, download integrity verification, and strict copyleft GPL exclusion across packages and bundles.",
+      "criticality": "critical",
+      "owning_module": "scripts/verify_synthesis_catalog_sync",
+      "platform_execution": "both",
+      "entry_points": [
+        "scripts/verify_synthesis_catalog_sync.py",
+        "ModelDownloadManager.download",
+        "SpeechModelCatalog.load"
+      ],
+      "canonical_implementation": [
+        "scripts/verify_synthesis_catalog_sync.py",
+        "Textream/Textream/Resources/SpeechModelCatalog.json",
+        "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Resources/SynthesisModelCatalog.json",
+        "Textream/Textream/SpeechModelCatalog.swift",
+        "Textream/Textream/ModelDownloadManager.swift",
+        "Textream/Textream/ModelRepositoryStore.swift"
+      ],
+      "protected_files": [
+        "scripts/verify_synthesis_catalog_sync.py",
+        "Textream/Textream/Resources/SpeechModelCatalog.json",
+        "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Resources/SynthesisModelCatalog.json",
+        "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Resources/FluidAudio-Licenses.txt",
+        "Textream/Vendor/DanteSynthesisKit/Package.swift",
+        "Textream/Vendor/DanteSynthesisKit/Package@swift-6.2.swift",
+        "Textream/Textream/SpeechModelCatalog.swift",
+        "Textream/Textream/ModelDownloadManager.swift",
+        "Textream/Textream/ModelRepositoryStore.swift"
+      ],
+      "transitive_dependencies": [
+        "tooling/guardrails/static_guardrails.py",
+        "scripts/verify_bundle_compliance.py"
+      ],
+      "persistence_models": [
+        "SpeechModelCatalog.json",
+        "SynthesisModelCatalog.json",
+        "Application Support/Models/"
+      ],
+      "invariants": ["INV-13"],
+      "specifications": [
+        "docs/adr/ADR-013-safe-dependency-and-catalog-management.md"
+      ],
+      "tests": {
+        "unit": [
+          "tests/test_synthesis_catalog_sync.py",
+          "tests/test_guardrails.py"
+        ],
+        "integration": [
+          "tests/test_phase_d_benchmarks_and_docs.py",
+          "tests/test_security_fuzz_and_migration.py"
+        ],
+        "contract": [
+          "tests/test_synthesis_catalog_sync.py"
+        ],
+        "e2e": [
+          "tests/test_bundle_compliance.py"
+        ]
+      },
+      "security_requirements": [
+        "40-char immutable commit SHAs and 64-char SHA-256 digests on every model file",
+        "Zero GPL / LuxTtsG2pResources / espeak assets in active Swift code, catalogs, or bundles"
+      ],
+      "performance_requirements": [
+        "Catalog validation completes in < 100 ms"
+      ],
+      "adrs": ["ADR-011", "ADR-013"],
+      "required_ci_checks": [
+        "Static Safety, Unit, Query-Perf & Bundle Budgets",
+        "macOS Unit Tests, App Store Archive & Intel Build"
+      ]
+    },
+    {
+      "id": "GP-09",
+      "name": "Sparkle 2 Appcast Generation, Proxy & GitHub Releases Distribution",
+      "description": "Generates deterministic Ed25519-signed Sparkle appcast feeds during release and serves validated, request-coalesced /appcast.xml and GitHub release downloads on Cloudflare Workers.",
+      "criticality": "critical",
+      "owning_module": "web/src/server",
+      "platform_execution": "both",
+      "entry_points": [
+        "GET /appcast.xml",
+        "HEAD /appcast.xml",
+        "getLatestRelease",
+        "scripts/generate_appcast.py",
+        "AppUpdateController.checkForUpdates"
+      ],
+      "canonical_implementation": [
+        "web/src/server/urlPolicy.ts",
+        "web/src/server/appcast.ts",
+        "web/src/server/releases.ts",
+        "web/src/routes/appcast[.]xml.ts",
+        "scripts/generate_appcast.py",
+        "Textream/Textream/AppUpdateController.swift"
+      ],
+      "protected_files": [
+        "web/src/server/urlPolicy.ts",
+        "web/src/server/appcast.ts",
+        "web/src/server/releases.ts",
+        "web/src/routes/appcast[.]xml.ts",
+        "scripts/generate_appcast.py",
+        "Textream/Textream/AppUpdateController.swift"
+      ],
+      "transitive_dependencies": [
+        "web/src/data/site.ts",
+        "web/src/data/changelog.ts",
+        "Textream/Info.plist",
+        "Textream/Info-AppStore.plist"
+      ],
+      "persistence_models": [
+        "GitHub Release appcast.xml history (up to 10 items)",
+        "Worker isolate TTL cache + failure backoff"
+      ],
+      "invariants": ["INV-01", "INV-02", "INV-03", "INV-04"],
+      "specifications": [
+        "verification/specs/tla/AppcastProxyCache.tla"
+      ],
+      "tests": {
+        "unit": [
+          "web/tests/appcast.test.ts",
+          "web/tests/golden_paths_properties.test.ts",
+          "tests/test_appcast_generator.py",
+          "Textream/TextreamTests/AppUpdateControllerTests.swift"
+        ],
+        "integration": [
+          "web/tests/perf.test.ts",
+          "tests/test_security_fuzz_and_migration.py"
+        ],
+        "contract": [
+          "tests/test_security_fuzz_and_migration.py",
+          "verification/specs/tla/AppcastProxyCache.tla"
+        ],
+        "e2e": [
+          "tooling/guardrails/e2e_and_perf.py",
+          "tests/test_mutation_suite.py"
+        ]
+      },
+      "security_requirements": [
+        "Single canonical URL allowlist (urlPolicy.ts), manual validated redirects (<=5 hops), 256 KiB UTF-8 cap",
+        "64-byte non-zero Ed25519 signatures, anti-XXE/CDATA/attribute-shadowing/namespace-bypass/description-XSS"
+      ],
+      "performance_requirements": [
+        "100-way concurrent cold appcast & release requests coalesce to 1 upstream fetch",
+        "Adversarial 200 KB XML validation < 50 ms (linear O(N), zero ReDoS)"
+      ],
+      "adrs": ["ADR-001", "ADR-004", "ADR-006", "ADR-009", "ADR-010", "ADR-011"],
+      "required_ci_checks": [
+        "Static Safety, Unit, Query-Perf & Bundle Budgets",
+        "Live Playwright E2E, SSR Speed, Web Vitals & Embedded Server Benchmarks"
+      ]
+    },
+    {
+      "id": "GP-10",
+      "name": "Web Marketing, Creator Guide, Changelog & Interactive SSR Site",
+      "description": "Serves creators.usedante.app on Cloudflare Workers (TanStack Start SSR) including landing page, iOS page, Creator Guide, filtered Mac changelog, legal routes, SEO endpoints, and interactive Download/Theme UI.",
+      "criticality": "high",
+      "owning_module": "web/src/routes",
+      "platform_execution": "linux",
+      "entry_points": [
+        "GET /",
+        "GET /ios",
+        "GET /docs",
+        "GET /changelog",
+        "GET /privacy",
+        "GET /support",
+        "GET /privacy.html",
+        "GET /support.html",
+        "GET /sitemap.xml",
+        "GET /robots.txt",
+        "GET /llms.txt",
+        "GET /compare/*"
+      ],
+      "canonical_implementation": [
+        "web/src/router.tsx",
+        "web/src/routes/__root.tsx",
+        "web/src/routes/index.tsx",
+        "web/src/routes/ios.tsx",
+        "web/src/routes/docs/index.tsx",
+        "web/src/routes/changelog.tsx",
+        "web/src/routes/privacy.tsx",
+        "web/src/routes/privacy[.]html.tsx",
+        "web/src/routes/support.tsx",
+        "web/src/routes/support[.]html.tsx",
+        "web/src/routes/sitemap[.]xml.ts",
+        "web/src/routes/robots[.]txt.ts",
+        "web/src/routes/llms[.]txt.ts",
+        "web/src/routes/compare/$.ts",
+        "web/src/data/changelog.ts",
+        "web/src/data/site.ts"
+      ],
+      "protected_files": [
+        "web/src/router.tsx",
+        "web/src/routes/__root.tsx",
+        "web/src/routes/index.tsx",
+        "web/src/routes/ios.tsx",
+        "web/src/routes/docs/index.tsx",
+        "web/src/routes/changelog.tsx",
+        "web/src/routes/privacy.tsx",
+        "web/src/routes/privacy[.]html.tsx",
+        "web/src/routes/support.tsx",
+        "web/src/routes/support[.]html.tsx",
+        "web/src/routes/sitemap[.]xml.ts",
+        "web/src/routes/robots[.]txt.ts",
+        "web/src/routes/llms[.]txt.ts",
+        "web/src/routes/compare/$.ts",
+        "web/src/data/changelog.ts",
+        "web/src/data/site.ts",
+        "web/src/data/features.ts",
+        "web/src/data/navigation.ts",
+        "web/src/data/seo.ts",
+        "web/src/components/layout/DownloadModal.tsx",
+        "web/src/components/layout/ThemeToggle.tsx"
+      ],
+      "transitive_dependencies": [
+        "web/src/server/releases.ts",
+        "CHANGELOG.md",
+        "Textream/Shared/CreatorPreset.swift",
+        "Textream/Shared/DanteAppLinks.swift"
+      ],
+      "persistence_models": [
+        "localStorage(dante-theme)",
+        "CHANGELOG.md"
+      ],
+      "invariants": ["INV-04", "INV-15"],
+      "specifications": [
+        "docs/adr/ADR-003-architectural-boundaries.md",
+        "docs/adr/ADR-010-backward-compatibility-and-contracts.md"
+      ],
+      "tests": {
+        "unit": [
+          "web/tests/site.test.tsx",
+          "web/tests/routes.test.tsx",
+          "web/tests/frontend_ux_and_a11y.test.tsx"
+        ],
+        "integration": [
+          "web/tests/perf.test.ts",
+          "tooling/guardrails/web_budgets.py"
+        ],
+        "contract": [
+          "web/tests/routes.test.tsx",
+          "web/tests/site.test.tsx"
+        ],
+        "e2e": [
+          "tooling/guardrails/e2e_and_perf.py"
+        ]
+      },
+      "security_requirements": [
+        "X-Content-Type-Options: nosniff on all routes, X-Frame-Options: DENY on HTML, safeJsonLd escaping, zero external font CDNs"
+      ],
+      "performance_requirements": [
+        "Client JS <= 200 KB gzip, CSS <= 20 KB gzip, SSR p95 <= 200 ms, 20-way burst p95 <= 750 ms, FCP <= 1500 ms, CLS <= 0.1"
+      ],
+      "adrs": ["ADR-003", "ADR-004", "ADR-010"],
+      "required_ci_checks": [
+        "Static Safety, Unit, Query-Perf & Bundle Budgets",
+        "Live Playwright E2E, SSR Speed, Web Vitals & Embedded Server Benchmarks"
+      ]
+    },
+    {
+      "id": "GP-11",
+      "name": "macOS/iOS Release Signing, Notarization, App Sandbox & Bundle Compliance",
+      "description": "Builds Universal arm64+x86_64 binaries, enforces Developer ID signing, Apple notarization (REQUIRE_NOTARIZATION=1), App Store Sparkle/Sandbox isolation, PrivacyInfo manifests, and resilient SwiftPM resolution.",
+      "criticality": "critical",
+      "owning_module": "scripts/release_and_compliance",
+      "platform_execution": "both",
+      "entry_points": [
+        "Textream/build.sh",
+        "scripts/verify_bundle_compliance.py",
+        "scripts/provision-sparkle-keys.sh",
+        "Textream/scripts/resolve-spm.sh"
+      ],
+      "canonical_implementation": [
+        "Textream/build.sh",
+        "scripts/verify_bundle_compliance.py",
+        "scripts/provision-sparkle-keys.sh",
+        "Textream/scripts/resolve-spm.sh"
+      ],
+      "protected_files": [
+        "Textream/build.sh",
+        "scripts/verify_bundle_compliance.py",
+        "scripts/provision-sparkle-keys.sh",
+        "Textream/scripts/resolve-spm.sh",
+        "Textream/Textream/Textream.entitlements",
+        "Textream/Textream/Textream-AppStore.entitlements",
+        "Textream/Textream/Textream-DeveloperID.entitlements",
+        "Textream/TextreamiOS/TextreamiOS.entitlements",
+        "Textream/Textream/PrivacyInfo.xcprivacy",
+        "Textream/TextreamiOS/PrivacyInfo.xcprivacy",
+        "Textream/Info.plist",
+        "Textream/Info-AppStore.plist"
+      ],
+      "transitive_dependencies": [
+        ".github/workflows/release.yml",
+        ".github/workflows/ci-apple.yml",
+        "scripts/generate_appcast.py"
+      ],
+      "persistence_models": [
+        "Entitlements & Info.plist XML manifests",
+        "PrivacyInfo.xcprivacy"
+      ],
+      "invariants": ["INV-12", "INV-13"],
+      "specifications": [
+        "docs/adr/ADR-008-authorization-at-trusted-boundaries.md",
+        "docs/adr/ADR-013-safe-dependency-and-catalog-management.md"
+      ],
+      "tests": {
+        "unit": [
+          "tests/test_release_signing.py",
+          "tests/test_bundle_compliance.py",
+          "tests/test_spm_resolution.py"
+        ],
+        "integration": [
+          "tests/test_appcast_generator.py",
+          "tests/test_guardrails.py"
+        ],
+        "contract": [
+          "tests/test_release_signing.py",
+          "tests/test_bundle_compliance.py"
+        ],
+        "e2e": [
+          "tests/test_release_signing.py",
+          "tests/test_mutation_suite.py"
+        ]
+      },
+      "security_requirements": [
+        "Fail-closed notarization (REQUIRE_NOTARIZATION=1), inside-out Sparkle nested signing with hardened runtime",
+        "Forbidden entitlements blocked, App Sandbox preserved on App Store plists, NSPrivacyTracking = false"
+      ],
+      "performance_requirements": [
+        "Bundle compliance and signing unit suite completes in < 10 s"
+      ],
+      "adrs": ["ADR-008", "ADR-010", "ADR-013"],
+      "required_ci_checks": [
+        "Static Safety, Unit, Query-Perf & Bundle Budgets",
+        "Python Signing, Entitlements & Tooling Tests",
+        "macOS Unit Tests, App Store Archive & Intel Build"
+      ]
+    },
+    {
+      "id": "GP-12",
+      "name": "Verification Infrastructure, Guardrails, Formal Specs & PR Evidence Integrity",
+      "description": "Protects the repository's own verification engines, registries, TLA+ formal verifier, architectural rules, mutation runner, change-impact analyzer, anti-tamper checks, CI workflows, and AGENTS.md integrity.",
+      "criticality": "critical",
+      "owning_module": "tooling/guardrails",
+      "platform_execution": "linux",
+      "entry_points": [
+        "tooling/guardrails/cli.py",
+        "tooling/pr-video-evidence/cli.py",
+        ".github/workflows/guardrails.yml"
+      ],
+      "canonical_implementation": [
+        "tooling/guardrails/cli.py",
+        "tooling/guardrails/static_guardrails.py",
+        "tooling/guardrails/web_budgets.py",
+        "tooling/guardrails/e2e_and_perf.py",
+        "tooling/guardrails/registry.py",
+        "tooling/guardrails/architecture_rules.py",
+        "tooling/guardrails/formal_verifier.py",
+        "tooling/guardrails/impact.py",
+        "tooling/guardrails/mutation_runner.py",
+        "tooling/guardrails/verification_integrity.py",
+        "tooling/guardrails/dashboard.py",
+        "tooling/guardrails/pbt.py",
+        "tooling/guardrails/verify_acceptance_scenarios.py",
+        "tooling/pr-video-evidence/validator.py"
+      ],
+      "protected_files": [
+        "tooling/guardrails/cli.py",
+        "tooling/guardrails/static_guardrails.py",
+        "tooling/guardrails/web_budgets.py",
+        "tooling/guardrails/e2e_and_perf.py",
+        "tooling/guardrails/budgets.json",
+        "tooling/guardrails/registry.py",
+        "tooling/guardrails/architecture_rules.py",
+        "tooling/guardrails/formal_verifier.py",
+        "tooling/guardrails/impact.py",
+        "tooling/guardrails/mutation_runner.py",
+        "tooling/guardrails/verification_integrity.py",
+        "tooling/guardrails/dashboard.py",
+        "tooling/guardrails/pbt.py",
+        "tooling/guardrails/verify_acceptance_scenarios.py",
+        "tooling/pr-video-evidence/cli.py",
+        "tooling/pr-video-evidence/validator.py",
+        "verification/golden-paths.json",
+        "verification/invariants.json",
+        "verification/incidents.json",
+        "verification/mutation-config.json",
+        "verification/specs/spec-map.json",
+        "AGENTS.md",
+        ".github/CODEOWNERS",
+        ".github/workflows/guardrails.yml",
+        ".github/workflows/pr-video-evidence.yml",
+        "benchmarks/desktop/run.go"
+      ],
+      "transitive_dependencies": [
+        "docs/adr/README.md",
+        "package.json"
+      ],
+      "persistence_models": [
+        "verification/golden-paths.json",
+        "verification/invariants.json",
+        "verification/incidents.json",
+        "verification/specs/spec-map.json",
+        "verification/dependency-graph.json",
+        "tooling/guardrails/budgets.json"
+      ],
+      "invariants": ["INV-14", "INV-15", "INV-16"],
+      "specifications": [
+        "docs/adr/ADR-012-verification-integrity-and-anti-tamper.md"
+      ],
+      "tests": {
+        "unit": [
+          "tests/test_guardrails.py",
+          "tests/test_golden_path_protection.py",
+          "tests/test_pr_video_evidence.py"
+        ],
+        "integration": [
+          "tests/test_golden_path_protection.py",
+          "tests/test_mutation_suite.py"
+        ],
+        "contract": [
+          "tests/test_golden_path_protection.py"
+        ],
+        "e2e": [
+          "tooling/guardrails/verify_acceptance_scenarios.py"
+        ]
+      },
+      "security_requirements": [
+        "Zero untrusted GitHub Actions context interpolation, zero committed secrets/keys/media, tamper-resistant AGENTS.md preservation"
+      ],
+      "performance_requirements": [
+        "Tier 0 static + registry + architecture + verification-integrity checks complete in < 12 s"
+      ],
+      "adrs": ["ADR-002", "ADR-005", "ADR-011", "ADR-012"],
+      "required_ci_checks": [
+        "Static Safety, Unit, Query-Perf & Bundle Budgets",
+        "pr-video-evidence"
+      ]
+    }
+  ]
+}
