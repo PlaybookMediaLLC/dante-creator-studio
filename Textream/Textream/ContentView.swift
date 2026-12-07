@@ -87,6 +87,10 @@ struct ContentView: View {
     @State private var showRambleSheet = false
     @State private var showPaceCalibration = false
     @State private var showURLImportSheet = false
+    @State private var activeAICopilotAction: AIScriptActionKind? = nil
+    @State private var showAIHookSuggestions = false
+    @State private var showAIPronunciationSuggestions = false
+    @State private var showAIPacingCritique = false
     @State private var urlImportInitialString = ""
     @State private var urlImportInitialFolderID: UUID? = nil
     @State private var urlImportSessionID = UUID()
@@ -99,6 +103,7 @@ struct ContentView: View {
     @State private var trashNoticeMessage: String? = nil
     @State private var trashNoticeRestoreScriptID: UUID? = nil
     @State private var trashNoticeUndoPageAction = false
+    @State private var trashNoticeUndoAIAction: (() -> Void)? = nil
     @State private var trashNoticeIsWarning = false
     @State private var trashNoticeTask: Task<Void, Never>? = nil
     @State private var pageUndoStack = StudioPageUndoStack()
@@ -208,6 +213,13 @@ struct ContentView: View {
             && service.currentPageText.contains(where: { !$0.isWhitespace && !$0.isNewline })
     }
 
+    private var hasActiveAISheet: Bool {
+        activeAICopilotAction != nil
+            || showAIHookSuggestions
+            || showAIPronunciationSuggestions
+            || showAIPacingCritique
+    }
+
     private var hasBlockingSheetPresented: Bool {
         showRambleSheet
             || showPaceCalibration
@@ -216,6 +228,7 @@ struct ContentView: View {
             || showVoiceoverStudio
             || showURLImportSheet
             || showPackagingThumbnailLightbox
+            || hasActiveAISheet
     }
 
     private var canHandleFormatShortcut: Bool {
@@ -1186,6 +1199,168 @@ struct ContentView: View {
                 .id(urlImportSessionID)
                 .preferredColorScheme(settings.appAppearance.colorScheme)
             }
+            .sheet(item: $activeAICopilotAction) { action in
+                let targetScriptID = library.selectedScriptID
+                let targetPageIndex = service.currentPageIndex
+                let capturedOriginal = currentText.wrappedValue
+                AIScriptCopilotSheet(
+                    action: action,
+                    scriptTitle: activeEditorTitle,
+                    originalText: capturedOriginal,
+                    targetWPM: activeTargetWPM,
+                    presetName: activePreset?.name ?? "YouTube Video",
+                    speakabilityDiagnostics: speakabilityReport.diagnostics,
+                    snapshot: settings.geminiSettingsSnapshot,
+                    palette: palette,
+                    onApply: { proposed in
+                        guard !isRunning, !isRecording, !service.directorIsReading else { return }
+                        if action == .draftFromBrief {
+                            let derivedTitle = RambleScriptEngine.deriveTitle(from: proposed)
+                            let created = library.createScript(
+                                title: derivedTitle,
+                                pages: [proposed],
+                                presetID: activePreset?.id
+                            )
+                            loadScriptIntoEditor(created)
+                            workspaceView = .editor
+                            studioCoordinator.activeStage = .write
+                        } else {
+                            applyAIScriptRewriteWithUndo(
+                                proposedText: proposed,
+                                previousText: capturedOriginal,
+                                targetScriptID: targetScriptID,
+                                targetPageIndex: targetPageIndex,
+                                actionTitle: action.title
+                            )
+                        }
+                    }
+                )
+                .preferredColorScheme(settings.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $showAIHookSuggestions) {
+                let targetScriptID = library.selectedScriptID
+                AIHookSuggestionsSheet(
+                    scriptTitle: activeEditorTitle,
+                    scriptText: service.pages.joined(separator: "\n\n"),
+                    existingHooks: service.hookVariants,
+                    targetWPM: activeTargetWPM,
+                    snapshot: settings.geminiSettingsSnapshot,
+                    palette: palette,
+                    onInsertHooks: { newHooks in
+                        guard !isRunning,
+                              !isRecording,
+                              !service.directorIsReading,
+                              library.selectedScriptID == targetScriptID else { return }
+                        var merged = service.hookVariants
+                        for hook in newHooks {
+                            if let emptyIdx = merged.firstIndex(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                                merged[emptyIdx] = hook
+                            } else if merged.count < DanteScript.maxHookVariantsCount {
+                                merged.append(hook)
+                            } else {
+                                break
+                            }
+                        }
+                        let targetIdx = max(0, merged.count - 1)
+                        if library.updateActiveHookVariants(merged, activeIndex: targetIdx, immediateDiskWrite: true) {
+                            service.hookVariants = merged
+                            service.activeHookVariantIndex = targetIdx
+                        }
+                    }
+                )
+                .preferredColorScheme(settings.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $showAIPronunciationSuggestions) {
+                let targetScriptID = library.selectedScriptID
+                let existingTerms = Set(
+                    library.pronunciationDictionary.activeEntries
+                        .filter { $0.scope == .personal || $0.scope == .project(targetScriptID) }
+                        .map(\.term)
+                )
+                AIPronunciationSuggestionsSheet(
+                    scriptText: service.pages.joined(separator: "\n\n"),
+                    localeIdentifier: effectiveSpeechLocaleIdentifier,
+                    existingTerms: existingTerms,
+                    snapshot: settings.geminiSettingsSnapshot,
+                    palette: palette,
+                    onImportEntries: { suggestions in
+                        guard !isRunning, !service.directorIsReading else { return }
+                        var updated = library.pronunciationDictionary
+                        let scope: PronunciationScope = .project(targetScriptID)
+                        for item in suggestions {
+                            updated.upsert(item.toPronunciationEntry(
+                                localeIdentifier: effectiveSpeechLocaleIdentifier,
+                                scope: scope
+                            ))
+                        }
+                        library.savePronunciationDictionary(updated)
+                        service.refreshPronunciationHintsForActiveSession()
+                    }
+                )
+                .preferredColorScheme(settings.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $showAIPacingCritique) {
+                AIPacingCritiqueSheet(
+                    scriptText: service.pages.joined(separator: "\n\n"),
+                    targetWPM: activeTargetWPM,
+                    speakabilitySummary: "\(speakabilityReport.metrics.gradeLabel) (\(speakabilityReport.metrics.issueCount) issues)",
+                    snapshot: settings.geminiSettingsSnapshot,
+                    palette: palette
+                )
+                .preferredColorScheme(settings.appAppearance.colorScheme)
+            }
+    }
+
+    private func applyAIScriptRewriteWithUndo(
+        proposedText: String,
+        previousText: String,
+        targetScriptID: UUID,
+        targetPageIndex: Int,
+        actionTitle: String,
+        announceUndoToast: Bool = true
+    ) {
+        guard !isRunning,
+              !isRecording,
+              !service.directorIsReading,
+              library.selectedScriptID == targetScriptID,
+              targetPageIndex >= 0,
+              targetPageIndex < service.pages.count else {
+            return
+        }
+        service.currentPageIndex = targetPageIndex
+        service.pages[targetPageIndex] = proposedText
+        if let undoManager = windowUndoManager {
+            undoManager.registerUndo(withTarget: service) { _ in
+                MainActor.assumeIsolated {
+                    applyAIScriptRewriteWithUndo(
+                        proposedText: previousText,
+                        previousText: proposedText,
+                        targetScriptID: targetScriptID,
+                        targetPageIndex: targetPageIndex,
+                        actionTitle: actionTitle,
+                        announceUndoToast: false
+                    )
+                }
+            }
+            undoManager.setActionName(actionTitle)
+        }
+        if announceUndoToast {
+            showTrashNotice(
+                message: "Applied \(actionTitle).",
+                restoreScriptID: nil,
+                undoAIAction: {
+                    applyAIScriptRewriteWithUndo(
+                        proposedText: previousText,
+                        previousText: proposedText,
+                        targetScriptID: targetScriptID,
+                        targetPageIndex: targetPageIndex,
+                        actionTitle: actionTitle,
+                        announceUndoToast: false
+                    )
+                    dismissTrashNotice()
+                }
+            )
+        }
     }
 
     private var framingModalState: StudioFilmFramingGate.ModalState {
@@ -1207,7 +1382,8 @@ struct ContentView: View {
             showKeyboardShortcutsSheet: showKeyboardShortcutsSheet,
             showWhatMovedSheet: showWhatMovedSheet,
             showFeatureGuideSheet: showFeatureGuideSheet,
-            showPackagingThumbnailLightbox: showPackagingThumbnailLightbox
+            showPackagingThumbnailLightbox: showPackagingThumbnailLightbox,
+            showAIScriptSheet: hasActiveAISheet
         )
     }
 
@@ -1905,7 +2081,11 @@ struct ContentView: View {
                             },
                             onImportFromURL: {
                                 openURLImportSheet()
-                            }
+                            },
+                            onDraftWithGemini: (settings.geminiEnabled && !isRunning && !isRecording) ? {
+                                tableRead.stop()
+                                activeAICopilotAction = .draftFromBrief
+                            } : nil
                         )
                     } else {
                         studioTopBar
@@ -2070,6 +2250,13 @@ struct ContentView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .accessibilityIdentifier("macPageDeleteUndoButton")
+                    } else if let undoAI = trashNoticeUndoAIAction {
+                        Button("Undo") {
+                            undoAI()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("macAIRewriteUndoButton")
                     }
                     Button {
                         dismissTrashNotice()
@@ -2171,7 +2358,19 @@ struct ContentView: View {
                     thumbnailStore: library.thumbnailStore,
                     thumbnailHydrationRevision: library.thumbnailHydrationRevision,
                     onEditPackaging: (isRunning || isRecording) ? nil : { openPackagingEditor() },
-                    onRequestHydrateThumbnail: { assetID in library.hydrateThumbnailIfNeeded(assetID: assetID) }
+                    onRequestHydrateThumbnail: { assetID in library.hydrateThumbnailIfNeeded(assetID: assetID) },
+                    onRewriteHardLinesWithAI: settings.geminiEnabled ? {
+                        tableRead.stop()
+                        activeAICopilotAction = .rewriteHardLines
+                    } : nil,
+                    onExtractPronunciationsWithAI: settings.geminiEnabled ? {
+                        tableRead.stop()
+                        showAIPronunciationSuggestions = true
+                    } : nil,
+                    onCritiquePacingWithAI: settings.geminiEnabled ? {
+                        tableRead.stop()
+                        showAIPacingCritique = true
+                    } : nil
                 )
             case .film:
                 StudioFilmStageView(
@@ -4234,7 +4433,10 @@ struct ContentView: View {
                         if service.nonEmptyHookVariantCount < 2 {
                             service.filmAllHookVariants = false
                         }
-                    }
+                    },
+                    onSuggestHooksWithAI: settings.geminiEnabled ? {
+                        showAIHookSuggestions = true
+                    } : nil
                 )
             }
 
@@ -5333,22 +5535,40 @@ struct ContentView: View {
                 .help("Record a freeform voice ramble and turn it into a formatted teleprompter script (⇧⌘R)")
             }
 
-            // One-click Format for Teleprompter button (always available on-demand)
-            Button {
-                triggerFormatForTeleprompter()
-            } label: {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "wand.and.stars")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(palette.accentText)
-                        Text(editorHasSelection ? "Format Selection" : "Format")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(palette.textPrimary)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+            // One-click Format for Teleprompter (upgraded to consolidated Format ▾ menu when Gemini is enabled;
+            // keeps Write toolbar <= 5 primary actions per AGENTS.md §6.1).
+            if settings.geminiEnabled {
+                Menu {
+                    Button {
+                        triggerFormatForTeleprompter()
+                    } label: {
+                        Label(
+                            editorHasSelection ? "Format Selection for Teleprompter" : "Format for Teleprompter",
+                            systemImage: "wand.and.stars"
+                        )
                     }
-
+                    Divider()
+                    Button {
+                        activeAICopilotAction = .tightenToBudget
+                    } label: {
+                        Label("Tighten to Target Runtime…", systemImage: "scissors")
+                    }
+                    Button {
+                        activeAICopilotAction = .insertStageCues
+                    } label: {
+                        Label("Insert Breathing & Stage Cues…", systemImage: "text.badge.plus")
+                    }
+                    Button {
+                        activeAICopilotAction = .shortsCutdown
+                    } label: {
+                        Label("Adapt as 60s Shorts Cutdown…", systemImage: "rectangle.portrait.and.arrow.right")
+                    }
+                    Button {
+                        activeAICopilotAction = .translateSpoken
+                    } label: {
+                        Label("Translate for Teleprompter…", systemImage: "globe")
+                    }
+                } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "wand.and.stars")
                             .font(.system(size: 10.5, weight: .semibold))
@@ -5357,26 +5577,66 @@ struct ContentView: View {
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(palette.textPrimary)
                             .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
                     }
-
-                    Image(systemName: "wand.and.stars")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.accentText)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .disabled(!canFormatCurrentPage)
+                .opacity(canFormatCurrentPage ? 1 : 0.45)
+                .accessibilityLabel("Format and Gemini AI script actions")
+                .help("Format for teleprompter or run Gemini AI script edits (⇧⌘F)")
+            } else {
+                Button {
+                    triggerFormatForTeleprompter()
+                } label: {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "wand.and.stars")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(palette.accentText)
+                            Text(editorHasSelection ? "Format Selection" : "Format")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+
+                        HStack(spacing: 5) {
+                            Image(systemName: "wand.and.stars")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(palette.accentText)
+                            Text("Format")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+
+                        Image(systemName: "wand.and.stars")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(palette.accentText)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(!canFormatCurrentPage)
+                .opacity(canFormatCurrentPage ? 1 : 0.45)
+                .accessibilityLabel(editorHasSelection ? "Format Selection for Teleprompter" : "Format for Teleprompter")
+                .help("Format \(editorHasSelection ? "selection" : "script") into spoken lines (⇧⌘F). Preserves [stage cues] and Undo.")
             }
-            .buttonStyle(.plain)
-            .disabled(!canFormatCurrentPage)
-            .opacity(canFormatCurrentPage ? 1 : 0.45)
-            .accessibilityLabel(editorHasSelection ? "Format Selection for Teleprompter" : "Format for Teleprompter")
-            .help("Format \(editorHasSelection ? "selection" : "script") into spoken lines (⇧⌘F). Preserves [stage cues] and Undo.")
 
             // Adaptive Pillar 06 Audio & Studio controls (stage layout keeps Write <= 5 primary actions per AGENTS.md §6.1)
             let canTriggerAudioTools = !showSettings
@@ -6586,6 +6846,7 @@ struct ContentView: View {
         message: String,
         restoreScriptID: UUID?,
         undoPageAction: Bool = false,
+        undoAIAction: (() -> Void)? = nil,
         isWarning: Bool = false
     ) {
         trashNoticeTask?.cancel()
@@ -6593,6 +6854,7 @@ struct ContentView: View {
             trashNoticeMessage = message
             trashNoticeRestoreScriptID = restoreScriptID
             trashNoticeUndoPageAction = undoPageAction
+            trashNoticeUndoAIAction = undoAIAction
             trashNoticeIsWarning = isWarning
         }
         trashNoticeTask = Task { @MainActor in
@@ -6609,6 +6871,7 @@ struct ContentView: View {
             trashNoticeMessage = nil
             trashNoticeRestoreScriptID = nil
             trashNoticeUndoPageAction = false
+            trashNoticeUndoAIAction = nil
         }
     }
 

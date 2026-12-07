@@ -42,6 +42,7 @@ struct ScriptPreProductionStripView: View {
     let onAddHookVariant: () -> Void
     let onUpdateHookVariant: (Int, String) -> Void
     let onRemoveHookVariant: (Int) -> Void
+    var onSuggestHooksWithAI: (() -> Void)? = nil
 
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var isDropTargeted = false
@@ -121,6 +122,30 @@ struct ScriptPreProductionStripView: View {
                     .accessibilityLabel("Add Hook Variant")
                     .help("Create Hook A / B / C opening variants for this script")
 
+                    if let onSuggestHooksWithAI {
+                        Button {
+                            onSuggestHooksWithAI()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text("Suggest Hooks")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundStyle(palette.accentText)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(palette.accent.opacity(0.28), lineWidth: strokeWidth)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Suggest Hook Variants with Gemini AI")
+                        .help("Generate 3 opening hook variants from your script with Gemini AI")
+                    }
+
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: 820)
@@ -183,7 +208,8 @@ struct ScriptPreProductionStripView: View {
                     onAddVariant: onAddHookVariant,
                     onUpdateVariant: onUpdateHookVariant,
                     onRemoveVariant: onRemoveHookVariant,
-                    showEmptyPrompt: true
+                    showEmptyPrompt: true,
+                    onSuggestHooksWithAI: onSuggestHooksWithAI
                 )
                 .id(scriptID)
             }
