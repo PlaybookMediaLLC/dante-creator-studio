@@ -499,6 +499,7 @@ nonisolated enum RambleRevisionSource: String, Equatable, Sendable {
     case deterministicTighten
     case appleIntelligence
     case localLLM
+    case gemini
     case manualEdit
 }
 

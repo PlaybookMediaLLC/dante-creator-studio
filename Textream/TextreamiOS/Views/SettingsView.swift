@@ -26,7 +26,7 @@ nonisolated enum IOSSettingsGroup: String, CaseIterable, Identifiable, Sendable 
         case .general:           return "Appearance, import, rough-cut export, about"
         case .prompter:          return "Display, ergonomics, mirror, Smart Text Fit, font"
         case .voice:             return "Smart Follow language, pace, speakability, voices"
-        case .connections:       return "iCloud sync, local Wi-Fi sync, iOS Studio Remote"
+        case .connections:       return "iCloud sync, Wi-Fi sync, iOS Studio Remote, Gemini AI"
         case .shortcutsHardware: return "Camera rig, resolution, framing guides, overlay"
         }
     }
@@ -50,7 +50,7 @@ nonisolated enum IOSSettingsGroup: String, CaseIterable, Identifiable, Sendable 
         case .voice:
             return ["voice", "pace", "wpm", "calibrate", "speakability", "breath", "pronunciation", "phonetic", "speech", "language", "smart follow", "synthesis", "kokoro", "voiceover"]
         case .connections:
-            return ["connections", "icloud", "sync", "wifi", "lan", "bonjour", "studio remote", "mac", "pair"]
+            return ["connections", "icloud", "sync", "wifi", "lan", "bonjour", "studio remote", "mac", "pair", "gemini", "ai", "google", "api key", "byok", "keychain", "proxy", "hosted", "thumbnail", "nano banana"]
         case .shortcutsHardware:
             return ["shortcuts", "hardware", "camera", "resolution", "frame rate", "fps", "safe zone", "rule of thirds", "audio", "microphone", "overlay", "opacity", "rig"]
         }
@@ -229,6 +229,7 @@ struct SettingsView: View {
     @ViewBuilder
     private var connectionsSections: some View {
         scriptSyncSection
+        GeminiSettingsSectionIOS(model: model)
     }
 
     @ViewBuilder
