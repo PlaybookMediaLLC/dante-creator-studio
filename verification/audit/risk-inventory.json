@@ -173,6 +173,15 @@
       "title": "Branch protection rules, required status checks, merge queues, and admin bypass controls require GitHub repository admin configuration",
       "status": "accepted-platform-limitation",
       "incident_id": null
+    },
+    {
+      "id": "RISK-020",
+      "severity": "medium",
+      "golden_path": "GP-01",
+      "location": "tests/test_dictation.py",
+      "title": "Standalone swiftc dictation regression harness is missing newer HighlightingTextEditor dependencies (SectionFocusTargetResolver, SpeakabilityUTF16Range, SlashCommandDetector, StageCueParser) and fails compilation on macOS CI",
+      "status": "open-macos-verified-followup",
+      "incident_id": null
     }
   ]
 }
