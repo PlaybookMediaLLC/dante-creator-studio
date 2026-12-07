@@ -2,11 +2,11 @@
 //  GeminiFoundationIOSTests.swift
 //  TextreamiOSTests
 //
-//  Swift 6 strict-concurrency tests for Phase 1 Gemini API Foundation on iOS/iPadOS.
+//  Swift 6 strict-concurrency Swift Testing suite for Phase 1 Gemini API Foundation on iOS/iPadOS.
 //
 
 import Foundation
-import XCTest
+import Testing
 @testable import TextreamiOS
 
 private nonisolated final class IOSStatusMockTransport: GeminiTransport, Sendable {
@@ -23,24 +23,23 @@ private nonisolated final class IOSStatusMockTransport: GeminiTransport, Sendabl
     }
 }
 
-final class GeminiFoundationIOSTests: XCTestCase {
+@Suite("Gemini AI Foundation (iOS)")
+struct GeminiFoundationIOSTests {
 
     @MainActor
-    func testAppModelGeminiPreferencesDefaultOffAndPersist() {
+    @Test
+    func appModelGeminiPreferencesDefaultOffAndPersist() throws {
         let suiteName = "dante.ios.tests.gemini.\(UUID().uuidString)"
-        guard let defaults = UserDefaults(suiteName: suiteName) else {
-            XCTFail("Could not create isolated UserDefaults suite")
-            return
-        }
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let model = AppModel(defaults: defaults)
-        XCTAssertFalse(model.geminiEnabled)
-        XCTAssertEqual(model.geminiProviderMode, .byok)
-        XCTAssertEqual(model.geminiModelTier, .balanced)
-        XCTAssertFalse(model.geminiAllowSearchGrounding)
-        XCTAssertFalse(model.geminiAllowMediaUpload)
-        XCTAssertFalse(model.geminiDisclosureAccepted)
+        #expect(!model.geminiEnabled)
+        #expect(model.geminiProviderMode == .byok)
+        #expect(model.geminiModelTier == .balanced)
+        #expect(!model.geminiAllowSearchGrounding)
+        #expect(!model.geminiAllowMediaUpload)
+        #expect(!model.geminiDisclosureAccepted)
 
         model.geminiEnabled = true
         model.geminiProviderMode = .hostedProxy
@@ -51,22 +50,24 @@ final class GeminiFoundationIOSTests: XCTestCase {
         model.geminiDisclosureAccepted = true
 
         let reloaded = AppModel(defaults: defaults)
-        XCTAssertTrue(reloaded.geminiEnabled)
-        XCTAssertEqual(reloaded.geminiProviderMode, .hostedProxy)
-        XCTAssertEqual(reloaded.geminiModelTier, .studioPro)
-        XCTAssertEqual(reloaded.geminiHostedProxyBaseURL, "https://proxy.example.com/api/v1/ai")
-        XCTAssertTrue(reloaded.geminiAllowSearchGrounding)
-        XCTAssertTrue(reloaded.geminiAllowMediaUpload)
-        XCTAssertTrue(reloaded.geminiDisclosureAccepted)
+        #expect(reloaded.geminiEnabled)
+        #expect(reloaded.geminiProviderMode == .hostedProxy)
+        #expect(reloaded.geminiModelTier == .studioPro)
+        #expect(reloaded.geminiHostedProxyBaseURL == "https://proxy.example.com/api/v1/ai")
+        #expect(reloaded.geminiAllowSearchGrounding)
+        #expect(reloaded.geminiAllowMediaUpload)
+        #expect(reloaded.geminiDisclosureAccepted)
     }
 
-    func testIOSSettingsConnectionsGroupMatchesGeminiSearchKeywords() {
+    @Test
+    func iosSettingsConnectionsGroupMatchesGeminiSearchKeywords() {
         let matches = IOSSettingsGroup.matching(query: "gemini")
-        XCTAssertTrue(matches.contains(.connections))
-        XCTAssertEqual(IOSSettingsGroup.allCases.count, 5)
+        #expect(matches.contains(.connections))
+        #expect(IOSSettingsGroup.allCases.count == 5)
     }
 
-    func testGeminiClientProbeAndLockedVaultUnderSwift6StrictConcurrency() async throws {
+    @Test
+    func geminiClientProbeAndLockedVaultUnderSwift6StrictConcurrency() async throws {
         let client = GeminiAPIClient(
             credentialStore: InMemoryGeminiCredentialStore(),
             transport: IOSStatusMockTransport(),
@@ -76,19 +77,19 @@ final class GeminiFoundationIOSTests: XCTestCase {
         // Disabled snapshot refuses probe
         do {
             _ = try await client.probeConnection(snapshot: .disabledDefault)
-            XCTFail("Expected disabled error")
+            Issue.record("Expected disabled error")
         } catch let error as GeminiAPIError {
-            XCTAssertEqual(error, .disabled)
+            #expect(error == .disabled)
         }
 
         let probe = try await client.probeConnection(
             snapshot: GeminiSettingsSnapshot(isEnabled: true, providerMode: .hostedProxy)
         )
-        XCTAssertTrue(probe.reachable)
-        XCTAssertEqual(probe.providerMode, .hostedProxy)
-        XCTAssertEqual(probe.quotaSummary, "850 / 1000 credits remaining")
+        #expect(probe.reachable)
+        #expect(probe.providerMode == .hostedProxy)
+        #expect(probe.quotaSummary == "850 / 1000 credits remaining")
 
         let vault = GeminiLockedBlockVault.protect(in: "Hello [LOCKED: Keep verbatim] world.", nonce: "abcd1234")
-        XCTAssertEqual(try vault.restore(in: vault.protectedText), "Hello [LOCKED: Keep verbatim] world.")
+        #expect(try vault.restore(in: vault.protectedText) == "Hello [LOCKED: Keep verbatim] world.")
     }
 }
