@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "workflow_doc": "docs/verification/incident-regression-workflow.md",
+  "incidents": [
+    {
+      "id": "INC-001",
+      "date": "2026-12-07",
+      "severity": "high",
+      "title": "Sparkle appcast proxy lacked in-flight request coalescing (cache stampede)",
+      "root_cause": "web/src/server/appcast.ts did not track an inflightFetch promise like releases.ts, allowing N concurrent cold/expired requests to launch N parallel redirect chains to GitHub.",
+      "systemic_fix": "Added inflightFetch single-flight coalescing to appcast.ts, enforced ARCH-005 across all cached web/src/server fetchers, modeled concurrency in AppcastProxyCache.tla with deliberate buggy counterexample, and added 100-way concurrency test + mutation killer.",
+      "golden_paths": ["GP-09"],
+      "invariants": ["INV-03"],
+      "regression_test_file": "web/tests/golden_paths_properties.test.ts",
+      "regression_test_symbol": "coalesces 100 concurrent cold appcast requests into 1 upstream fetch"
+    },
+    {
+      "id": "INC-002",
+      "date": "2026-12-07",
+      "severity": "high",
+      "title": "Duplicate weakened URL sanitization in releases.ts permitted arbitrary GitHub repositories and userinfo/port/traversal",
+      "root_cause": "releases.ts maintained its own ALLOWED_DOWNLOAD_HOSTS and sanitizeGitHubUrl instead of sharing appcast.ts URL validation.",
+      "systemic_fix": "Extracted one canonical web/src/server/urlPolicy.ts used by both appcast.ts and releases.ts, deleted duplicate allowlist, enforced ARCH-001 banning duplicate host allowlists, and added adversarial property tests.",
+      "golden_paths": ["GP-09"],
+      "invariants": ["INV-01"],
+      "regression_test_file": "web/tests/golden_paths_properties.test.ts",
+      "regression_test_symbol": "enforces identical strict URL allowlist across appcast and releases"
+    },
+    {
+      "id": "INC-003",
+      "date": "2026-12-07",
+      "severity": "high",
+      "title": "Appcast XML regex allowed attribute-name boundary shadowing (data-url=) and alternate namespace prefix bypass on releaseNotesLink",
+      "root_cause": "validateAppcastXmlPayload used \\burl= (which matches data-url= because '-' is a word boundary) and hardcoded literal <sparkle:releaseNotesLink>.",
+      "systemic_fix": "Required whitespace attribute boundaries, rejected duplicate url/edSignature attributes, matched any XML namespace prefix on releaseNotesLink, blocked CDATA/script payloads in descriptions, and enforced UTF-8 byte cap.",
+      "golden_paths": ["GP-09"],
+      "invariants": ["INV-02"],
+      "regression_test_file": "web/tests/golden_paths_properties.test.ts",
+      "regression_test_symbol": "rejects XML attribute-boundary shadowing, namespace-prefix bypass, CDATA, and description XSS"
+    },
+    {
+      "id": "INC-004",
+      "date": "2026-12-07",
+      "severity": "medium",
+      "title": "Multi-scope internal changelog entries (**web,tooling:**, **tooling:**) leaked onto public /changelog and Sparkle notes",
+      "root_cause": "Both web/src/data/changelog.ts and scripts/generate_appcast.py omitted 'tooling' from INTERNAL_SCOPES and matched comma-separated scopes as a single literal string.",
+      "systemic_fix": "Added 'tooling'/'guardrails' to INTERNAL_SCOPES in both TypeScript and Python, split comma-separated scopes so entries whose scopes are all internal are excluded, and added cross-language parity tests.",
+      "golden_paths": ["GP-09", "GP-10"],
+      "invariants": ["INV-04"],
+      "regression_test_file": "tests/test_security_fuzz_and_migration.py",
+      "regression_test_symbol": "test_cross_language_changelog_scope_filtering_parity"
+    },
+    {
+      "id": "INC-005",
+      "date": "2026-12-07",
+      "severity": "medium",
+      "title": "Malformed URL port crashed scripts/generate_appcast.py with unhandled ValueError",
+      "root_cause": "urllib.parse.urlparse().port raises ValueError on non-numeric or >65535 ports, crashing is_allowed_https_url and history extraction.",
+      "systemic_fix": "Wrapped URL parsing and port extraction in ValueError guard returning False, bounded previous_xml byte size, and added fuzz/migration regression test.",
+      "golden_paths": ["GP-09"],
+      "invariants": ["INV-01", "INV-02"],
+      "regression_test_file": "tests/test_security_fuzz_and_migration.py",
+      "regression_test_symbol": "test_appcast_generator_handles_malformed_ports_and_adversarial_urls"
+    },
+    {
+      "id": "INC-006",
+      "date": "2026-12-07",
+      "severity": "medium",
+      "title": "verify_synthesis_catalog_sync.py checked revision/repo before stripping Swift comments and allowed empty pack license arrays",
+      "root_cause": "Substring checks ran on raw Package.swift text before comment stripping, and pack license validation iterated over empty arrays without failing.",
+      "systemic_fix": "Added string-literal-aware Swift comment stripping prior to revision/repo checks and required non-empty permissive SPDX licenses on every pack.",
+      "golden_paths": ["GP-08"],
+      "invariants": ["INV-13"],
+      "regression_test_file": "tests/test_security_fuzz_and_migration.py",
+      "regression_test_symbol": "test_synthesis_catalog_rejects_commented_revision_and_empty_licenses"
+    },
+    {
+      "id": "INC-007",
+      "date": "2026-12-07",
+      "severity": "high",
+      "title": "Desktop benchmark compare() silently skipped missing/renamed gated metrics and honored weakened cur.Gate=false",
+      "root_cause": "benchmarks/desktop/run.go intersected cur.Metrics with base.Metrics and checked only c.Gate, allowing a PR to drop or rename a gated metric to pass CI.",
+      "systemic_fix": "Updated compare() to iterate base.Metrics, fail closed whenever a gated baseline metric is missing from cur, and gate regressions if either b.Gate or c.Gate is true.",
+      "golden_paths": ["GP-12"],
+      "invariants": ["INV-15", "INV-16"],
+      "regression_test_file": "benchmarks/desktop/download_test.go",
+      "regression_test_symbol": "TestCompareFailsOnDroppedOrWeakenedGatedMetric"
+    }
+  ]
+}

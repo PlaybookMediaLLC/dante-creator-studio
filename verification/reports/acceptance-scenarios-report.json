@@ -1,0 +1,128 @@
+{
+  "timestamp_utc": "2026-12-07T20:02:44.423728+00:00",
+  "duration_s": 30.68,
+  "passed": true,
+  "passed_count": 17,
+  "total_count": 17,
+  "scenarios": [
+    {
+      "id": "ACC-01",
+      "scenario": "Break a golden user path",
+      "expected": "Required CI verification fails",
+      "demonstrated": true,
+      "evidence": "vitest rc=1 on broken /appcast.xml route"
+    },
+    {
+      "id": "ACC-02",
+      "scenario": "Remove a critical authorization check",
+      "expected": "Security or invariant verification fails",
+      "demonstrated": true,
+      "evidence": "vitest rc=1 when HTTPS boundary check removed"
+    },
+    {
+      "id": "ACC-03",
+      "scenario": "Introduce an invalid state transition",
+      "expected": "Specification or conformance verification fails",
+      "demonstrated": true,
+      "evidence": "TLC caught NoDuplicateOBSStart violation: [ADR-006] SPEC-OBS-SYNC (verification/specs/tla/OBSSyncStateMachine.tla): TLC failed or under-explored state space (rc=12, distinct_states=1"
+    },
+    {
+      "id": "ACC-04",
+      "scenario": "Corrupt a business calculation",
+      "expected": "Property-based or mutation verification detects it",
+      "demonstrated": true,
+      "evidence": "vitest rc=1 on corrupted MB calculation in releases.ts"
+    },
+    {
+      "id": "ACC-05",
+      "scenario": "Introduce duplicate canonical logic",
+      "expected": "Applicable architectural enforcement fails",
+      "demonstrated": true,
+      "evidence": "ARCH-001 triggered: [ARCH-001 / ADR-001] web/src/server/releases.ts:176: Duplicate URL allowlist/validator definition outside canonical owner: `const ALLOWED_DO"
+    },
+    {
+      "id": "ACC-06",
+      "scenario": "Introduce a representative race condition",
+      "expected": "Concurrency verification detects it",
+      "demonstrated": true,
+      "evidence": "100-way concurrent appcast stampede test caught race (rc=1)"
+    },
+    {
+      "id": "ACC-07",
+      "scenario": "Break an API contract",
+      "expected": "Contract verification fails",
+      "demonstrated": true,
+      "evidence": "Cross-language TS<->Python contract parity failed (rc=1)"
+    },
+    {
+      "id": "ACC-08",
+      "scenario": "Introduce an unsafe database migration",
+      "expected": "Migration verification fails",
+      "demonstrated": true,
+      "evidence": "Historical appcast migration suite failed (rc=1)"
+    },
+    {
+      "id": "ACC-09",
+      "scenario": "Introduce a meaningful performance regression",
+      "expected": "Performance verification detects it",
+      "demonstrated": true,
+      "evidence": "web perf.test.ts failed on latency regression (rc=1); desktop compare() anti-bypass test passed (rc=0)"
+    },
+    {
+      "id": "ACC-10",
+      "scenario": "Remove required regression coverage",
+      "expected": "Verification integrity checks fail",
+      "demonstrated": true,
+      "evidence": "Integrity caught deleted test file: [ADR-012 / INV-16] Protected verification/test file `tests/test_appcast_generator.py` was deleted relative to `HEAD`."
+    },
+    {
+      "id": "ACC-11",
+      "scenario": "Attempt an unauthorized CI bypass",
+      "expected": "Trusted enforcement prevents merging",
+      "demonstrated": true,
+      "evidence": "Integrity caught workflow bypass: [ADR-012 / INV-16] .github/workflows/guardrails.yml: forbidden `continue-on-error` count (1 > allowed 0)."
+    },
+    {
+      "id": "ACC-12",
+      "scenario": "Modify a shared dependency",
+      "expected": "All affected golden paths are selected",
+      "demonstrated": true,
+      "evidence": "urlPolicy.ts fanned out to ['GP-05', 'GP-06', 'GP-08', 'GP-09', 'GP-10', 'GP-11'] and specs ['SPEC-APPCAST-CACHE']"
+    },
+    {
+      "id": "ACC-13",
+      "scenario": "Introduce an unregistered critical path",
+      "expected": "Applicable registry or architectural enforcement fails",
+      "demonstrated": true,
+      "evidence": "Registry caught unregistered route: [ADR-002] Unregistered critical implementation `web/src/routes/admin-billing.ts` detected. Register it under an owning golden path in `verif"
+    },
+    {
+      "id": "ACC-14",
+      "scenario": "Change unrelated documentation",
+      "expected": "Unnecessary expensive verification is avoided",
+      "demonstrated": true,
+      "evidence": "README.md selected Tier 0 (2 fast commands)"
+    },
+    {
+      "id": "ACC-15",
+      "scenario": "Make a legitimate feature improvement",
+      "expected": "Relevant verification passes",
+      "demonstrated": true,
+      "evidence": "vitest rc=0, registry=True, arch=True, integrity=True"
+    },
+    {
+      "id": "ACC-16",
+      "scenario": "Remove existing AGENTS.md instructions",
+      "expected": "Preservation verification detects the modification",
+      "demonstrated": true,
+      "evidence": "Detected pre-existing AGENTS.md tampering: [ADR-012 / INV-16] Pre-existing AGENTS.md content (first 15999 bytes) was modified (sha256=edee9ff2d080da2d1eaef42a70951dcb708ff08d39dc7c90e"
+    },
+    {
+      "id": "ACC-17",
+      "scenario": "Remove mandatory verification instructions from AGENTS.md",
+      "expected": "Verification integrity checks detect the modification",
+      "demonstrated": true,
+      "evidence": "Detected mandatory section removal: [ADR-012 / INV-16] Mandatory Golden Path Verification section in AGENTS.md was truncated (0 bytes < required 6708 bytes)."
+    }
+  ]
+}

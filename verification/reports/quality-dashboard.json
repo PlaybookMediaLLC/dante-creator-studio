@@ -1,0 +1,355 @@
+{
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-07T19:50:44.955589+00:00",
+  "total_generation_duration_s": 230.41,
+  "posture_summary": {
+    "registered_golden_paths": 12,
+    "protected_golden_paths": 12,
+    "missing_specifications": [],
+    "missing_e2e_coverage": [],
+    "business_invariants_total": 16,
+    "business_invariants_pos_neg_covered": 16,
+    "known_regression_scenarios_registered": 7,
+    "architectural_violations": 0,
+    "verification_integrity_violations": 0,
+    "unprotected_critical_files": [],
+    "dependency_graph_nodes": 162,
+    "dependency_graph_edges": 481,
+    "change_impact_analysis_accuracy_percent": 100.0,
+    "flaky_tests_detected": null,
+    "performance_budget_violations": null,
+    "unmeasured_metrics_note": "Run `cli.py e2e --with-perf` and `cli.py web-budgets` for live latency & bundle measurements."
+  },
+  "measured_guarantees": {
+    "static_guardrails": {
+      "passed": true,
+      "duration_s": 8.28,
+      "errors": 0
+    },
+    "golden_path_registry": {
+      "passed": true,
+      "duration_s": 0.02,
+      "errors": 0
+    },
+    "architecture_rules": {
+      "passed": true,
+      "duration_s": 0.1,
+      "errors": 0
+    },
+    "verification_integrity": {
+      "passed": true,
+      "duration_s": 0.31,
+      "errors": 0
+    },
+    "formal_tlc_verification": {
+      "executed": true,
+      "passed": true,
+      "duration_s": 7.38,
+      "spec_count": 4,
+      "specs": [
+        {
+          "id": "SPEC-APPCAST-CACHE",
+          "tla_file": "verification/specs/tla/AppcastProxyCache.tla",
+          "passed": true,
+          "states_generated": 174,
+          "distinct_states": 53,
+          "min_distinct_states": 40,
+          "normalized_hash": "de614efa1b4fa07141f6dac735b957d6abf9d632933ad12b2be46f54aab85d51",
+          "buggy_models": [
+            {
+              "tla_file": "verification/specs/tla/AppcastProxyCache_Buggy.tla",
+              "expected_violated_invariant": "BoundedConcurrentUpstreamFetches",
+              "counterexample_detected": true,
+              "returncode": 12,
+              "distinct_states": 5,
+              "violated_invariants": [
+                "BoundedConcurrentUpstreamFetches"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "SPEC-DIRECTOR-AUTH",
+          "tla_file": "verification/specs/tla/DirectorAuthAndSession.tla",
+          "passed": true,
+          "states_generated": 2568,
+          "distinct_states": 328,
+          "min_distinct_states": 250,
+          "normalized_hash": "dd1b1d7b2a7718576aac4accea2bd9631bacf5a7be6577d89882a20496110b7d",
+          "buggy_models": [
+            {
+              "tla_file": "verification/specs/tla/DirectorAuthAndSession_Buggy.tla",
+              "expected_violated_invariant": "NoWebSessionWhenHTTPDisabled",
+              "counterexample_detected": true,
+              "returncode": 12,
+              "distinct_states": 11,
+              "violated_invariants": [
+                "NoWebSessionWhenHTTPDisabled"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "SPEC-OBS-SYNC",
+          "tla_file": "verification/specs/tla/OBSSyncStateMachine.tla",
+          "passed": true,
+          "states_generated": 58,
+          "distinct_states": 15,
+          "min_distinct_states": 10,
+          "normalized_hash": "e6281524bffeb55321506e040a0c82d91032d7944be56beebee6173dafff2623",
+          "buggy_models": [
+            {
+              "tla_file": "verification/specs/tla/OBSSyncStateMachine_Buggy.tla",
+              "expected_violated_invariant": "NoDuplicateOBSStart",
+              "counterexample_detected": true,
+              "returncode": 12,
+              "distinct_states": 4,
+              "violated_invariants": [
+                "NoDuplicateOBSStart"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "SPEC-SCRIPT-TRASH-SYNC",
+          "tla_file": "verification/specs/tla/ScriptTrashAndSync.tla",
+          "passed": true,
+          "states_generated": 24865,
+          "distinct_states": 3136,
+          "min_distinct_states": 2000,
+          "normalized_hash": "696e67641415dcbfc6941c6ab0242ab1d7cc21fb88ec803b29453e996622dab2",
+          "buggy_models": [
+            {
+              "tla_file": "verification/specs/tla/ScriptTrashAndSync_Buggy.tla",
+              "expected_violated_invariant": "NoStaleResurrection",
+              "counterexample_detected": true,
+              "returncode": 12,
+              "distinct_states": 4,
+              "violated_invariants": [
+                "NoStaleResurrection"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "mutation_testing": {
+      "executed": true,
+      "passed": true,
+      "duration_s": 213.53,
+      "overall_score_percent": 100.0,
+      "killed_mutants": 22,
+      "total_mutants": 22,
+      "surviving_mutants": 0,
+      "module_scores": {
+        "web_security_and_appcast": {
+          "total": 12,
+          "killed": 12,
+          "survived": 0,
+          "score_percent": 100.0,
+          "min_score_percent": 95.0,
+          "passed": true
+        },
+        "release_appcast_and_compliance": {
+          "total": 7,
+          "killed": 7,
+          "survived": 0,
+          "score_percent": 100.0,
+          "min_score_percent": 95.0,
+          "passed": true
+        },
+        "guardrails_enforcement": {
+          "total": 3,
+          "killed": 3,
+          "survived": 0,
+          "score_percent": 100.0,
+          "min_score_percent": 95.0,
+          "passed": true
+        }
+      }
+    },
+    "change_impact_probes": {
+      "probes_passed": 4,
+      "probes_total": 4,
+      "accuracy_percent": 100.0,
+      "details": [
+        {
+          "probe": "shared_url_policy",
+          "expected_tier": 2,
+          "actual_tier": 2,
+          "impacted_golden_paths": [
+            "GP-05",
+            "GP-06",
+            "GP-08",
+            "GP-09",
+            "GP-10",
+            "GP-11"
+          ],
+          "passed": true
+        },
+        {
+          "probe": "unrelated_readme",
+          "expected_tier": 0,
+          "actual_tier": 0,
+          "impacted_golden_paths": [],
+          "passed": true
+        },
+        {
+          "probe": "verification_infra",
+          "expected_tier": 3,
+          "actual_tier": 3,
+          "impacted_golden_paths": [
+            "GP-01",
+            "GP-02",
+            "GP-03",
+            "GP-04",
+            "GP-05",
+            "GP-06",
+            "GP-07",
+            "GP-08",
+            "GP-09",
+            "GP-10",
+            "GP-11",
+            "GP-12"
+          ],
+          "passed": true
+        },
+        {
+          "probe": "unknown_code_file",
+          "expected_tier": 3,
+          "actual_tier": 3,
+          "impacted_golden_paths": [
+            "GP-01",
+            "GP-02",
+            "GP-03",
+            "GP-04",
+            "GP-05",
+            "GP-06",
+            "GP-07",
+            "GP-08",
+            "GP-09",
+            "GP-10",
+            "GP-11",
+            "GP-12"
+          ],
+          "passed": true
+        }
+      ]
+    }
+  },
+  "inferred_or_static_coverage": {
+    "swift_static_concurrency_and_purity_files_scanned": 280,
+    "macos_ci_verified_golden_paths": [
+      "GP-01",
+      "GP-03",
+      "GP-06",
+      "GP-07"
+    ],
+    "note": "macOS/iOS native Swift runtime tests (`TextreamTests`, `TextreamiOSTests`, `benchmarks/speech-tracking -check`) are enforced by GitHub Actions macos-26 runners and cannot execute natively on Linux."
+  },
+  "unverified_and_unresolved_gaps": {
+    "fixed_audit_risks_count": 8,
+    "open_risks_count": 11,
+    "open_risks": [
+      {
+        "id": "RISK-009",
+        "severity": "high",
+        "golden_path": "GP-08",
+        "location": "Textream/Textream/ModelRepositoryStore.swift & ModelDownloadManager.swift",
+        "title": "Untrusted HF rfilename path traversal, force-unwrapped downloadURL, and cancel/restart PartialFileWriter race",
+        "status": "open-macos-verified-followup",
+        "incident_id": null
+      },
+      {
+        "id": "RISK-010",
+        "severity": "high",
+        "golden_path": "GP-02",
+        "location": "Textream/Shared/ScriptLibrary.swift:1008-1050",
+        "title": "Unreadable or corrupt scripts.json collapses to [] and overwrites library with welcome script without backup",
+        "status": "open-macos-verified-followup",
+        "incident_id": null
+      },
+      {
+        "id": "RISK-011",
+        "severity": "high",
+        "golden_path": "GP-04",
+        "location": "Textream/Textream/DirectorServer.swift:794-802,937-980",
+        "title": "Scraped .webDirector token allows .stop + .setText local-take takeover and shares 5-slot pool with iOS PIN clients",
+        "status": "open-macos-verified-followup",
+        "incident_id": null
+      },
+      {
+        "id": "RISK-012",
+        "severity": "high",
+        "golden_path": "GP-06",
+        "location": "Textream/Shared/SectionRuntimeBudget.swift:733-775",
+        "title": "[LOCKED: ...] sponsor blocks undercounted as 0 words in SectionRuntimeScanner and ScriptMetrics",
+        "status": "open-macos-verified-followup",
+        "incident_id": null
+      },
+      {
+        "id": "RISK-013",
+        "severity": "high",
+        "golden_path": "GP-07",
+        "location": "Textream/Shared/TakeTimelineRecorder.swift:646-763 & TakeExporters.swift:532,1117,1279",
+        "title": "Multi-page revisit + inline expansion can collide wordIndex across pages; unfiltered NaN sort in exporters",
+        "status": "open-macos-verified-followup",
+        "incident_id": null
+      },
+      {
+        "id": "RISK-014",
+        "severity": "high",
+        "golden_path": "GP-11",
+        "location": "Textream/Textream.xcodeproj/project.pbxproj:777",
+        "title": "Textream target AppStore configuration references Info.plist instead of Info-AppStore.plist",
+        "status": "open-macos-verified-followup",
+        "incident_id": null
+      },
+      {
+        "id": "RISK-015",
+        "severity": "medium",
+        "golden_path": "GP-03",
+        "location": "Textream/Shared/ScriptImporter.swift & KeynoteIWAReader.swift",
+        "title": "Oversized local imports (>512 KiB / >200 pages) can wedge LAN sync; missing O_NOFOLLOW/O_NONBLOCK FIFO guards",
+        "status": "open-macos-verified-followup",
+        "incident_id": null
+      },
+      {
+        "id": "RISK-016",
+        "severity": "medium",
+        "golden_path": "GP-02",
+        "location": "Textream/Shared/ScriptSyncEngine.swift:1430-1435,2796-2809",
+        "title": "DanteFolder push uses .changedKeys, APNs skips folder merge, and >30d offline tombstone pruning can resurrect scripts",
+        "status": "open-macos-verified-followup",
+        "incident_id": null
+      },
+      {
+        "id": "RISK-017",
+        "severity": "medium",
+        "golden_path": "GP-05",
+        "location": "Textream/Textream/OBSWebSocketClient.swift:469-473 & OBSSyncCoordinator.swift:136-142",
+        "title": "OBS disconnect callback fires before safety state reset; beginPrompterLaunch during syncedRecording drops ownership",
+        "status": "open-macos-verified-followup",
+        "incident_id": null
+      },
+      {
+        "id": "RISK-018",
+        "severity": "medium",
+        "golden_path": "GP-11",
+        "location": "Textream/build.sh:23,36 & Textream/Textream/NotchSettings.swift:803",
+        "title": "notarytool --password visible in process args; OBS password stored in plaintext UserDefaults",
+        "status": "open-macos-verified-followup",
+        "incident_id": null
+      },
+      {
+        "id": "RISK-019",
+        "severity": "low",
+        "golden_path": "GP-12",
+        "location": "GitHub repository settings (outside Git)",
+        "title": "Branch protection rules, required status checks, merge queues, and admin bypass controls require GitHub repository admin configuration",
+        "status": "accepted-platform-limitation",
+        "incident_id": null
+      }
+    ]
+  }
+}

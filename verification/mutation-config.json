@@ -1,0 +1,199 @@
+{
+  "schema_version": 1,
+  "minimum_mutation_score_percent": 95.0,
+  "module_baselines": {
+    "web_security_and_appcast": {
+      "golden_paths": ["GP-09", "GP-10"],
+      "min_score_percent": 95.0,
+      "test_command": ["npm", "--prefix", "web", "run", "test", "--", "tests/appcast.test.ts", "tests/golden_paths_properties.test.ts", "tests/site.test.tsx"]
+    },
+    "release_appcast_and_compliance": {
+      "golden_paths": ["GP-08", "GP-09", "GP-11"],
+      "min_score_percent": 95.0,
+      "test_command": ["python3", "-B", "-m", "unittest", "tests/test_appcast_generator.py", "tests/test_bundle_compliance.py", "tests/test_synthesis_catalog_sync.py", "tests/test_security_fuzz_and_migration.py"]
+    },
+    "guardrails_enforcement": {
+      "golden_paths": ["GP-12"],
+      "min_score_percent": 95.0,
+      "test_command": ["python3", "-B", "-m", "unittest", "tests/test_guardrails.py", "tests/test_golden_path_protection.py"]
+    }
+  },
+  "mutants": [
+    {
+      "id": "MUT-01",
+      "module": "web_security_and_appcast",
+      "file": "web/src/server/urlPolicy.ts",
+      "description": "Disable HTTPS-only protocol check in parseStrictHttpsUrl",
+      "target": "if (parsed.protocol !== 'https:') return null",
+      "replacement": "if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null"
+    },
+    {
+      "id": "MUT-02",
+      "module": "web_security_and_appcast",
+      "file": "web/src/server/urlPolicy.ts",
+      "description": "Remove GitHub repository prefix check in parseAllowedGitHubDownloadUrl",
+      "target": "if (host === 'github.com' && !GITHUB_REPO_PREFIXES.some((prefix) => parsed.pathname.startsWith(prefix))) {\n    return null\n  }",
+      "replacement": "if (false && host === 'github.com') {\n    return null\n  }"
+    },
+    {
+      "id": "MUT-03",
+      "module": "web_security_and_appcast",
+      "file": "web/src/server/urlPolicy.ts",
+      "description": "Disable userinfo credential rejection in parseStrictHttpsUrl",
+      "target": "if (parsed.username || parsed.password) return null",
+      "replacement": "if (false && (parsed.username || parsed.password)) return null"
+    },
+    {
+      "id": "MUT-04",
+      "module": "web_security_and_appcast",
+      "file": "web/src/server/urlPolicy.ts",
+      "description": "Disable non-443 port rejection in parseStrictHttpsUrl",
+      "target": "if (parsed.port && parsed.port !== '443') return null",
+      "replacement": "if (false && parsed.port) return null"
+    },
+    {
+      "id": "MUT-05",
+      "module": "web_security_and_appcast",
+      "file": "web/src/server/urlPolicy.ts",
+      "description": "Disable path traversal detection in parseStrictHttpsUrl",
+      "target": "if (hasUnsafePathTraversal(trimmed, parsed.pathname)) return null",
+      "replacement": "if (false && hasUnsafePathTraversal(trimmed, parsed.pathname)) return null"
+    },
+    {
+      "id": "MUT-06",
+      "module": "web_security_and_appcast",
+      "file": "web/src/server/appcast.ts",
+      "description": "Remove inflightFetch coalescing (re-introduces INC-001 cache stampede)",
+      "target": "if (inflightFetch) {\n    return inflightFetch\n  }",
+      "replacement": "if (false && inflightFetch) {\n    return inflightFetch\n  }"
+    },
+    {
+      "id": "MUT-07",
+      "module": "web_security_and_appcast",
+      "file": "web/src/server/appcast.ts",
+      "description": "Disable DOCTYPE/ENTITY/CDATA XXE guard in validateAppcastXmlPayload",
+      "target": "if (/<!DOCTYPE\\b|<!ENTITY\\b|<!\\[CDATA\\[/i.test(trimmed)) {",
+      "replacement": "if (false && /<!DOCTYPE\\b/i.test(trimmed)) {"
+    },
+    {
+      "id": "MUT-08",
+      "module": "web_security_and_appcast",
+      "file": "web/src/server/appcast.ts",
+      "description": "Disable Ed25519 signature verification on enclosure",
+      "target": "if (!rawUrl || rawUrl.includes('&') || !isAllowedAppcastUrl(rawUrl) || !isValidBase64Ed25519Signature(rawSig)) {",
+      "replacement": "if (!rawUrl || rawUrl.includes('&') || !isAllowedAppcastUrl(rawUrl)) {"
+    },
+    {
+      "id": "MUT-09",
+      "module": "web_security_and_appcast",
+      "file": "web/src/server/appcast.ts",
+      "description": "Weaken attribute boundary back to \\burl= (re-introduces INC-003 data-url= bypass)",
+      "target": "const urlMatches = [...attrs.matchAll(/(?:^|\\s)url\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')/gi)]",
+      "replacement": "const urlMatches = [...attrs.matchAll(/\\burl\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')/gi)].slice(0, 1)"
+    },
+    {
+      "id": "MUT-10",
+      "module": "web_security_and_appcast",
+      "file": "web/src/server/appcast.ts",
+      "description": "Disable redirect target allowlist check in fetchWithValidatedRedirects",
+      "target": "if (!isAllowedAppcastUrl(currentUrl)) {\n      return null\n    }",
+      "replacement": "if (false && !isAllowedAppcastUrl(currentUrl)) {\n      return null\n    }"
+    },
+    {
+      "id": "MUT-11",
+      "module": "web_security_and_appcast",
+      "file": "web/src/server/releases.ts",
+      "description": "Bypass sanitizeGitHubUrl validation on DMG download URL",
+      "target": "return parseAllowedGitHubDownloadUrl(raw) ?? fallback",
+      "replacement": "return (raw && raw.trim()) ? raw.trim() : fallback"
+    },
+    {
+      "id": "MUT-12",
+      "module": "web_security_and_appcast",
+      "file": "web/src/data/changelog.ts",
+      "description": "Disable multi-scope internal changelog filtering (re-introduces INC-004 leak)",
+      "target": "if (parts.length > 0 && parts.every((part) => INTERNAL_SCOPES.has(part))) {\n      return false\n    }",
+      "replacement": "if (false && parts.length > 0) {\n      return false\n    }"
+    },
+    {
+      "id": "MUT-13",
+      "module": "release_appcast_and_compliance",
+      "file": "scripts/generate_appcast.py",
+      "description": "Disable DOCTYPE/ENTITY rejection in generate_appcast.py",
+      "target": "if DTD_OR_ENTITY_RE.search(xml_text):\n        raise ValueError(\"XML input must not contain DOCTYPE or ENTITY declarations\")",
+      "replacement": "if False and DTD_OR_ENTITY_RE.search(xml_text):\n        raise ValueError(\"XML input must not contain DOCTYPE or ENTITY declarations\")"
+    },
+    {
+      "id": "MUT-14",
+      "module": "release_appcast_and_compliance",
+      "file": "scripts/generate_appcast.py",
+      "description": "Disable Ed25519 signature check in validate_appcast_xml",
+      "target": "if not is_valid_ed25519_signature(sig):\n            raise ValueError(f\"Item #{index} has invalid Ed25519 signature\")",
+      "replacement": "if False and not is_valid_ed25519_signature(sig):\n            raise ValueError(f\"Item #{index} has invalid Ed25519 signature\")"
+    },
+    {
+      "id": "MUT-15",
+      "module": "release_appcast_and_compliance",
+      "file": "scripts/generate_appcast.py",
+      "description": "Disable duplicate build-number rejection in validate_appcast_xml",
+      "target": "if build in seen_builds:\n            raise ValueError(f\"Item #{index} has duplicate sparkle:version build number: {build!r}\")",
+      "replacement": "if False and build in seen_builds:\n            raise ValueError(f\"Item #{index} has duplicate sparkle:version build number: {build!r}\")"
+    },
+    {
+      "id": "MUT-16",
+      "module": "release_appcast_and_compliance",
+      "file": "scripts/generate_appcast.py",
+      "description": "Remove ValueError catch on malformed URL port (re-introduces INC-005 crash)",
+      "target": "    try:\n        parsed = urlparse(trimmed)\n        port = parsed.port\n    except ValueError:\n        return False",
+      "replacement": "    parsed = urlparse(trimmed)\n    port = parsed.port"
+    },
+    {
+      "id": "MUT-17",
+      "module": "release_appcast_and_compliance",
+      "file": "scripts/verify_synthesis_catalog_sync.py",
+      "description": "Disable GPL license check in verify_synthesis_catalog_sync.py",
+      "target": "if \"GPL\" in spdx:\n                errors.append(f\"Forbidden copyleft license {spdx!r} in pack {pack.get('id')!r}\")",
+      "replacement": "if False and \"GPL\" in spdx:\n                errors.append(f\"Forbidden copyleft license {spdx!r} in pack {pack.get('id')!r}\")"
+    },
+    {
+      "id": "MUT-18",
+      "module": "release_appcast_and_compliance",
+      "file": "scripts/verify_synthesis_catalog_sync.py",
+      "description": "Bypass comment-stripping before revision check (re-introduces INC-006)",
+      "target": "code_only = _strip_swift_comments(text)",
+      "replacement": "code_only = text"
+    },
+    {
+      "id": "MUT-19",
+      "module": "release_appcast_and_compliance",
+      "file": "scripts/verify_bundle_compliance.py",
+      "description": "Disable NSPrivacyTracking = false enforcement in verify_bundle_compliance.py",
+      "target": "if data.get(\"NSPrivacyTracking\") is not False:",
+      "replacement": "if False and data.get(\"NSPrivacyTracking\") is not False:"
+    },
+    {
+      "id": "MUT-20",
+      "module": "guardrails_enforcement",
+      "file": "tooling/guardrails/static_guardrails.py",
+      "description": "Disable App Sandbox enforcement on macOS entitlements",
+      "target": "if data.get(\"com.apple.security.app-sandbox\") is not True:",
+      "replacement": "if False and data.get(\"com.apple.security.app-sandbox\") is not True:"
+    },
+    {
+      "id": "MUT-21",
+      "module": "guardrails_enforcement",
+      "file": "tooling/guardrails/static_guardrails.py",
+      "description": "Disable #if DEBUG guard enforcement on debug launch flags",
+      "target": "if not any(debug_stack):",
+      "replacement": "if False and not any(debug_stack):"
+    },
+    {
+      "id": "MUT-22",
+      "module": "guardrails_enforcement",
+      "file": "tooling/guardrails/static_guardrails.py",
+      "description": "Disable embedded server innerHTML XSS check",
+      "target": "if rhs not in {\"''\", '\"\"'}:",
+      "replacement": "if False and rhs not in {\"''\", '\"\"'}:"
+    }
+  ]
+}

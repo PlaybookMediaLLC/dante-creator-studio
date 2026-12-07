@@ -49,6 +49,9 @@ jobs:
       - name: Test release signing, SPM resolution, appcast, catalog sync & bundle compliance gates (macOS)
         run: python3 -B -m unittest tests/test_release_signing.py tests/test_spm_resolution.py tests/test_appcast_generator.py tests/test_bundle_compliance.py tests/test_synthesis_catalog_sync.py -v
 
+      - name: Test dictation regression suite (macOS)
+        run: python3 -B -m unittest tests/test_dictation.py -v
+
       - name: Detect Xcode version
         id: xcode
         run: |

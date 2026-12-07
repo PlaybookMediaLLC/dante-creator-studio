@@ -1,0 +1,178 @@
+{
+  "schema_version": 1,
+  "audit_date": "2026-12-07",
+  "base_commit": "907e607",
+  "risks": [
+    {
+      "id": "RISK-001",
+      "severity": "high",
+      "golden_path": "GP-09",
+      "location": "web/src/server/appcast.ts",
+      "title": "Missing inflightFetch coalescing causing Sparkle appcast cache stampede",
+      "status": "fixed",
+      "incident_id": "INC-001"
+    },
+    {
+      "id": "RISK-002",
+      "severity": "high",
+      "golden_path": "GP-09",
+      "location": "web/src/server/releases.ts",
+      "title": "Weakened duplicate URL sanitization accepting arbitrary GitHub repos, ports, userinfo, and traversal",
+      "status": "fixed",
+      "incident_id": "INC-002"
+    },
+    {
+      "id": "RISK-003",
+      "severity": "high",
+      "golden_path": "GP-09",
+      "location": "web/src/server/appcast.ts",
+      "title": "Appcast XML regex attribute-boundary shadowing (data-url=) and namespace-prefix releaseNotesLink bypass",
+      "status": "fixed",
+      "incident_id": "INC-003"
+    },
+    {
+      "id": "RISK-004",
+      "severity": "medium",
+      "golden_path": "GP-10",
+      "location": "web/src/data/changelog.ts & scripts/generate_appcast.py",
+      "title": "Multi-scope internal changelog commits (**web,tooling:**, **tooling:**) leaked publicly",
+      "status": "fixed",
+      "incident_id": "INC-004"
+    },
+    {
+      "id": "RISK-005",
+      "severity": "medium",
+      "golden_path": "GP-09",
+      "location": "scripts/generate_appcast.py:114",
+      "title": "Unhandled ValueError crash on malformed URL port in appcast generator/validator",
+      "status": "fixed",
+      "incident_id": "INC-005"
+    },
+    {
+      "id": "RISK-006",
+      "severity": "medium",
+      "golden_path": "GP-08",
+      "location": "scripts/verify_synthesis_catalog_sync.py:47-56",
+      "title": "FluidAudio revision/repo checked before stripping Swift comments; empty pack licenses allowed",
+      "status": "fixed",
+      "incident_id": "INC-006"
+    },
+    {
+      "id": "RISK-007",
+      "severity": "high",
+      "golden_path": "GP-12",
+      "location": "benchmarks/desktop/run.go:333-370",
+      "title": "Desktop benchmark compare() silently skipped dropped/renamed gated metrics and honored cur.Gate=false",
+      "status": "fixed",
+      "incident_id": "INC-007"
+    },
+    {
+      "id": "RISK-008",
+      "severity": "high",
+      "golden_path": "GP-12",
+      "location": ".github/workflows/ & missing CODEOWNERS",
+      "title": "Missing CODEOWNERS, zero-execution CI tests (test_dictation.py, SmartTextFit Playwright), silent YAML skips, and no anti-tamper checks",
+      "status": "fixed",
+      "incident_id": null
+    },
+    {
+      "id": "RISK-009",
+      "severity": "high",
+      "golden_path": "GP-08",
+      "location": "Textream/Textream/ModelRepositoryStore.swift & ModelDownloadManager.swift",
+      "title": "Untrusted HF rfilename path traversal, force-unwrapped downloadURL, and cancel/restart PartialFileWriter race",
+      "status": "open-macos-verified-followup",
+      "incident_id": null
+    },
+    {
+      "id": "RISK-010",
+      "severity": "high",
+      "golden_path": "GP-02",
+      "location": "Textream/Shared/ScriptLibrary.swift:1008-1050",
+      "title": "Unreadable or corrupt scripts.json collapses to [] and overwrites library with welcome script without backup",
+      "status": "open-macos-verified-followup",
+      "incident_id": null
+    },
+    {
+      "id": "RISK-011",
+      "severity": "high",
+      "golden_path": "GP-04",
+      "location": "Textream/Textream/DirectorServer.swift:794-802,937-980",
+      "title": "Scraped .webDirector token allows .stop + .setText local-take takeover and shares 5-slot pool with iOS PIN clients",
+      "status": "open-macos-verified-followup",
+      "incident_id": null
+    },
+    {
+      "id": "RISK-012",
+      "severity": "high",
+      "golden_path": "GP-06",
+      "location": "Textream/Shared/SectionRuntimeBudget.swift:733-775",
+      "title": "[LOCKED: ...] sponsor blocks undercounted as 0 words in SectionRuntimeScanner and ScriptMetrics",
+      "status": "open-macos-verified-followup",
+      "incident_id": null
+    },
+    {
+      "id": "RISK-013",
+      "severity": "high",
+      "golden_path": "GP-07",
+      "location": "Textream/Shared/TakeTimelineRecorder.swift:646-763 & TakeExporters.swift:532,1117,1279",
+      "title": "Multi-page revisit + inline expansion can collide wordIndex across pages; unfiltered NaN sort in exporters",
+      "status": "open-macos-verified-followup",
+      "incident_id": null
+    },
+    {
+      "id": "RISK-014",
+      "severity": "high",
+      "golden_path": "GP-11",
+      "location": "Textream/Textream.xcodeproj/project.pbxproj:777",
+      "title": "Textream target AppStore configuration references Info.plist instead of Info-AppStore.plist",
+      "status": "open-macos-verified-followup",
+      "incident_id": null
+    },
+    {
+      "id": "RISK-015",
+      "severity": "medium",
+      "golden_path": "GP-03",
+      "location": "Textream/Shared/ScriptImporter.swift & KeynoteIWAReader.swift",
+      "title": "Oversized local imports (>512 KiB / >200 pages) can wedge LAN sync; missing O_NOFOLLOW/O_NONBLOCK FIFO guards",
+      "status": "open-macos-verified-followup",
+      "incident_id": null
+    },
+    {
+      "id": "RISK-016",
+      "severity": "medium",
+      "golden_path": "GP-02",
+      "location": "Textream/Shared/ScriptSyncEngine.swift:1430-1435,2796-2809",
+      "title": "DanteFolder push uses .changedKeys, APNs skips folder merge, and >30d offline tombstone pruning can resurrect scripts",
+      "status": "open-macos-verified-followup",
+      "incident_id": null
+    },
+    {
+      "id": "RISK-017",
+      "severity": "medium",
+      "golden_path": "GP-05",
+      "location": "Textream/Textream/OBSWebSocketClient.swift:469-473 & OBSSyncCoordinator.swift:136-142",
+      "title": "OBS disconnect callback fires before safety state reset; beginPrompterLaunch during syncedRecording drops ownership",
+      "status": "open-macos-verified-followup",
+      "incident_id": null
+    },
+    {
+      "id": "RISK-018",
+      "severity": "medium",
+      "golden_path": "GP-11",
+      "location": "Textream/build.sh:23,36 & Textream/Textream/NotchSettings.swift:803",
+      "title": "notarytool --password visible in process args; OBS password stored in plaintext UserDefaults",
+      "status": "open-macos-verified-followup",
+      "incident_id": null
+    },
+    {
+      "id": "RISK-019",
+      "severity": "low",
+      "golden_path": "GP-12",
+      "location": "GitHub repository settings (outside Git)",
+      "title": "Branch protection rules, required status checks, merge queues, and admin bypass controls require GitHub repository admin configuration",
+      "status": "accepted-platform-limitation",
+      "incident_id": null
+    }
+  ]
+}

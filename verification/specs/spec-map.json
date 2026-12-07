@@ -1,0 +1,161 @@
+{
+  "schema_version": 1,
+  "tla2tools_release": {
+    "version": "1.8.0",
+    "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar",
+    "sha256": "28db9aefb82351b746c3d87cfab58a9c82ae704ebcc9ee7544b79e68462d6f1b"
+  },
+  "specifications": [
+    {
+      "id": "SPEC-APPCAST-CACHE",
+      "name": "Sparkle Appcast Proxy Cache & Request Coalescing",
+      "golden_paths": ["GP-09"],
+      "invariants": ["INV-01", "INV-02", "INV-03"],
+      "tla_file": "verification/specs/tla/AppcastProxyCache.tla",
+      "cfg_file": "verification/specs/tla/AppcastProxyCache.cfg",
+      "min_distinct_states": 40,
+      "required_invariants": [
+        "TypeOK",
+        "BoundedConcurrentUpstreamFetches",
+        "NoUntrustedPayloadServed",
+        "RedirectHopBound",
+        "CacheImpliesValidated"
+      ],
+      "buggy_models": [
+        {
+          "tla_file": "verification/specs/tla/AppcastProxyCache_Buggy.tla",
+          "cfg_file": "verification/specs/tla/AppcastProxyCache_Buggy.cfg",
+          "expected_violated_invariant": "BoundedConcurrentUpstreamFetches",
+          "expected_counterexample_summary": "Two concurrent workers (w1, w2) both observe empty cache with no backoff and invoke StartUpstreamFetchBuggy concurrently, driving inflightCount to 2 (cache stampede)."
+        }
+      ],
+      "protected_implementation_files": [
+        "web/src/server/appcast.ts",
+        "web/src/server/urlPolicy.ts",
+        "web/src/routes/appcast[.]xml.ts"
+      ],
+      "conformance_tests": [
+        "web/tests/golden_paths_properties.test.ts",
+        "web/tests/appcast.test.ts"
+      ],
+      "bounds_and_assumptions": [
+        "Models N=2 concurrent workers within a single Cloudflare Worker isolate; cross-isolate Cloudflare edge caching is modeled as external upstream.",
+        "Abstracts real-time TTLs (5m fresh, 60s backoff) into non-deterministic ExpireCacheTTL / ExpireBackoff transitions.",
+        "Assumes validateAppcastXmlPayload and isAllowedAppcastUrl are pure deterministic predicates verified separately by property/fuzz tests."
+      ],
+      "last_reviewed_commit_note": "Verified against hardened appcast.ts with inflightFetch coalescing and urlPolicy.ts delegation."
+    },
+    {
+      "id": "SPEC-DIRECTOR-AUTH",
+      "name": "Director Console & Studio Remote Two-Tier Authorization",
+      "golden_paths": ["GP-04"],
+      "invariants": ["INV-05", "INV-06"],
+      "tla_file": "verification/specs/tla/DirectorAuthAndSession.tla",
+      "cfg_file": "verification/specs/tla/DirectorAuthAndSession.cfg",
+      "min_distinct_states": 250,
+      "required_invariants": [
+        "TypeOK",
+        "WebTokenNeverExecutesPINCommands",
+        "UnauthenticatedNeverExecutesCommands",
+        "AuthenticatedPoolBounded",
+        "NoWebSessionWhenHTTPDisabled"
+      ],
+      "buggy_models": [
+        {
+          "tla_file": "verification/specs/tla/DirectorAuthAndSession_Buggy.tla",
+          "cfg_file": "verification/specs/tla/DirectorAuthAndSession_Buggy.cfg",
+          "expected_violated_invariant": "NoWebSessionWhenHTTPDisabled",
+          "expected_counterexample_summary": "Client c1 authenticates as webDirector while httpIncluded=TRUE; DisableHTTPBuggy flips httpIncluded=FALSE without revoking c1, leaving an active webDirector session."
+        }
+      ],
+      "protected_implementation_files": [
+        "Textream/Textream/DirectorServer.swift",
+        "Textream/Shared/StudioRemoteProtocol.swift"
+      ],
+      "conformance_tests": [
+        "Textream/TextreamTests/StudioIntegrationsTests.swift",
+        "tooling/guardrails/e2e_and_perf.py"
+      ],
+      "bounds_and_assumptions": [
+        "Bounded to 3 clients, MaxAuth=2, MaxFailedPIN=3 (production uses MaxAuth=5, MaxFailedPIN=5).",
+        "Assumes constant-time token/PIN comparison prevents timing side channels and LAN transport is plaintext Wi-Fi (documented limitation in risk inventory)."
+      ],
+      "last_reviewed_commit_note": "Models two-tier .webDirector vs .studioRemotePIN isolation and HTTP disable revocation."
+    },
+    {
+      "id": "SPEC-OBS-SYNC",
+      "name": "OBS WebSocket v5 6-State Loop-Free Recording Coordinator",
+      "golden_paths": ["GP-05"],
+      "invariants": ["INV-07"],
+      "tla_file": "verification/specs/tla/OBSSyncStateMachine.tla",
+      "cfg_file": "verification/specs/tla/OBSSyncStateMachine.cfg",
+      "min_distinct_states": 10,
+      "required_invariants": [
+        "TypeOK",
+        "NoDuplicateOBSStart",
+        "StopOnlyOwnedRecording",
+        "DisconnectClearsSyncedState",
+        "FailClosedDesktopAudio"
+      ],
+      "buggy_models": [
+        {
+          "tla_file": "verification/specs/tla/OBSSyncStateMachine_Buggy.tla",
+          "cfg_file": "verification/specs/tla/OBSSyncStateMachine_Buggy.cfg",
+          "expected_violated_invariant": "NoDuplicateOBSStart",
+          "expected_counterexample_summary": "After entering syncedRecording (obsRecording=TRUE), BuggyReLaunchWhileSynced re-enters awaitingOBSStart and issues a duplicate StartRecord."
+        }
+      ],
+      "protected_implementation_files": [
+        "Textream/Textream/OBSSyncCoordinator.swift",
+        "Textream/Textream/OBSWebSocketClient.swift",
+        "Textream/Shared/OBSWebSocketProtocol.swift"
+      ],
+      "conformance_tests": [
+        "Textream/TextreamTests/StudioIntegrationsTests.swift"
+      ],
+      "bounds_and_assumptions": [
+        "Models single OBS WebSocket connection and single active recording slot.",
+        "Abstracts 3s/5s start-wait timers into non-deterministic StartWaitTimeoutOrError transitions.",
+        "Swift runtime tests execute on macOS CI; Linux CI executes TLC formal verification."
+      ],
+      "last_reviewed_commit_note": "Models exact 6-state OBSSyncCoordinator plus fail-closed desktop-audio disconnect invariant."
+    },
+    {
+      "id": "SPEC-SCRIPT-TRASH-SYNC",
+      "name": "Script Library Trash, Scrubbed Purge & Multi-Device LWW Sync",
+      "golden_paths": ["GP-02"],
+      "invariants": ["INV-08"],
+      "tla_file": "verification/specs/tla/ScriptTrashAndSync.tla",
+      "cfg_file": "verification/specs/tla/ScriptTrashAndSync.cfg",
+      "min_distinct_states": 2000,
+      "required_invariants": [
+        "TypeOK",
+        "AtLeastOneActiveScript",
+        "PurgedContentAlwaysScrubbed",
+        "NoStaleResurrection"
+      ],
+      "buggy_models": [
+        {
+          "tla_file": "verification/specs/tla/ScriptTrashAndSync_Buggy.tla",
+          "cfg_file": "verification/specs/tla/ScriptTrashAndSync_Buggy.cfg",
+          "expected_violated_invariant": "NoStaleResurrection",
+          "expected_counterexample_summary": "Device d1 purges script and prunes tombstone after 30 days; offline device d2 later syncs stale active copy back to d1, resurrecting the purged script."
+        }
+      ],
+      "protected_implementation_files": [
+        "Textream/Shared/ScriptLibrary.swift",
+        "Textream/Shared/ScriptTrashOperations.swift",
+        "Textream/Shared/ScriptSyncEngine.swift"
+      ],
+      "conformance_tests": [
+        "Textream/TextreamTests/ScriptTrashTests.swift",
+        "Textream/TextreamTests/ScriptSyncTests.swift"
+      ],
+      "bounds_and_assumptions": [
+        "Bounded to 2 devices, 2 scripts, and logical clock 0..4.",
+        "Assumes tombstone retention window covers all offline devices; >30-day offline resurrection is documented as an explicit bounded assumption and tracked in risk-inventory.json."
+      ],
+      "last_reviewed_commit_note": "Models >=1 active script floor, scrubbed purge content clearing, and tombstone dominance."
+    }
+  ]
+}

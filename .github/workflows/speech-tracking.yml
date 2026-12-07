@@ -12,14 +12,19 @@ on:
       - 'Textream/Textream/SpeechRecognizer.swift'
       - 'Textream/Textream/LocalSpeechEngine.swift'
       - 'Textream/TextreamiOS/Speech/**'
+      - 'Textream/Vendor/TranscribeCpp/**'
       - 'benchmarks/speech-tracking/**'
       - '.github/workflows/speech-tracking.yml'
   push:
     branches: [master]
     paths:
       - 'Textream/Shared/**'
+      - 'Textream/Textream/SpeechRecognizer.swift'
       - 'Textream/Textream/LocalSpeechEngine.swift'
+      - 'Textream/TextreamiOS/Speech/**'
+      - 'Textream/Vendor/TranscribeCpp/**'
       - 'benchmarks/speech-tracking/**'
+      - '.github/workflows/speech-tracking.yml'
 
 permissions:
   contents: read

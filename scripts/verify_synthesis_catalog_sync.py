@@ -20,6 +20,66 @@ PKG_62 = KIT_ROOT / "Package@swift-6.2.swift"
 ALLOWED_ENGLISH_VOICE_PREFIXES = ("af_", "am_", "bf_", "bm_")
 
 
+def _strip_swift_comments(text: str) -> str:
+    """Strip Swift // and nested /* ... */ comments while preserving string literals (including https:// URLs)."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if text[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            continue
+        if ch == '"':
+            if text[i : i + 3] == '"""':
+                out.append('"""')
+                i += 3
+                while i < n:
+                    if text[i] == "\\" and i + 1 < n:
+                        out.append(text[i : i + 2])
+                        i += 2
+                        continue
+                    if text[i : i + 3] == '"""':
+                        out.append('"""')
+                        i += 3
+                        break
+                    out.append(text[i])
+                    i += 1
+                continue
+            out.append('"')
+            i += 1
+            while i < n:
+                if text[i] == "\\" and i + 1 < n:
+                    out.append(text[i : i + 2])
+                    i += 2
+                    continue
+                out.append(text[i])
+                if text[i] == '"' or text[i] == "\n":
+                    i += 1
+                    break
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def verify_catalog_sync(kit_root: pathlib.Path = KIT_ROOT) -> list[str]:
     errors: list[str] = []
     catalog_path = kit_root / "Sources" / "DanteSynthesisKit" / "Resources" / "SynthesisModelCatalog.json"
@@ -41,17 +101,19 @@ def verify_catalog_sync(kit_root: pathlib.Path = KIT_ROOT) -> list[str]:
     if not re.fullmatch(r"[0-9a-f]{40}", expected_rev):
         errors.append(f"fluidAudioFork.revision must be a 40-char git SHA, got {expected_rev!r}")
 
+    if not isinstance(expected_repo, str) or not expected_repo.strip():
+        errors.append("fluidAudioFork.repository must be a non-empty URL")
+
     if "LuxTtsG2pResources" not in fork_meta.get("excludedCopyleftTargets", []):
         errors.append("fluidAudioFork.excludedCopyleftTargets must document LuxTtsG2pResources exclusion")
 
     for pkg_path in (pkg_60, pkg_62):
         text = pkg_path.read_text(encoding="utf-8")
-        if expected_rev not in text:
-            errors.append(f"{pkg_path.name} does not pin expected FluidAudio revision {expected_rev}")
-        if expected_repo and expected_repo not in text:
-            errors.append(f"{pkg_path.name} does not reference expected FluidAudio repo {expected_repo}")
-        code_only = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
-        code_only = re.sub(r"//[^\n]*", "", code_only)
+        code_only = _strip_swift_comments(text)
+        if expected_rev not in code_only:
+            errors.append(f"{pkg_path.name} does not pin expected FluidAudio revision {expected_rev} in active Swift code")
+        if expected_repo and expected_repo not in code_only:
+            errors.append(f"{pkg_path.name} does not reference expected FluidAudio repo {expected_repo} in active Swift code")
         if "LuxTtsG2pResources" in code_only:
             errors.append(f"{pkg_path.name} unexpectedly references LuxTtsG2pResources in active Swift code")
 
@@ -83,10 +145,19 @@ def verify_catalog_sync(kit_root: pathlib.Path = KIT_ROOT) -> list[str]:
         if required_term not in license_text:
             errors.append(f"FluidAudio-Licenses.txt missing required attribution: {required_term}")
 
-    # Ensure zero GPL / eSpeak / LuxTTS copyleft mentions in SynthesisModelCatalog.json packs
+    # Ensure every pack declares non-empty permissive licenses with zero GPL / eSpeak / LuxTTS copyleft
     for pack in catalog.get("packs", []):
-        for lic in pack.get("licenses", []):
+        licenses = pack.get("licenses", [])
+        if not isinstance(licenses, list) or not licenses:
+            errors.append(f"Pack {pack.get('id')!r} must declare at least one SPDX license")
+            continue
+        for lic in licenses:
+            if not isinstance(lic, dict):
+                errors.append(f"Pack {pack.get('id')!r} has non-object license entry")
+                continue
             spdx = str(lic.get("spdx", "")).upper()
+            if not spdx:
+                errors.append(f"Pack {pack.get('id')!r} has empty SPDX license entry")
             if "GPL" in spdx:
                 errors.append(f"Forbidden copyleft license {spdx!r} in pack {pack.get('id')!r}")
 

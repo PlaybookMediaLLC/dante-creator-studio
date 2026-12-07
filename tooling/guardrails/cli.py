@@ -24,12 +24,23 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from tooling.guardrails.architecture_rules import run_architecture_rules  # noqa: E402
+from tooling.guardrails.dashboard import generate_quality_dashboard  # noqa: E402
 from tooling.guardrails.e2e_and_perf import run_e2e_suite  # noqa: E402
+from tooling.guardrails.formal_verifier import run_formal_verification  # noqa: E402
+from tooling.guardrails.impact import (  # noqa: E402
+    analyze_impact,
+    get_changed_files_from_git,
+    write_dependency_graph,
+)
+from tooling.guardrails.mutation_runner import run_mutation_testing  # noqa: E402
+from tooling.guardrails.registry import validate_registries  # noqa: E402
 from tooling.guardrails.static_guardrails import (  # noqa: E402
     BUDGETS_PATH,
     REPO_ROOT,
     run_all_static_guardrails,
 )
+from tooling.guardrails.verification_integrity import run_verification_integrity  # noqa: E402
 from tooling.guardrails.web_budgets import check_web_bundle_budgets  # noqa: E402
 
 
@@ -155,10 +166,23 @@ def _emit_outputs(
             md_path.write_text(md_text, encoding="utf-8")
 
 
+def _outcome_suite(outcome: Any, duration_s: float) -> dict[str, Any]:
+    d = outcome.to_dict()
+    return {
+        "suite": d["name"],
+        "passed": d["passed"],
+        "duration_s": duration_s,
+        "summary": d["summary"],
+        "errors": d["errors"],
+        "warnings": d["warnings"],
+        "metrics": d["metrics"],
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="guardrails",
-        description="Dante for Creators repository-wide safety, E2E, speed, and query performance guardrails.",
+        description="Dante for Creators repository-wide safety, Golden Path protection, formal verification, E2E, and speed guardrails.",
     )
     parser.add_argument("--repo-root", default=str(REPO_ROOT), help="Path to repository root.")
     parser.add_argument("--budgets", default=str(BUDGETS_PATH), help="Path to budgets.json.")
@@ -181,8 +205,31 @@ def main(argv: list[str] | None = None) -> int:
 
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_static = sub.add_parser("static", help="Run fast static safety, concurrency, security, schema & hygiene checks.")
+    p_static = sub.add_parser("static", help="Run fast Tier 0 static safety, registry, ADR architecture & hygiene checks.")
     p_static.add_argument("--staged-only", action="store_true", help="Scan staged Git blobs only (for pre-commit).")
+
+    sub.add_parser("registry", help="Validate canonical golden-paths.json, invariants.json & unregistered critical files.")
+    sub.add_parser("arch", help="Run executable ADR mechanical architectural enforcement rules.")
+
+    p_formal = sub.add_parser("formal", help="Run TLA+ TLC formal verification on valid & deliberately defective models.")
+    p_formal.add_argument("--download-tlc", action="store_true", help="Allow SHA-256 verified download of tla2tools.jar if not cached.")
+    p_formal.add_argument("--require-tlc", action="store_true", help="Fail if Java/TLC is unavailable instead of warning.")
+
+    p_impact = sub.add_parser("impact", help="Analyze change impact, refresh dependency graph & select verification tier.")
+    p_impact.add_argument("--base-ref", default=None, help="Git base ref to diff against (e.g. origin/master).")
+    p_impact.add_argument("--files", nargs="*", default=None, help="Explicit list of relative file paths to analyze.")
+    p_impact.add_argument("--write-graph", action="store_true", help="Write refreshed verification/dependency-graph.json.")
+
+    p_mutate = sub.add_parser("mutate", help="Run isolated-sandbox mutation testing across critical golden paths.")
+    p_mutate.add_argument("--module", action="append", default=None, help="Restrict to specific mutation module(s).")
+    p_mutate.add_argument("--mutant", action="append", default=None, help="Restrict to specific mutant ID(s).")
+
+    p_integrity = sub.add_parser("integrity", help="Verify anti-tamper protections & AGENTS.md preservation.")
+    p_integrity.add_argument("--base-ref", default=None, help="Git base ref for diff-based anti-tamper checks.")
+
+    p_dash = sub.add_parser("dashboard", help="Generate engineering quality & verification posture dashboard.")
+    p_dash.add_argument("--with-mutations", action="store_true", help="Execute full mutation suite for dashboard metrics.")
+    p_dash.add_argument("--no-tlc", action="store_true", help="Skip TLC execution when generating dashboard.")
 
     sub.add_parser("web-budgets", help="Verify web production bundle size, font & static asset weight budgets.")
 
@@ -204,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
     p_all.add_argument(
         "--fast",
         action="store_true",
-        help="Fast pre-push mode: static guardrails + web typecheck + Vitest unit/perf (skips Playwright E2E).",
+        help="Fast pre-push mode: static + registry + arch + integrity + web typecheck + Vitest unit/perf (skips Playwright E2E).",
     )
     p_all.add_argument(
         "--skip-python-tests",
@@ -228,6 +275,87 @@ def main(argv: list[str] | None = None) -> int:
             )
             res["duration_s"] = round(time.perf_counter() - t0, 2)
             suites.append(res)
+            if not args.staged_only and (
+                repo_root == REPO_ROOT.resolve()
+                or (repo_root / "AGENTS.md").is_file()
+                or (repo_root / "verification").is_dir()
+                or (repo_root / "tooling" / "guardrails").is_dir()
+            ):
+                t1 = time.perf_counter()
+                suites.append(_outcome_suite(validate_registries(repo_root), round(time.perf_counter() - t1, 2)))
+                t2 = time.perf_counter()
+                suites.append(_outcome_suite(run_architecture_rules(repo_root), round(time.perf_counter() - t2, 2)))
+                t3 = time.perf_counter()
+                suites.append(_outcome_suite(run_verification_integrity(repo_root), round(time.perf_counter() - t3, 2)))
+        elif args.command == "registry":
+            t0 = time.perf_counter()
+            suites.append(_outcome_suite(validate_registries(repo_root), round(time.perf_counter() - t0, 2)))
+        elif args.command == "arch":
+            t0 = time.perf_counter()
+            suites.append(_outcome_suite(run_architecture_rules(repo_root), round(time.perf_counter() - t0, 2)))
+        elif args.command == "formal":
+            t0 = time.perf_counter()
+            outcome = run_formal_verification(
+                repo_root=repo_root,
+                allow_download=args.download_tlc,
+                require_tlc=args.require_tlc,
+            )
+            suites.append(_outcome_suite(outcome, round(time.perf_counter() - t0, 2)))
+        elif args.command == "impact":
+            t0 = time.perf_counter()
+            if args.write_graph:
+                write_dependency_graph(repo_root)
+            changed = list(args.files) if args.files is not None else (
+                get_changed_files_from_git(args.base_ref, repo_root) if args.base_ref else []
+            )
+            impact_res = analyze_impact(changed, repo_root=repo_root)
+            suites.append(
+                {
+                    "suite": "change_impact",
+                    "passed": True,
+                    "duration_s": round(time.perf_counter() - t0, 2),
+                    "errors": [],
+                    "impact": impact_res,
+                }
+            )
+        elif args.command == "mutate":
+            t0 = time.perf_counter()
+            outcome = run_mutation_testing(
+                repo_root=repo_root,
+                only_modules=set(args.module) if args.module else None,
+                only_mutant_ids=set(args.mutant) if args.mutant else None,
+            )
+            suites.append(_outcome_suite(outcome, round(time.perf_counter() - t0, 2)))
+        elif args.command == "integrity":
+            t0 = time.perf_counter()
+            outcome = run_verification_integrity(repo_root=repo_root, base_ref=args.base_ref)
+            suites.append(_outcome_suite(outcome, round(time.perf_counter() - t0, 2)))
+        elif args.command == "dashboard":
+            t0 = time.perf_counter()
+            dash = generate_quality_dashboard(
+                repo_root=repo_root,
+                run_mutations=args.with_mutations,
+                run_tlc=not args.no_tlc,
+                write_files=True,
+            )
+            m = dash["measured_guarantees"]
+            dash_ok = (
+                m["static_guardrails"]["passed"]
+                and m["golden_path_registry"]["passed"]
+                and m["architecture_rules"]["passed"]
+                and m["verification_integrity"]["passed"]
+                and (m["formal_tlc_verification"]["passed"] is not False)
+                and (not m["mutation_testing"].get("executed") or m["mutation_testing"]["passed"])
+            )
+            suites.append(
+                {
+                    "suite": "quality_dashboard",
+                    "passed": bool(dash_ok),
+                    "duration_s": round(time.perf_counter() - t0, 2),
+                    "errors": [] if dash_ok else ["One or more measured guarantees failed in quality dashboard."],
+                    "dashboard": dash,
+                }
+            )
         elif args.command == "web-budgets":
             t0 = time.perf_counter()
             res = check_web_bundle_budgets(repo_root=repo_root, budgets_path=budgets_path)
@@ -247,6 +375,18 @@ def main(argv: list[str] | None = None) -> int:
             static_res = run_all_static_guardrails(repo_root=repo_root, budgets_path=budgets_path)
             static_res["duration_s"] = round(time.perf_counter() - t0, 2)
             suites.append(static_res)
+            if (
+                repo_root == REPO_ROOT.resolve()
+                or (repo_root / "AGENTS.md").is_file()
+                or (repo_root / "verification").is_dir()
+                or (repo_root / "tooling" / "guardrails").is_dir()
+            ):
+                t1 = time.perf_counter()
+                suites.append(_outcome_suite(validate_registries(repo_root), round(time.perf_counter() - t1, 2)))
+                t2 = time.perf_counter()
+                suites.append(_outcome_suite(run_architecture_rules(repo_root), round(time.perf_counter() - t2, 2)))
+                t3 = time.perf_counter()
+                suites.append(_outcome_suite(run_verification_integrity(repo_root), round(time.perf_counter() - t3, 2)))
 
             web_ready = (repo_root / "web" / "node_modules").is_dir()
             web_build_passed = False

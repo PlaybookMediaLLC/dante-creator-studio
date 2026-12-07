@@ -383,10 +383,10 @@ class DirectorServerLiveHarness:
             with self._lock:
                 if self._stop.is_set():
                     return
-                self._clients.append(conn)
 
             frag_opcode: int | None = None
             frag_buf = bytearray()
+            conn_authenticated = False
 
             while not self._stop.is_set():
                 try:
@@ -424,23 +424,44 @@ class DirectorServerLiveHarness:
                         cmd = json.loads(payload.decode("utf-8"))
                     except Exception:
                         continue
+                    if not isinstance(cmd, dict):
+                        if not conn_authenticated:
+                            try:
+                                conn.sendall(_ws_encode_frame(0x8, struct.pack("!H", 4401)))
+                            except OSError:
+                                pass
+                            break
+                        continue
+                    if not conn_authenticated:
+                        if cmd.get("type") == "auth" and cmd.get("text") == self.auth_token:
+                            conn_authenticated = True
+                            with self._lock:
+                                if not self._stop.is_set():
+                                    self._clients.append(conn)
+                                self._received_commands.append(cmd)
+                            self.authenticated.set()
+                            initial_state = {
+                                "messageType": "state",
+                                "isActive": False,
+                                "isDone": False,
+                                "isListening": False,
+                                "highlightedCharCount": 0,
+                                "totalCharCount": 0,
+                                "audioLevels": [],
+                            }
+                            try:
+                                conn.sendall(_ws_encode_text(json.dumps(initial_state)))
+                            except OSError:
+                                pass
+                        else:
+                            try:
+                                conn.sendall(_ws_encode_frame(0x8, struct.pack("!H", 4401)))
+                            except OSError:
+                                pass
+                            break
+                        continue
                     with self._lock:
                         self._received_commands.append(cmd)
-                    if cmd.get("type") == "auth" and cmd.get("text") == self.auth_token:
-                        self.authenticated.set()
-                        initial_state = {
-                            "messageType": "state",
-                            "isActive": False,
-                            "isDone": False,
-                            "isListening": False,
-                            "highlightedCharCount": 0,
-                            "totalCharCount": 0,
-                            "audioLevels": [],
-                        }
-                        try:
-                            conn.sendall(_ws_encode_text(json.dumps(initial_state)))
-                        except OSError:
-                            pass
         except OSError:
             pass
         finally:

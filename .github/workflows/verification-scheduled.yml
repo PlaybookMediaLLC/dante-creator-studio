@@ -1,0 +1,80 @@
+name: Scheduled Extended Verification (Tier 5 — Formal, Mutation, Fuzz & Dashboard)
+
+# Tier 5 scheduled verification: runs extended TLA+ TLC model checking,
+# full 22-mutant mutation testing suite, adversarial fuzz/migration suites,
+# and regenerates the Engineering Quality Posture Dashboard artifact.
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verification-scheduled-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  tier5-extended-verification:
+    name: Tier 5 Formal TLC, Mutation Testing & Quality Dashboard
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Set up Java 21 for TLA+ TLC
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install PyYAML & web dependencies
+        run: |
+          python3 -m pip install "pyyaml==6.0.2"
+          npm --prefix web ci
+
+      - name: Cache TLA+ tla2tools.jar
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/dante-verification
+          key: tla2tools-v1.8.0-28db9aef
+
+      - name: Run TLA+ TLC formal verification (valid + counterexample models)
+        run: python3 -B tooling/guardrails/cli.py formal --download-tlc --require-tlc
+
+      - name: Run full 22-mutant Golden Path mutation testing suite
+        run: python3 -B tooling/guardrails/cli.py mutate
+
+      - name: Run security, fuzzing, migration & golden-path protection tests
+        run: python3 -B -m unittest tests/test_golden_path_protection.py tests/test_security_fuzz_and_migration.py tests/test_mutation_suite.py -v
+
+      - name: Generate Engineering Quality Dashboard
+        run: |
+          python3 -B tooling/guardrails/cli.py dashboard --with-mutations
+          cat verification/reports/quality-dashboard.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Quality Dashboard artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-dashboard-tier5
+          path: |
+            verification/reports/quality-dashboard.json
+            verification/reports/quality-dashboard.md
