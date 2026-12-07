@@ -283,6 +283,13 @@ nonisolated enum GeminiProxyEndpointValidator {
             let bytes = withUnsafeBytes(of: &addr6) { Array($0) }
             return isPublicIPv6(bytes)
         } else {
+            // Reject leading-zero IPv4 octets (e.g., `0177.0.0.1`): Darwin `inet_pton` parses
+            // them as decimal (`177.0.0.1`) while POSIX resolvers parse them as octal (`127.0.0.1`).
+            let octets = cleaned.split(separator: ".", omittingEmptySubsequences: false)
+            guard octets.count == 4,
+                  octets.allSatisfy({ !$0.isEmpty && ($0.count == 1 || !$0.hasPrefix("0")) }) else {
+                return false
+            }
             var addr4 = in_addr()
             guard cleaned.withCString({ inet_pton(AF_INET, $0, &addr4) }) == 1 else { return false }
             return isPublicIPv4(UInt32(bigEndian: addr4.s_addr))

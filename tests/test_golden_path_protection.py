@@ -66,8 +66,8 @@ class GoldenPathRegistryTests(unittest.TestCase):
     def test_repository_registries_pass_cleanly(self) -> None:
         outcome = validate_registries(REPO_ROOT)
         self.assertTrue(outcome.passed, f"Registry errors: {outcome.errors}")
-        self.assertEqual(outcome.metrics["golden_path_count"], 12)
-        self.assertEqual(outcome.metrics["invariant_count"], 16)
+        self.assertEqual(outcome.metrics["golden_path_count"], 13)
+        self.assertEqual(outcome.metrics["invariant_count"], 17)
         self.assertEqual(outcome.metrics["unregistered_critical_files"], [])
 
     def test_detects_unregistered_critical_implementation(self) -> None:
@@ -385,8 +385,8 @@ class VerificationIntegrityAntiTamperTests(unittest.TestCase):
 
     def test_quality_dashboard_generates_structured_posture_report(self) -> None:
         report = generate_quality_dashboard(REPO_ROOT, run_mutations=False, run_tlc=False, write_files=False)
-        self.assertEqual(report["posture_summary"]["registered_golden_paths"], 12)
-        self.assertEqual(report["posture_summary"]["protected_golden_paths"], 12)
+        self.assertEqual(report["posture_summary"]["registered_golden_paths"], 13)
+        self.assertEqual(report["posture_summary"]["protected_golden_paths"], 13)
         self.assertEqual(report["posture_summary"]["change_impact_analysis_accuracy_percent"], 100.0)
         self.assertIsNone(report["posture_summary"]["flaky_tests_detected"])
         self.assertIn("measured_guarantees", report)
