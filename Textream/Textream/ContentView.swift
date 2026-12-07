@@ -1328,7 +1328,7 @@ struct ContentView: View {
             return
         }
         service.currentPageIndex = targetPageIndex
-        service.pages[targetPageIndex] = proposedText
+        currentText.wrappedValue = proposedText
         if let undoManager = windowUndoManager {
             undoManager.registerUndo(withTarget: service) { _ in
                 MainActor.assumeIsolated {
@@ -1349,14 +1349,20 @@ struct ContentView: View {
                 message: "Applied \(actionTitle).",
                 restoreScriptID: nil,
                 undoAIAction: {
-                    applyAIScriptRewriteWithUndo(
-                        proposedText: previousText,
-                        previousText: proposedText,
-                        targetScriptID: targetScriptID,
-                        targetPageIndex: targetPageIndex,
-                        actionTitle: actionTitle,
-                        announceUndoToast: false
-                    )
+                    if let undoManager = windowUndoManager,
+                       undoManager.canUndo,
+                       undoManager.undoActionName == actionTitle {
+                        undoManager.undo()
+                    } else {
+                        applyAIScriptRewriteWithUndo(
+                            proposedText: previousText,
+                            previousText: proposedText,
+                            targetScriptID: targetScriptID,
+                            targetPageIndex: targetPageIndex,
+                            actionTitle: actionTitle,
+                            announceUndoToast: false
+                        )
+                    }
                     dismissTrashNotice()
                 }
             )
@@ -4534,7 +4540,7 @@ struct ContentView: View {
                                         slashSession.pendingInsertCommand = nil
                                     }
                                 },
-                                hasPendingStructuralUndo: hasPendingPageUndo,
+                                hasPendingStructuralUndo: hasPendingPageUndo || (windowUndoManager?.canUndo == true),
                                 editorFocusRequestID: editorFocusRequestID,
                                 onConsumeEditorFocusRequest: { id in
                                     if editorFocusRequestID == id {
