@@ -95,61 +95,77 @@ struct ApprovalDashboardView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                readinessHeaderCard
+        VStack(spacing: 0) {
+            readinessHeaderCard
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+                .background(palette.surface)
 
-                if let statusBanner {
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(palette.statusSuccess)
-                        Text(statusBanner)
-                            .font(.caption)
-                            .foregroundStyle(palette.textPrimary)
-                        Spacer()
-                        Button("Dismiss") { self.statusBanner = nil }
-                            .buttonStyle(.plain)
-                            .font(.caption)
-                            .foregroundStyle(palette.textTertiary)
+            Divider().overlay(palette.borderSubtle)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let statusBanner {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(palette.statusSuccess)
+                            Text(statusBanner)
+                                .font(.caption)
+                                .foregroundStyle(palette.textPrimary)
+                            Spacer()
+                            Button("Dismiss") { self.statusBanner = nil }
+                                .buttonStyle(.plain)
+                                .font(.caption)
+                                .foregroundStyle(palette.textTertiary)
+                        }
+                        .padding(10)
+                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
                     }
-                    .padding(10)
-                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
-                }
 
-                if let errorBanner {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(palette.statusWarning)
-                        Text(errorBanner)
-                            .font(.caption)
-                            .foregroundStyle(palette.textPrimary)
-                        Spacer()
-                        Button("Dismiss") { self.errorBanner = nil }
-                            .buttonStyle(.plain)
-                            .font(.caption)
-                            .foregroundStyle(palette.textTertiary)
+                    if let errorBanner {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(palette.statusWarning)
+                            Text(errorBanner)
+                                .font(.caption)
+                                .foregroundStyle(palette.textPrimary)
+                            Spacer()
+                            Button("Dismiss") { self.errorBanner = nil }
+                                .buttonStyle(.plain)
+                                .font(.caption)
+                                .foregroundStyle(palette.textTertiary)
+                        }
+                        .padding(10)
+                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.statusWarning.opacity(0.6), lineWidth: 1))
                     }
-                    .padding(10)
-                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.statusWarning.opacity(0.6), lineWidth: 1))
-                }
 
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                    thumbnailGateCard
-                    titleGateCard
-                    chaptersGateCard
-                    descriptionGateCard
-                    captionsGateCard
-                    formatsGateCard
-                    copyrightGateCard
-                    brandGateCard
-                }
+                    VStack(spacing: 12) {
+                        HStack(alignment: .top, spacing: 12) {
+                            thumbnailGateCard.frame(maxWidth: .infinity, alignment: .topLeading)
+                            titleGateCard.frame(maxWidth: .infinity, alignment: .topLeading)
+                        }
+                        HStack(alignment: .top, spacing: 12) {
+                            chaptersGateCard.frame(maxWidth: .infinity, alignment: .topLeading)
+                            descriptionGateCard.frame(maxWidth: .infinity, alignment: .topLeading)
+                        }
+                        HStack(alignment: .top, spacing: 12) {
+                            captionsGateCard.frame(maxWidth: .infinity, alignment: .topLeading)
+                            formatsGateCard.frame(maxWidth: .infinity, alignment: .topLeading)
+                        }
+                        HStack(alignment: .top, spacing: 12) {
+                            copyrightGateCard.frame(maxWidth: .infinity, alignment: .topLeading)
+                            brandGateCard.frame(maxWidth: .infinity, alignment: .topLeading)
+                        }
+                    }
 
-                reviewerNotesCard
+                    reviewerNotesCard
+                }
+                .padding(20)
             }
-            .padding(20)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.canvasBackground)
         .task(id: "\(scriptID.uuidString)-\(winningThumbnailAssetID ?? "none")-\(refreshRevision)") {
             if !hasPreviewBundle { await loadBundleAndPreview() }
@@ -249,12 +265,6 @@ struct ApprovalDashboardView: View {
                 #endif
             }
         }
-        .padding(14)
-        .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-        )
     }
 
     @ViewBuilder
@@ -523,6 +533,7 @@ struct ApprovalDashboardView: View {
             }
             TextEditor(text: $reviewerNotesDraft)
                 .font(.caption)
+                .foregroundStyle(palette.textPrimary)
                 .frame(minHeight: 72, maxHeight: 120)
                 .scrollContentBackground(.hidden)
                 .padding(8)

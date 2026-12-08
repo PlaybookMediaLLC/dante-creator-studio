@@ -511,7 +511,7 @@ final class DanteScreenshotCaptureTests: XCTestCase {
             aspectPreset: .youtube16x9,
             layers: [
                 .defaultHeadlineLayer(text: "ONE TAKE 4K"),
-                .defaultBadgeLayer(text: "UNDER $1.2K")
+                .defaultBadgeLayer(text: "4K RIG")
             ]
         )
         let backdropJPEG = makeStudioBackdropJPEGData()
@@ -752,28 +752,43 @@ final class DanteScreenshotCaptureTests: XCTestCase {
         )
         _ = fullBundle.lockRevision(scriptText: sampleScript, winningTitle: workingTitle)
 
-        // Phase 4: Post-Shoot Publish Pack (Chapters & Description)
-        let publishPackPNG = try renderPNG(
-            view: PublishPackSheet(
-                scriptID: scriptID,
-                scriptText: sampleScript,
-                workingTitle: workingTitle,
-                viewerPromise: viewerPromise,
-                resolveLatestTakeRecord: { nil },
-                targetWPM: 150,
-                sourceLocaleIdentifier: "en-US",
-                pronunciationTerms: ["Dante", "FCPXML"],
-                thumbnailStore: thumbStore,
-                snapshot: snap,
-                palette: darkPalette,
-                initialTab: .chapters,
-                initialPreviewBundle: fullBundle,
-                initialPreviewTakeRecord: nil
-            ).preferredColorScheme(.dark),
-            size: NSSize(width: 780, height: 610),
-            appearanceName: .darkAqua
+        let seededTake = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: scriptTitle,
+            createdAt: Date(),
+            durationSeconds: 386,
+            targetWPM: 150,
+            wordTimings: [],
+            markers: [],
+            scriptID: scriptID,
+            localeIdentifier: "en-US"
         )
-        try publishPackPNG.write(to: outputDir.appendingPathComponent("macos-gemini-phase4-publish-pack-dark.png"))
+
+        // Phase 4: Post-Shoot Publish Pack (Chapters & Description)
+        for (suffix, tab) in [("publish-pack", PublishPackTab.chapters), ("description", PublishPackTab.description)] {
+            let publishPackPNG = try renderPNG(
+                view: PublishPackSheet(
+                    scriptID: scriptID,
+                    scriptText: sampleScript,
+                    workingTitle: workingTitle,
+                    viewerPromise: viewerPromise,
+                    resolveLatestTakeRecord: { seededTake },
+                    targetWPM: 150,
+                    sourceLocaleIdentifier: "en-US",
+                    pronunciationTerms: ["Dante", "FCPXML"],
+                    thumbnailStore: thumbStore,
+                    snapshot: snap,
+                    palette: darkPalette,
+                    initialTab: tab,
+                    initialPreviewBundle: fullBundle,
+                    initialPreviewTakeRecord: seededTake
+                ).preferredColorScheme(.dark),
+                size: NSSize(width: 780, height: 610),
+                appearanceName: .darkAqua
+            )
+            try publishPackPNG.write(to: outputDir.appendingPathComponent("macos-gemini-phase4-\(suffix)-dark.png"))
+            XCTAssertGreaterThan(publishPackPNG.count, 30_000)
+        }
 
         // Phase 5: Format Conversion, Copyright Check & Brand Audit
         for (suffix, tab) in [("formats", FormatAndAuditTab.formats), ("copyright", FormatAndAuditTab.copyright), ("brand", FormatAndAuditTab.brand)] {
@@ -794,6 +809,7 @@ final class DanteScreenshotCaptureTests: XCTestCase {
                 appearanceName: .darkAqua
             )
             try phase5PNG.write(to: outputDir.appendingPathComponent("macos-gemini-phase5-\(suffix)-dark.png"))
+            XCTAssertGreaterThan(phase5PNG.count, 30_000)
         }
 
         // Phase 6: Unified Publish Approval Dashboard (Dark & Light)
@@ -803,8 +819,8 @@ final class DanteScreenshotCaptureTests: XCTestCase {
         ] {
             NotchSettings.shared.appAppearance = appAppearance
             appAppearance.applyToApplication()
-            let approvalPNG = try renderPNG(
-                view: ApprovalDashboardView(
+            let stage = VStack(spacing: 0) {
+                ApprovalDashboardView(
                     scriptID: scriptID,
                     scriptTitle: scriptTitle,
                     scriptText: sampleScript,
@@ -819,13 +835,18 @@ final class DanteScreenshotCaptureTests: XCTestCase {
                     onOpenPublishPack: {},
                     onOpenFormatsAndAudits: {}
                 )
-                .frame(width: 1040, height: 780)
-                .preferredColorScheme(scheme),
-                size: NSSize(width: 1040, height: 780),
+            }
+            .frame(width: 1040, height: 860)
+            .background(pal.canvasBackground)
+            .preferredColorScheme(scheme)
+
+            let approvalPNG = try renderPNG(
+                view: stage,
+                size: NSSize(width: 1040, height: 860),
                 appearanceName: scheme == .dark ? .darkAqua : .aqua
             )
             try approvalPNG.write(to: outputDir.appendingPathComponent("macos-gemini-phase6-approval-\(suffix).png"))
-            XCTAssertGreaterThan(approvalPNG.count, 10_000)
+            XCTAssertGreaterThan(approvalPNG.count, 40_000, "Phase 6 approval \(suffix) screenshot unexpectedly small or blank")
         }
     }
 
