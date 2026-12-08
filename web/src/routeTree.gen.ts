@@ -22,6 +22,9 @@ import { Route as SupportRouteImport } from './routes/support'
 import { Route as SupportDothtmlRouteImport } from './routes/support[.]html'
 import { Route as CompareSplatRouteImport } from './routes/compare/$'
 import { Route as DocsIndexRouteImport } from './routes/docs/index'
+import { Route as ApiV1AiGenerateRouteImport } from './routes/api.v1.ai.generate'
+import { Route as ApiV1AiImageRouteImport } from './routes/api.v1.ai.image'
+import { Route as ApiV1AiStatusRouteImport } from './routes/api.v1.ai.status'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -88,6 +91,21 @@ const DocsIndexRoute = DocsIndexRouteImport.update({
   path: '/docs/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiV1AiGenerateRoute = ApiV1AiGenerateRouteImport.update({
+  id: '/api/v1/ai/generate',
+  path: '/api/v1/ai/generate',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiV1AiImageRoute = ApiV1AiImageRouteImport.update({
+  id: '/api/v1/ai/image',
+  path: '/api/v1/ai/image',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiV1AiStatusRoute = ApiV1AiStatusRouteImport.update({
+  id: '/api/v1/ai/status',
+  path: '/api/v1/ai/status',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -103,6 +121,9 @@ export interface FileRoutesByFullPath {
   '/support.html': typeof SupportDothtmlRoute
   '/compare/$': typeof CompareSplatRoute
   '/docs/': typeof DocsIndexRoute
+  '/api/v1/ai/generate': typeof ApiV1AiGenerateRoute
+  '/api/v1/ai/image': typeof ApiV1AiImageRoute
+  '/api/v1/ai/status': typeof ApiV1AiStatusRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -118,6 +139,9 @@ export interface FileRoutesByTo {
   '/support.html': typeof SupportDothtmlRoute
   '/compare/$': typeof CompareSplatRoute
   '/docs': typeof DocsIndexRoute
+  '/api/v1/ai/generate': typeof ApiV1AiGenerateRoute
+  '/api/v1/ai/image': typeof ApiV1AiImageRoute
+  '/api/v1/ai/status': typeof ApiV1AiStatusRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -134,6 +158,9 @@ export interface FileRoutesById {
   '/support.html': typeof SupportDothtmlRoute
   '/compare/$': typeof CompareSplatRoute
   '/docs/': typeof DocsIndexRoute
+  '/api/v1/ai/generate': typeof ApiV1AiGenerateRoute
+  '/api/v1/ai/image': typeof ApiV1AiImageRoute
+  '/api/v1/ai/status': typeof ApiV1AiStatusRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -151,6 +178,9 @@ export interface FileRouteTypes {
     | '/support.html'
     | '/compare/$'
     | '/docs/'
+    | '/api/v1/ai/generate'
+    | '/api/v1/ai/image'
+    | '/api/v1/ai/status'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -166,6 +196,9 @@ export interface FileRouteTypes {
     | '/support.html'
     | '/compare/$'
     | '/docs'
+    | '/api/v1/ai/generate'
+    | '/api/v1/ai/image'
+    | '/api/v1/ai/status'
   id:
     | '__root__'
     | '/'
@@ -181,6 +214,9 @@ export interface FileRouteTypes {
     | '/support.html'
     | '/compare/$'
     | '/docs/'
+    | '/api/v1/ai/generate'
+    | '/api/v1/ai/image'
+    | '/api/v1/ai/status'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -197,6 +233,9 @@ export interface RootRouteChildren {
   SupportDothtmlRoute: typeof SupportDothtmlRoute
   CompareSplatRoute: typeof CompareSplatRoute
   DocsIndexRoute: typeof DocsIndexRoute
+  ApiV1AiGenerateRoute: typeof ApiV1AiGenerateRoute
+  ApiV1AiImageRoute: typeof ApiV1AiImageRoute
+  ApiV1AiStatusRoute: typeof ApiV1AiStatusRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -292,6 +331,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DocsIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/v1/ai/generate': {
+      id: '/api/v1/ai/generate'
+      path: '/api/v1/ai/generate'
+      fullPath: '/api/v1/ai/generate'
+      preLoaderRoute: typeof ApiV1AiGenerateRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/v1/ai/image': {
+      id: '/api/v1/ai/image'
+      path: '/api/v1/ai/image'
+      fullPath: '/api/v1/ai/image'
+      preLoaderRoute: typeof ApiV1AiImageRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/v1/ai/status': {
+      id: '/api/v1/ai/status'
+      path: '/api/v1/ai/status'
+      fullPath: '/api/v1/ai/status'
+      preLoaderRoute: typeof ApiV1AiStatusRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -309,6 +369,9 @@ const rootRouteChildren: RootRouteChildren = {
   SupportDothtmlRoute: SupportDothtmlRoute,
   CompareSplatRoute: CompareSplatRoute,
   DocsIndexRoute: DocsIndexRoute,
+  ApiV1AiGenerateRoute: ApiV1AiGenerateRoute,
+  ApiV1AiImageRoute: ApiV1AiImageRoute,
+  ApiV1AiStatusRoute: ApiV1AiStatusRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

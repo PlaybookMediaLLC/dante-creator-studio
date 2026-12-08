@@ -1016,6 +1016,94 @@
         "Static Safety, Unit, Query-Perf & Bundle Budgets",
         "pr-video-evidence"
       ]
+    },
+    {
+      "id": "GP-13",
+      "name": "Gemini AI Foundation — BYOK, Hosted Backend Proxy & Opt-In Creator Settings",
+      "description": "Provides opt-in zero-cloud-by-default Google Gemini API integration via dual BYOK (device-only Apple Keychain) and Hosted Backend Proxy (/api/v1/ai/{status,generate,image}) transports across macOS, iOS/iPadOS, and Cloudflare Workers.",
+      "criticality": "high",
+      "owning_module": "Textream/Shared/AI",
+      "platform_execution": "both",
+      "entry_points": [
+        "GeminiAPIClient.probeConnection",
+        "GeminiAPIClient.generateText",
+        "GeminiAPIClient.generateStructured",
+        "GeminiAPIClient.generateImages",
+        "RambleRefinementService.tightenWithGemini",
+        "handleGeminiProxyStatus",
+        "handleGeminiProxyForward"
+      ],
+      "canonical_implementation": [
+        "Textream/Shared/AI/GeminiConfiguration.swift",
+        "Textream/Shared/AI/GeminiKeychainStore.swift",
+        "Textream/Shared/AI/GeminiSchemas.swift",
+        "Textream/Shared/AI/GeminiTransport.swift",
+        "Textream/Shared/AI/GeminiAPIClient.swift",
+        "web/src/server/geminiProxy.ts",
+        "web/src/routes/api.v1.ai.status.ts",
+        "web/src/routes/api.v1.ai.generate.ts",
+        "web/src/routes/api.v1.ai.image.ts"
+      ],
+      "protected_files": [
+        "Textream/Shared/AI/GeminiConfiguration.swift",
+        "Textream/Shared/AI/GeminiKeychainStore.swift",
+        "Textream/Shared/AI/GeminiSchemas.swift",
+        "Textream/Shared/AI/GeminiTransport.swift",
+        "Textream/Shared/AI/GeminiAPIClient.swift",
+        "Textream/Textream/Studio/Views/GeminiSettingsView.swift",
+        "Textream/TextreamiOS/Views/GeminiSettingsSectionIOS.swift",
+        "web/src/server/geminiProxy.ts",
+        "web/src/routes/api.v1.ai.status.ts",
+        "web/src/routes/api.v1.ai.generate.ts",
+        "web/src/routes/api.v1.ai.image.ts"
+      ],
+      "transitive_dependencies": [
+        "Textream/Shared/RambleRefinementService.swift",
+        "Textream/Shared/StageCueMetadata.swift",
+        "Textream/Textream/NotchSettings.swift",
+        "Textream/TextreamiOS/Models/AppModel.swift"
+      ],
+      "persistence_models": [
+        "Keychain(com.playbookinteractivemediallc.app.gemini-api)",
+        "UserDefaults(dante.mac.gemini*, dante.ios.gemini*)"
+      ],
+      "invariants": ["INV-14", "INV-17"],
+      "specifications": [
+        "docs/adr/ADR-008-authorization-at-trusted-boundaries.md",
+        "docs/adr/ADR-009-idempotency-and-concurrency.md"
+      ],
+      "tests": {
+        "unit": [
+          "Textream/TextreamTests/GeminiFoundationTests.swift",
+          "Textream/TextreamiOSTests/GeminiFoundationIOSTests.swift",
+          "web/tests/geminiProxy.test.ts"
+        ],
+        "integration": [
+          "web/tests/geminiProxy.test.ts",
+          "Textream/TextreamTests/SettingsModernizationTests.swift"
+        ],
+        "contract": [
+          "web/tests/geminiProxy.test.ts",
+          "Textream/TextreamTests/GeminiFoundationTests.swift"
+        ],
+        "e2e": [
+          "web/tests/geminiProxy.test.ts"
+        ]
+      },
+      "security_requirements": [
+        "Zero-cloud-by-default opt-in gate; device-only non-syncing Keychain credentials; header-only auth (never query string)",
+        "Fail-closed SHA-256 constant-time Bearer auth, model/field allowlists, streaming request/response byte caps, and base64-safe 2xx passthrough with error secret redaction on Hosted Proxy",
+        "inet_pton binary IPv4/IPv6 + FQDN SSRF defense, post-DNS remoteAddress check, blocked HTTP 3xx redirects, and verbatim [LOCKED: ...] preservation"
+      ],
+      "performance_requirements": [
+        "Hosted proxy Vitest suite completes in < 1 s; bounded 45s text / 90s image upstream timeouts and 4 MB / 32 MB response caps"
+      ],
+      "adrs": ["ADR-002", "ADR-008", "ADR-009"],
+      "required_ci_checks": [
+        "Static Safety, Unit, Query-Perf & Bundle Budgets",
+        "Build, Typecheck & Smoke Test (TanStack Start + Vite)",
+        "macOS & iOS Build + Unit Tests + Speech Benchmark"
+      ]
     }
   ]
 }

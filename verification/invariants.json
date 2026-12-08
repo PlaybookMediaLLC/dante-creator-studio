@@ -293,6 +293,25 @@
         "tests/test_golden_path_protection.py"
       ],
       "bypass_proof": "Verified via `verification_integrity.py` against base-branch policy plus red-team acceptance scenario suite."
+    },
+    {
+      "id": "INV-17",
+      "title": "Zero-Cloud-by-Default Gemini Opt-In, Keychain-Only Secrets, Anti-SSRF Proxy & Locked-Block Integrity",
+      "statement": "Gemini AI MUST remain disabled by default (refusing network calls and probes while disabled), store BYOK keys and Hosted Proxy Bearer tokens exclusively in device-only non-syncing Apple Keychain (never in UserDefaults, CloudKit, or query strings), enforce HTTPS-only binary inet_pton/FQDN SSRF & redirect blocking on Hosted Proxy endpoints, fail closed with SHA-256 constant-time auth + streaming byte caps + base64-safe 2xx passthrough on the Cloudflare Worker proxy, and preserve `[LOCKED: ...]` script blocks verbatim.",
+      "enforcement_layers": ["domain", "server_boundary", "static_analysis", "ci"],
+      "golden_paths": ["GP-13"],
+      "formal_spec_ref": null,
+      "positive_verification": [
+        "Textream/TextreamTests/GeminiFoundationTests.swift",
+        "Textream/TextreamiOSTests/GeminiFoundationIOSTests.swift",
+        "web/tests/geminiProxy.test.ts"
+      ],
+      "negative_verification": [
+        "Textream/TextreamTests/GeminiFoundationTests.swift",
+        "Textream/TextreamiOSTests/GeminiFoundationIOSTests.swift",
+        "web/tests/geminiProxy.test.ts"
+      ],
+      "bypass_proof": "Verified via direct actor/transport/URLProtocol Swift tests and Worker handler tests bypassing UI."
     }
   ]
 }

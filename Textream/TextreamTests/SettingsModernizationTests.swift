@@ -135,6 +135,12 @@ final class SettingsModernizationTests: XCTestCase {
         let framingPreRollResults = SettingsSearchIndex.search("pre-roll framing obs release")
         XCTAssertTrue(framingPreRollResults.contains(where: { $0.id == "teleprompter.framingPreRoll" && $0.tab == .teleprompter }))
 
+        let geminiResults = SettingsSearchIndex.search("gemini api key proxy")
+        XCTAssertTrue(geminiResults.contains(where: { $0.id == "connections.geminiAI" && $0.tab == .geminiAI }))
+
+        let geminiModelResults = SettingsSearchIndex.search("nano banana hydrogen")
+        XCTAssertTrue(geminiModelResults.contains(where: { $0.id == "connections.geminiModels" && $0.tab == .geminiAI }))
+
         let noResults = SettingsSearchIndex.search("nonexistent-xyz-token-12345")
         XCTAssertTrue(noResults.isEmpty)
         XCTAssertTrue(SettingsSearchIndex.matchingTabs(for: "nonexistent-xyz-token-12345").isEmpty)

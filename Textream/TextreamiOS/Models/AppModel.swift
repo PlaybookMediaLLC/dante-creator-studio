@@ -69,6 +69,13 @@ final class AppModel {
         static let synthesisVoiceID = "dante.ios.synthesisVoiceID"
         static let appleSynthesisVoiceID = "dante.ios.appleSynthesisVoiceID"
         static let preferredSynthesisProvider = "dante.ios.preferredSynthesisProvider"
+        static let geminiEnabled = "dante.ios.geminiEnabled"
+        static let geminiProviderMode = "dante.ios.geminiProviderMode"
+        static let geminiModelTier = "dante.ios.geminiModelTier"
+        static let geminiHostedProxyBaseURL = "dante.ios.geminiHostedProxyBaseURL"
+        static let geminiAllowSearchGrounding = "dante.ios.geminiAllowSearchGrounding"
+        static let geminiAllowMediaUpload = "dante.ios.geminiAllowMediaUpload"
+        static let geminiDisclosureAccepted = "dante.ios.geminiDisclosureAccepted"
     }
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -218,6 +225,38 @@ final class AppModel {
     }
     var preferredSynthesisProvider: String {
         didSet { defaults.set(preferredSynthesisProvider, forKey: Key.preferredSynthesisProvider) }
+    }
+    var geminiEnabled: Bool {
+        didSet { defaults.set(geminiEnabled, forKey: Key.geminiEnabled) }
+    }
+    var geminiProviderMode: GeminiProviderMode {
+        didSet { defaults.set(geminiProviderMode.rawValue, forKey: Key.geminiProviderMode) }
+    }
+    var geminiModelTier: GeminiModelTier {
+        didSet { defaults.set(geminiModelTier.rawValue, forKey: Key.geminiModelTier) }
+    }
+    var geminiHostedProxyBaseURL: String {
+        didSet { defaults.set(geminiHostedProxyBaseURL, forKey: Key.geminiHostedProxyBaseURL) }
+    }
+    var geminiAllowSearchGrounding: Bool {
+        didSet { defaults.set(geminiAllowSearchGrounding, forKey: Key.geminiAllowSearchGrounding) }
+    }
+    var geminiAllowMediaUpload: Bool {
+        didSet { defaults.set(geminiAllowMediaUpload, forKey: Key.geminiAllowMediaUpload) }
+    }
+    var geminiDisclosureAccepted: Bool {
+        didSet { defaults.set(geminiDisclosureAccepted, forKey: Key.geminiDisclosureAccepted) }
+    }
+    var geminiSettingsSnapshot: GeminiSettingsSnapshot {
+        GeminiSettingsSnapshot(
+            isEnabled: geminiEnabled,
+            providerMode: geminiProviderMode,
+            modelTier: geminiModelTier,
+            hostedProxyBaseURL: geminiHostedProxyBaseURL,
+            allowSearchGrounding: geminiAllowSearchGrounding,
+            allowMediaUpload: geminiAllowMediaUpload,
+            disclosureAccepted: geminiDisclosureAccepted
+        )
     }
     /// Monotonically increments whenever an external linked-file reload updates the active script (`#45`, `SEC-6`).
     var externalReloadRevision: Int = 0
@@ -636,6 +675,18 @@ final class AppModel {
         synthesisVoiceID = defaults.string(forKey: Key.synthesisVoiceID) ?? "af_heart"
         appleSynthesisVoiceID = defaults.string(forKey: Key.appleSynthesisVoiceID) ?? ""
         preferredSynthesisProvider = defaults.string(forKey: Key.preferredSynthesisProvider) ?? "automatic"
+        geminiEnabled = defaults.object(forKey: Key.geminiEnabled) as? Bool ?? false
+        geminiProviderMode = GeminiProviderMode(
+            rawValue: defaults.string(forKey: Key.geminiProviderMode) ?? ""
+        ) ?? .byok
+        geminiModelTier = GeminiModelTier(
+            rawValue: defaults.string(forKey: Key.geminiModelTier) ?? ""
+        ) ?? .balanced
+        geminiHostedProxyBaseURL = defaults.string(forKey: Key.geminiHostedProxyBaseURL)
+            ?? GeminiProxyEndpointValidator.defaultHostedProxyBaseURL
+        geminiAllowSearchGrounding = defaults.object(forKey: Key.geminiAllowSearchGrounding) as? Bool ?? false
+        geminiAllowMediaUpload = defaults.object(forKey: Key.geminiAllowMediaUpload) as? Bool ?? false
+        geminiDisclosureAccepted = defaults.object(forKey: Key.geminiDisclosureAccepted) as? Bool ?? false
         iCloudSyncEnabled = defaults.object(forKey: Key.iCloudSyncEnabled) as? Bool ?? true
         lanSyncEnabled = defaults.object(forKey: Key.lanSyncEnabled) as? Bool ?? true
         preRollCountdown = PreRollCountdownDuration(
