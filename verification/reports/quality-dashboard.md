@@ -1,29 +1,29 @@
 # Engineering Quality & Verification Posture Dashboard
 
-- **Generated (UTC):** `2026-12-08T15:34:51.495781+00:00`
-- **Registered / Protected Golden Paths:** `12 / 12`
-- **Business Invariants (Pos + Neg Verified):** `16 / 16`
+- **Generated (UTC):** `2026-12-08T16:20:48.324041+00:00`
+- **Registered / Protected Golden Paths:** `13 / 13`
+- **Business Invariants (Pos + Neg Verified):** `17 / 17`
 - **Registered Incident Regressions:** `7`
 - **Unprotected Critical Files:** `0`
 - **Architectural Violations:** `0`
 - **Verification Integrity Violations:** `0`
-- **Dependency Graph:** `167` nodes, `496` edges
+- **Dependency Graph:** `192` nodes, `737` edges
 - **Change-Impact Analysis Accuracy:** `100.0%`
 
 ## 1. Measured Guarantees (Executed Live)
 
 | Check | Status | Duration | Details |
 | --- | --- | --- | --- |
-| Static Guardrails | **PASS** | `12.99s` | `0` error(s) |
-| Golden Path Registry | **PASS** | `0.02s` | `0` error(s) |
-| Architectural ADR Rules | **PASS** | `0.33s` | `0` violation(s) |
-| Verification Integrity & AGENTS.md | **PASS** | `1.45s` | `0` violation(s) |
-| Formal TLA+ (TLC) | **PASS** | `33.32s` | Executed=`True`, Specs=`8` |
+| Static Guardrails | **PASS** | `14.16s` | `0` error(s) |
+| Golden Path Registry | **PASS** | `0.03s` | `0` error(s) |
+| Architectural ADR Rules | **PASS** | `0.34s` | `0` violation(s) |
+| Verification Integrity & AGENTS.md | **PASS** | `1.59s` | `0` violation(s) |
+| Formal TLA+ (TLC) | **PASS** | `34.0s` | Executed=`True`, Specs=`8` |
 | Mutation Testing | *Not run in fast mode* | `0s` | Run `cli.py mutate` or `cli.py dashboard --with-mutations` |
 
 ## 2. Inferred / Platform-Gated Coverage
 
-- Swift static concurrency & cross-platform purity scanned: `292` Swift files.
+- Swift static concurrency & cross-platform purity scanned: `340` Swift files.
 - macOS-runner-only Golden Paths (`xcodebuild` / `speech-tracking`): `GP-01, GP-03, GP-06, GP-07`.
 
 ## 3. Unverified Behavior & Prioritized Open Risks

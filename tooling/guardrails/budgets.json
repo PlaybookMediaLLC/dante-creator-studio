@@ -26,6 +26,7 @@
       "Shared/ArchiveZipReader.swift": 2,
       "Shared/HardwareControlBridge.swift": 1,
       "Shared/LocalFileSyncCoordinator.swift": 1,
+      "Shared/Media/StudioMediaConverter.swift": 1,
       "Shared/PreRollCountdown.swift": 1,
       "Shared/ScriptImporter.swift": 28,
       "Shared/ScriptLibrary.swift": 1,

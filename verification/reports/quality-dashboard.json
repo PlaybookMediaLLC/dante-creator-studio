@@ -1,20 +1,20 @@
 {
   "schema_version": 1,
-  "generated_at_utc": "2026-12-08T15:34:51.495781+00:00",
-  "total_generation_duration_s": 51.12,
+  "generated_at_utc": "2026-12-08T16:20:48.324041+00:00",
+  "total_generation_duration_s": 53.32,
   "posture_summary": {
-    "registered_golden_paths": 12,
-    "protected_golden_paths": 12,
+    "registered_golden_paths": 13,
+    "protected_golden_paths": 13,
     "missing_specifications": [],
     "missing_e2e_coverage": [],
-    "business_invariants_total": 16,
-    "business_invariants_pos_neg_covered": 16,
+    "business_invariants_total": 17,
+    "business_invariants_pos_neg_covered": 17,
     "known_regression_scenarios_registered": 7,
     "architectural_violations": 0,
     "verification_integrity_violations": 0,
     "unprotected_critical_files": [],
-    "dependency_graph_nodes": 167,
-    "dependency_graph_edges": 496,
+    "dependency_graph_nodes": 192,
+    "dependency_graph_edges": 737,
     "change_impact_analysis_accuracy_percent": 100.0,
     "flaky_tests_detected": null,
     "performance_budget_violations": null,
@@ -23,28 +23,28 @@
   "measured_guarantees": {
     "static_guardrails": {
       "passed": true,
-      "duration_s": 12.99,
+      "duration_s": 14.16,
       "errors": 0
     },
     "golden_path_registry": {
       "passed": true,
-      "duration_s": 0.02,
+      "duration_s": 0.03,
       "errors": 0
     },
     "architecture_rules": {
       "passed": true,
-      "duration_s": 0.33,
+      "duration_s": 0.34,
       "errors": 0
     },
     "verification_integrity": {
       "passed": true,
-      "duration_s": 1.45,
+      "duration_s": 1.59,
       "errors": 0
     },
     "formal_tlc_verification": {
       "executed": true,
       "passed": true,
-      "duration_s": 33.32,
+      "duration_s": 34.0,
       "spec_count": 8,
       "specs": [
         {
@@ -236,7 +236,8 @@
             "GP-08",
             "GP-09",
             "GP-10",
-            "GP-11"
+            "GP-11",
+            "GP-13"
           ],
           "passed": true
         },
@@ -263,7 +264,8 @@
             "GP-09",
             "GP-10",
             "GP-11",
-            "GP-12"
+            "GP-12",
+            "GP-13"
           ],
           "passed": true
         },
@@ -283,7 +285,8 @@
             "GP-09",
             "GP-10",
             "GP-11",
-            "GP-12"
+            "GP-12",
+            "GP-13"
           ],
           "passed": true
         }
@@ -291,7 +294,7 @@
     }
   },
   "inferred_or_static_coverage": {
-    "swift_static_concurrency_and_purity_files_scanned": 292,
+    "swift_static_concurrency_and_purity_files_scanned": 340,
     "macos_ci_verified_golden_paths": [
       "GP-01",
       "GP-03",
