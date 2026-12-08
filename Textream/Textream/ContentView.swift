@@ -1376,15 +1376,9 @@ struct ContentView: View {
             .sheet(isPresented: $showPublishPack) {
                 let targetScriptID = library.selectedScriptID
                 let currentPackaging = library.activeScript?.packaging
-                let resolvedTake: TakeTranscriptRecord? = {
-                    if let live = service.lastTakeRecord, live.scriptID == targetScriptID {
-                        return live
-                    }
-                    if let entry = takeHistoryStore.entries.first(where: { $0.scriptID == targetScriptID }) {
-                        return takeHistoryStore.loadRecord(for: entry.id)
-                    }
-                    return nil
-                }()
+                let liveTake = (service.lastTakeRecord?.scriptID == targetScriptID) ? service.lastTakeRecord : nil
+                let fallbackEntryID = takeHistoryStore.entries.first(where: { $0.scriptID == targetScriptID })?.id
+                let historyStore = takeHistoryStore
                 let scopedTerms = library.pronunciationDictionary.activeEntries
                     .filter { $0.scope == .personal || $0.scope == .project(targetScriptID) }
                     .map(\.term)
@@ -1393,7 +1387,11 @@ struct ContentView: View {
                     scriptText: service.pages.joined(separator: "\n\n"),
                     workingTitle: currentPackaging?.chosenWorkingTitle ?? activeEditorTitle,
                     viewerPromise: currentPackaging?.viewerPromise ?? "",
-                    latestTakeRecord: resolvedTake,
+                    resolveLatestTakeRecord: {
+                        if let liveTake { return liveTake }
+                        guard let fallbackEntryID else { return nil }
+                        return await historyStore.loadRecordOffMainActor(for: fallbackEntryID)
+                    },
                     targetWPM: activeTargetWPM,
                     sourceLocaleIdentifier: effectiveSpeechLocaleIdentifier,
                     pronunciationTerms: scopedTerms,

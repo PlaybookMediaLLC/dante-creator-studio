@@ -276,14 +276,18 @@ nonisolated struct PublishPackAIService: Sendable {
             throw GeminiAPIError.invalidResponse("Gemini returned an empty description.")
         }
 
-        // Deterministically validate URL schemes and local provenance (never trust LLM verification claims).
+        // Deterministically validate URL schemes, host safety, and local provenance (never trust LLM verification claims).
         var seenCanonURLs = Set<String>()
         var verifiedRefs: [SourceReferenceLink] = []
         for item in (decoded.sourceReferences ?? []).prefix(24) {
             guard let safeURL = Self.sanitizeHTTPURL(item.url) else { continue }
             let canon = Self.canonicalizeURLForMatch(safeURL)
-            guard seenCanonURLs.insert(canon).inserted else { continue }
             let isVerifiedLocal = verifiedCanonicalURLSet.contains(canon)
+            // Unverified AI-suggested URLs MUST use https:// on a validated public host (reusing GeminiProxyEndpointValidator).
+            if !isVerifiedLocal && !Self.isSafePublicHTTPSURL(safeURL) {
+                continue
+            }
+            guard seenCanonURLs.insert(canon).inserted else { continue }
             let label = item.label.trimmingCharacters(in: .whitespacesAndNewlines)
             verifiedRefs.append(
                 SourceReferenceLink(
@@ -323,7 +327,10 @@ nonisolated struct PublishPackAIService: Sendable {
         let effectiveSourceLocale = sourceLocale ?? record.localeIdentifier ?? "en-US"
         let cleanTargetLocale = targetLocale.map(PronunciationEntryLimits.sanitizeLocale).flatMap { $0.isEmpty ? nil : $0 }
         let outputLocale = cleanTargetLocale ?? PronunciationEntryLimits.sanitizeLocale(effectiveSourceLocale)
-        let isTranslation = cleanTargetLocale != nil && cleanTargetLocale!.caseInsensitiveCompare(effectiveSourceLocale) != .orderedSame
+        let isTranslation: Bool = {
+            guard let cleanTargetLocale else { return false }
+            return cleanTargetLocale.caseInsensitiveCompare(effectiveSourceLocale) != .orderedSame
+        }()
 
         let allSourceCues = CaptionExporter.buildCues(
             from: record,
@@ -335,20 +342,25 @@ nonisolated struct PublishPackAIService: Sendable {
         guard !allSourceCues.isEmpty else {
             throw GeminiAPIError.invalidConfiguration("This take has no word timings to build timed captions.")
         }
+        guard allSourceCues.count <= Self.maxTotalCaptionCues else {
+            throw GeminiAPIError.invalidConfiguration(
+                "This take has \(allSourceCues.count) caption cues, exceeding the \(Self.maxTotalCaptionCues)-cue AI polish limit. Export raw .SRT/.VTT from Takes History to preserve every cue."
+            )
+        }
 
-        let boundedSourceCues = Array(allSourceCues.prefix(Self.maxTotalCaptionCues))
         let safeTerms = pronunciationTerms.prefix(40)
             .map { ScriptPackaging.sanitizeSingleLine($0, maxCharacters: 64, maxUTF8Bytes: 128) }
             .filter { !$0.isEmpty }
 
         var revisedTextByIndex: [Int: String] = [:]
-        revisedTextByIndex.reserveCapacity(boundedSourceCues.count)
+        revisedTextByIndex.reserveCapacity(allSourceCues.count)
 
         var batchStart = 0
-        while batchStart < boundedSourceCues.count {
+        while batchStart < allSourceCues.count {
             try Task.checkCancellation()
-            let batchEnd = min(boundedSourceCues.count, batchStart + Self.maxCuesPerBatch)
-            let batch = Array(boundedSourceCues[batchStart..<batchEnd])
+            let batchEnd = min(allSourceCues.count, batchStart + Self.maxCuesPerBatch)
+            let batch = Array(allSourceCues[batchStart..<batchEnd])
+            let validBatchIndices = Set(batch.map(\.index))
             batchStart = batchEnd
 
             let cueLines = batch.map { cue -> String in
@@ -407,20 +419,21 @@ nonisolated struct PublishPackAIService: Sendable {
                 maxOutputTokens: 2_800
             )
 
-            for item in decoded.cues {
+            var batchMatchedCount = 0
+            for item in decoded.cues where validBatchIndices.contains(item.index) {
                 let sanitized = ScriptPackaging.sanitizeSingleLine(item.text, maxCharacters: 180, maxUTF8Bytes: 512)
                 if !sanitized.isEmpty {
                     revisedTextByIndex[item.index] = sanitized
+                    batchMatchedCount += 1
                 }
+            }
+            guard batchMatchedCount > 0 else {
+                throw GeminiAPIError.invalidResponse("Gemini returned no valid caption cues matching this take's cue indices.")
             }
         }
 
-        guard !revisedTextByIndex.isEmpty else {
-            throw GeminiAPIError.invalidResponse("Gemini returned no usable caption cues.")
-        }
-
         // Reconstruct cues deterministically: EVERY original index, startSeconds, endSeconds, and speakerRole stays 100% locked!
-        let lockedCues: [CaptionCue] = boundedSourceCues.map { original in
+        let lockedCues: [CaptionCue] = allSourceCues.map { original in
             guard let revised = revisedTextByIndex[original.index], !revised.isEmpty else {
                 return original
             }
@@ -567,8 +580,8 @@ nonisolated struct PublishPackAIService: Sendable {
                 var first = chapter
                 if first.startSeconds > 0.001 {
                     notes.append("Anchored opening chapter to 00:00 to satisfy YouTube chapter requirements.")
-                    first.startSeconds = 0.0
                 }
+                first.startSeconds = 0.0
                 normalized.append(first)
                 continue
             }
@@ -608,7 +621,7 @@ nonisolated struct PublishPackAIService: Sendable {
         let trimmed = raw
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: ".,;)>]\"'"))
-        guard !trimmed.isEmpty, trimmed.utf8.count <= 1_024 else { return nil }
+        guard !trimmed.isEmpty, trimmed.count <= 512, trimmed.utf8.count <= 1_024 else { return nil }
         guard !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return nil }
         guard let comps = URLComponents(string: trimmed),
               let scheme = comps.scheme?.lowercased(),
@@ -620,15 +633,35 @@ nonisolated struct PublishPackAIService: Sendable {
         return comps.string
     }
 
+    /// Reuses canonical `GeminiProxyEndpointValidator` host/IP SSRF rules to ensure unverified
+    /// AI-suggested external references strictly use `https://` and a public non-local host.
+    nonisolated static func isSafePublicHTTPSURL(_ urlString: String) -> Bool {
+        guard let comps = URLComponents(string: urlString),
+              comps.scheme?.lowercased() == "https",
+              let host = comps.host, !host.isEmpty else {
+            return false
+        }
+        let originCheck = GeminiProxyEndpointValidator.validate("https://\(host)", allowLoopbackForTesting: false)
+        if case .success = originCheck {
+            return true
+        }
+        return false
+    }
+
+    /// Canonicalizes scheme & host case-insensitively while preserving RFC 3986 case-sensitive
+    /// path, query, and fragment so YouTube IDs or arbitrary `#fragment` edits cannot spoof provenance.
     nonisolated static func canonicalizeURLForMatch(_ urlString: String) -> String {
         guard var comps = URLComponents(string: urlString) else {
-            return urlString.lowercased()
+            return urlString
         }
         comps.scheme = comps.scheme?.lowercased()
         comps.host = comps.host?.lowercased()
-        if comps.path == "/" { comps.path = "" }
-        comps.fragment = nil
-        return (comps.string ?? urlString).trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        if comps.path.hasSuffix("/"), comps.path.count > 1 {
+            comps.path.removeLast()
+        } else if comps.path == "/" {
+            comps.path = ""
+        }
+        return comps.string ?? urlString
     }
 
     nonisolated static func extractHTTPURLs(from text: String) -> [String] {
@@ -668,12 +701,21 @@ nonisolated struct PublishPackAIService: Sendable {
         wordTimings: [WordTimingSample],
         markers: [TakeMarker]
     ) -> String {
-        let markerIndices = Set(markers.map(\.wordIndex))
+        // Map each TakeMarker's script wordIndex to its resolved anchor position in `wordTimings`.
+        var mappedMarkers: [(anchorIndex: Int, marker: TakeMarker)] = []
+        var anchorSet = Set<Int>()
+        for m in markers.prefix(24) {
+            if let pos = wordTimings.firstIndex(where: { $0.wordIndex >= m.wordIndex }) {
+                mappedMarkers.append((pos, m))
+                anchorSet.insert(pos)
+            }
+        }
+
         let strideStep = max(12, wordTimings.count / 180)
         var lines: [String] = []
-        if !markers.isEmpty {
-            let markerSummary = markers.prefix(24).map { m in
-                "[w\(m.wordIndex)] \(m.kind.displayLabel): \(m.label)"
+        if !mappedMarkers.isEmpty {
+            let markerSummary = mappedMarkers.map { entry in
+                "[w\(entry.anchorIndex)] \(entry.marker.kind.displayLabel): \(entry.marker.label)"
             }.joined(separator: "; ")
             lines.append("Recorded Timeline Markers: \(markerSummary)")
         }
@@ -681,7 +723,7 @@ nonisolated struct PublishPackAIService: Sendable {
         var chunks: [String] = []
         for idx in 0..<wordTimings.count {
             let token = wordTimings[idx].text
-            if idx == 0 || idx % strideStep == 0 || markerIndices.contains(idx) {
+            if idx == 0 || idx % strideStep == 0 || anchorSet.contains(idx) {
                 chunks.append("[w\(idx)] \(token)")
             } else {
                 chunks.append(token)

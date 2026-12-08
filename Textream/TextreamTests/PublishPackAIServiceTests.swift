@@ -6,61 +6,67 @@
 //  - Word-timing grounded YouTube chapters + deterministic 00:00 / >=10s / >=3 validator
 //  - Description & Source Reference Generator with deterministic URL safety & verifiedLocal provenance
 //  - Deterministic Timecode-Locked Caption Polish & Multi-Language Pack (.srt / .vtt)
-//  - Platform-Specific Social Captions & backward-compatible ScriptPublishingBundle v1 -> v2 decoding
+//  - Platform-Specific Social Captions, negative/boundary checks, and PublishingBundleStore v1->v2 persistence
 //
 
 import Foundation
+import os
 import XCTest
 @testable import Textream
 
+private nonisolated final class PublishPackSpyTransport: GeminiTransport, Sendable {
+    private nonisolated struct State: Sendable {
+        var requests: [GeminiTransportRequest] = []
+        var handler: @Sendable (GeminiTransportRequest) throws -> GeminiTransportResponse
+    }
+
+    let providerMode: GeminiProviderMode = .byok
+    private let state: OSAllocatedUnfairLock<State>
+
+    nonisolated init(handler: @escaping @Sendable (GeminiTransportRequest) throws -> GeminiTransportResponse) {
+        self.state = OSAllocatedUnfairLock(initialState: State(handler: handler))
+    }
+
+    nonisolated var requestCount: Int { state.withLock { $0.requests.count } }
+
+    nonisolated func send(_ request: GeminiTransportRequest) async throws -> GeminiTransportResponse {
+        let handler = state.withLock { s -> (@Sendable (GeminiTransportRequest) throws -> GeminiTransportResponse) in
+            s.requests.append(request)
+            return s.handler
+        }
+        return try handler(request)
+    }
+}
+
 final class PublishPackAIServiceTests: XCTestCase {
-    private nonisolated struct StubTransport: GeminiTransport {
-        let handler: @Sendable (GeminiGenerateRequest) async throws -> GeminiGenerateResponse
-
-        nonisolated func generateContent(_ request: GeminiGenerateRequest, snapshot: GeminiSettingsSnapshot) async throws -> GeminiGenerateResponse {
-            try await handler(request)
-        }
-
-        nonisolated func generateImages(_ request: GeminiImageGenerateRequest, snapshot: GeminiSettingsSnapshot) async throws -> GeminiImageGenerateResponse {
-            throw GeminiAPIError.invalidResponse("Unexpected image call in PublishPackAIServiceTests")
-        }
-
-        nonisolated func uploadFile(data: Data, mimeType: String, displayName: String, snapshot: GeminiSettingsSnapshot) async throws -> GeminiUploadedFile {
-            throw GeminiAPIError.invalidResponse("Unexpected upload call")
-        }
-
-        nonisolated func deleteFile(name: String, snapshot: GeminiSettingsSnapshot) async throws {}
-    }
-
     private var enabledSnapshot: GeminiSettingsSnapshot {
-        GeminiSettingsSnapshot(
-            isEnabled: true,
-            connectionMode: .byok,
-            modelTier: .balanced,
-            allowVisualAudits: true,
-            hostedBaseURLString: GeminiConfiguration.defaultHostedBaseURLString,
-            hostedAuthTokenPresent: false,
-            byokKeyPresent: true
-        )
+        GeminiSettingsSnapshot(isEnabled: true, providerMode: .byok, modelTier: .balanced)
     }
 
-    private nonisolated static func geminiTextResponse(_ jsonText: String) -> GeminiGenerateResponse {
-        GeminiGenerateResponse(
-            text: jsonText,
-            finishReason: "STOP",
-            modelID: GeminiModelCatalog.balancedTextModel,
-            usage: nil
+    private nonisolated static func geminiTextResponse(_ text: String) throws -> GeminiTransportResponse {
+        let payload: [String: Any] = [
+            "candidates": [[
+                "content": ["role": "model", "parts": [["text": text]]]
+            ]]
+        ]
+        return GeminiTransportResponse(
+            statusCode: 200,
+            headers: [:],
+            body: try JSONSerialization.data(withJSONObject: payload),
+            latencyMilliseconds: 15
         )
     }
 
     private func makeService(
-        handler: @escaping @Sendable (GeminiGenerateRequest) async throws -> GeminiGenerateResponse
-    ) -> PublishPackAIService {
+        handler: @escaping @Sendable (GeminiTransportRequest) throws -> GeminiTransportResponse
+    ) -> (PublishPackAIService, PublishPackSpyTransport) {
+        let transport = PublishPackSpyTransport(handler: handler)
         let client = GeminiAPIClient(
-            byokTransport: StubTransport(handler: handler),
-            hostedTransport: StubTransport(handler: handler)
+            credentialStore: InMemoryGeminiCredentialStore(),
+            transport: transport,
+            usageTracker: GeminiSessionUsageTracker()
         )
-        return PublishPackAIService(client: client)
+        return (PublishPackAIService(client: client), transport)
     }
 
     private func makeSampleTakeRecord() -> TakeTranscriptRecord {
@@ -82,13 +88,13 @@ final class PublishPackAIServiceTests: XCTestCase {
         ]
         return TakeTranscriptRecord(
             id: UUID(),
-            scriptID: UUID(),
             scriptTitle: "Studio Lighting Guide",
             createdAt: Date(),
             durationSeconds: 45.0,
             targetWPM: 145,
             wordTimings: words,
             markers: [TakeMarker(kind: .chapter, timestampSeconds: 14.0, label: "Lighting", wordIndex: 4)],
+            scriptID: UUID(),
             obsAnchored: false,
             obsOutputFilename: nil,
             localeIdentifier: "en-US"
@@ -98,16 +104,14 @@ final class PublishPackAIServiceTests: XCTestCase {
     // MARK: - 1. Word-Timing Grounded Chapters
 
     func testChaptersDisabledThrowsWithoutNetworkCall() async throws {
-        let service = makeService { _ in
-            XCTFail("Network must not be called when AI is disabled")
-            return Self.geminiTextResponse("{}")
-        }
+        let (service, transport) = makeService { _ in try Self.geminiTextResponse("{}") }
         do {
             _ = try await service.generateYouTubeChapters(scriptText: "Hello world", snapshot: .disabledDefault)
             XCTFail("Expected GeminiAPIError.disabled")
         } catch let error as GeminiAPIError {
             XCTAssertEqual(error, .disabled)
         }
+        XCTAssertEqual(transport.requestCount, 0)
     }
 
     func testWordTimedChaptersGroundToWordSecondsAnchorZeroAndCollapseShortSpacing() async throws {
@@ -121,7 +125,7 @@ final class PublishPackAIServiceTests: XCTestCase {
           ]
         }
         """
-        let service = makeService { _ in Self.geminiTextResponse(json) }
+        let (service, _) = makeService { _ in try Self.geminiTextResponse(json) }
         let take = makeSampleTakeRecord()
 
         let pack = try await service.generateYouTubeChapters(
@@ -132,10 +136,10 @@ final class PublishPackAIServiceTests: XCTestCase {
 
         XCTAssertTrue(pack.groundedInWordTimings)
         XCTAssertTrue(pack.meetsYouTubeRules)
-        // Word 8 (20.0s) is only 6s after word 4 (14.0s), so deterministic validator collapses it!
+        // Word 8 (20.0s) is only 6s after word 4 (14.0s), so deterministic validator collapses it.
         XCTAssertEqual(pack.chapters.count, 3)
         XCTAssertEqual(pack.chapters[0].startSeconds, 0.0, accuracy: 0.001)
-        XCTAssertEqual(pack.chapters[0].title, "Opening Hook") // stripped leading "00:00 - "
+        XCTAssertEqual(pack.chapters[0].title, "Opening Hook")
         XCTAssertEqual(pack.chapters[1].startSeconds, 14.0, accuracy: 0.001)
         XCTAssertEqual(pack.chapters[2].startSeconds, 42.0, accuracy: 0.001)
         XCTAssertTrue(pack.formattedCopyBlock.contains("00:00 Opening Hook"))
@@ -143,20 +147,29 @@ final class PublishPackAIServiceTests: XCTestCase {
         XCTAssertTrue(pack.formattedCopyBlock.contains("00:42 Exporting Broadcast Captions"))
     }
 
-    func testChaptersBelowMinimumCountFlagsMeetsYouTubeRulesFalse() {
-        let raw = [
+    func testChaptersOpeningSubMillisecondAnchorAndMinimumCountValidation() {
+        let subMsStart = [
+            YouTubeChapter(startSeconds: 0.0005, title: "Intro"),
+            YouTubeChapter(startSeconds: 15.0, title: "Body"),
+            YouTubeChapter(startSeconds: 40.0, title: "Outro")
+        ]
+        let validPack = PublishPackAIService.validateAndNormalizeChapters(subMsStart, groundedInWordTimings: true)
+        XCTAssertEqual(validPack.chapters.first?.startSeconds, 0.0)
+        XCTAssertTrue(validPack.meetsYouTubeRules)
+
+        let tooFew = [
             YouTubeChapter(startSeconds: 5.0, title: "Intro"),
             YouTubeChapter(startSeconds: 30.0, title: "Main")
         ]
-        let pack = PublishPackAIService.validateAndNormalizeChapters(raw, groundedInWordTimings: false)
-        XCTAssertFalse(pack.meetsYouTubeRules)
-        XCTAssertEqual(pack.chapters.first?.startSeconds, 0.0)
-        XCTAssertTrue(pack.validationNotes.contains(where: { $0.contains("at least 3 chapters") }))
+        let invalidPack = PublishPackAIService.validateAndNormalizeChapters(tooFew, groundedInWordTimings: false)
+        XCTAssertFalse(invalidPack.meetsYouTubeRules)
+        XCTAssertEqual(invalidPack.chapters.first?.startSeconds, 0.0)
+        XCTAssertTrue(invalidPack.validationNotes.contains(where: { $0.contains("at least 3 chapters") }))
     }
 
-    // MARK: - 2. Description & Deterministic URL Provenance Verification
+    // MARK: - 2. Description & Deterministic URL Provenance + SSRF Hardening
 
-    func testDescriptionVerifiesLocalURLsRejectsDangerousSchemesAndFlagsUnverifiedAIURLs() async throws {
+    func testDescriptionVerifiesLocalURLsRejectsSpoofingAndUnsafeUnverifiedHosts() async throws {
         let json = """
         {
           "shortSummary": "Learn how to position one softbox for crisp studio video.",
@@ -165,37 +178,51 @@ final class PublishPackAIServiceTests: XCTestCase {
           "hashtags": ["DanteStudio", "#VideoLighting", "bad tag!@#"],
           "pinnedComment": "What key light do you use in your studio?",
           "sourceReferences": [
-            {"label": "Creator Gear List", "url": "https://creators.usedante.app/gear/", "rationale": "Provided by creator"},
+            {"label": "Creator Gear List", "url": "https://creators.usedante.app/GearGuide/", "rationale": "Provided by creator"},
+            {"label": "Case Spoof", "url": "https://creators.usedante.app/gearguide", "rationale": "Different path case"},
+            {"label": "Fragment Spoof", "url": "https://creators.usedante.app/GearGuide#injected", "rationale": "Arbitrary fragment"},
             {"label": "External Docs", "url": "https://developer.apple.com/avfoundation", "rationale": "Suggested by AI"},
+            {"label": "Insecure HTTP AI", "url": "http://example.com/docs", "rationale": "Plain HTTP unverified"},
+            {"label": "Localhost SSRF", "url": "https://127.0.0.1/admin", "rationale": "Loopback host"},
             {"label": "XSS Attempt", "url": "javascript:alert(1)", "rationale": "Malicious"},
             {"label": "Local File Attempt", "url": "file:///etc/passwd", "rationale": "Unsafe scheme"}
           ]
         }
         """
-        let service = makeService { _ in Self.geminiTextResponse(json) }
+        let (service, _) = makeService { _ in try Self.geminiTextResponse(json) }
 
         let pack = try await service.generateDescriptionPack(
-            scriptText: "Today we set up studio lighting. See https://creators.usedante.app/gear for the checklist.",
+            scriptText: "Today we set up studio lighting. See https://creators.usedante.app/GearGuide for the checklist.",
             workingTitle: "One Light Studio Setup",
             viewerPromise: "Soft studio lighting with one lamp",
             creatorProvidedURLs: [],
             snapshot: enabledSnapshot
         )
 
-        XCTAssertEqual(pack.sourceReferences.count, 2)
-        // Creator/script URL matches deterministically -> verifiedLocal == true
-        XCTAssertTrue(pack.sourceReferences[0].verifiedLocal)
-        XCTAssertEqual(pack.sourceReferences[0].urlString, "https://creators.usedante.app/gear/")
-        // AI-suggested external URL not in local list/script -> verifiedLocal == false
-        XCTAssertFalse(pack.sourceReferences[1].verifiedLocal)
-        XCTAssertEqual(pack.sourceReferences[1].urlString, "https://developer.apple.com/avfoundation")
-        // Dangerous javascript: and file: schemes completely stripped
-        XCTAssertFalse(pack.sourceReferences.contains(where: { $0.urlString.contains("javascript") || $0.urlString.contains("file:") }))
+        // Exact local match is verifiedLocal == true
+        let localMatch = pack.sourceReferences.first(where: { $0.label == "Creator Gear List" })
+        XCTAssertEqual(localMatch?.verifiedLocal, true)
+
+        // Case-spoofed path & fragment-spoofed URL MUST NOT inherit verifiedLocal == true
+        let caseSpoof = pack.sourceReferences.first(where: { $0.label == "Case Spoof" })
+        XCTAssertEqual(caseSpoof?.verifiedLocal, false)
+        let fragSpoof = pack.sourceReferences.first(where: { $0.label == "Fragment Spoof" })
+        XCTAssertEqual(fragSpoof?.verifiedLocal, false)
+
+        // Public HTTPS external suggestion is kept with verifiedLocal == false
+        let extDocs = pack.sourceReferences.first(where: { $0.label == "External Docs" })
+        XCTAssertEqual(extDocs?.verifiedLocal, false)
+
+        // Unverified http://, loopback 127.0.0.1, javascript:, and file: are completely stripped
+        XCTAssertNil(pack.sourceReferences.first(where: { $0.label == "Insecure HTTP AI" }))
+        XCTAssertNil(pack.sourceReferences.first(where: { $0.label == "Localhost SSRF" }))
+        XCTAssertNil(pack.sourceReferences.first(where: { $0.label == "XSS Attempt" }))
+        XCTAssertNil(pack.sourceReferences.first(where: { $0.label == "Local File Attempt" }))
         XCTAssertTrue(pack.hashtags.contains("#DanteStudio"))
         XCTAssertTrue(pack.hashtags.contains("#VideoLighting"))
     }
 
-    // MARK: - 3. Deterministic Timecode-Locked Caption Polish & Localization
+    // MARK: - 3. Deterministic Timecode-Locked Caption Polish & Integrity Guards
 
     func testCaptionLocalizationLocksExactStartEndTimecodesAndRendersSRTandVTT() async throws {
         let take = makeSampleTakeRecord()
@@ -207,7 +234,7 @@ final class PublishPackAIServiceTests: XCTestCase {
         }.joined(separator: ",")
         let json = "{\"cues\": [\(cueJSONItems)]}"
 
-        let service = makeService { _ in Self.geminiTextResponse(json) }
+        let (service, _) = makeService { _ in try Self.geminiTextResponse(json) }
         let pack = try await service.generatePolishedOrLocalizedCaptions(
             from: take,
             targetLocale: "es-ES",
@@ -221,13 +248,65 @@ final class PublishPackAIServiceTests: XCTestCase {
         XCTAssertEqual(pack.cueCount, baseCues.count)
         XCTAssertTrue(pack.vttContent.hasPrefix("WEBVTT\nLanguage: es-ES"))
         XCTAssertTrue(pack.srtContent.contains("Subtitulo traducido numero 1."))
-        // Exact timestamp from baseCue[0] (0.2s -> 1.7s => 00:00:00,200 --> 00:00:01,700) must be preserved verbatim
         XCTAssertTrue(pack.srtContent.contains("00:00:00,200 --> 00:00:01,700"))
     }
 
-    // MARK: - 4. Social Captions & Backward-Compatible Bundle v1 Decoding
+    func testCaptionLocalizationRejectsBogusCueIndicesAndOversizedTakes() async throws {
+        let take = makeSampleTakeRecord()
+        let bogusJSON = "{\"cues\": [{\"index\": 999, \"text\": \"Hallucinated cue\"}]}"
+        let (service, _) = makeService { _ in try Self.geminiTextResponse(bogusJSON) }
 
-    func testGenerateSocialCaptionsAndBackwardCompatibleBundleDecoding() async throws {
+        do {
+            _ = try await service.generatePolishedOrLocalizedCaptions(from: take, targetLocale: "es-ES", snapshot: enabledSnapshot)
+            XCTFail("Expected invalidResponse when model returns only out-of-batch cue indices")
+        } catch is GeminiAPIError {
+            // Expected
+        }
+
+        // > 300 cues must throw invalidConfiguration instead of silently truncating half the video.
+        var manyWords: [WordTimingSample] = []
+        for i in 0..<320 {
+            let start = Double(i) * 3.0
+            manyWords.append(WordTimingSample(wordIndex: i, text: "Sentence\(i).", startSeconds: start, endSeconds: start + 0.5, passIndex: 0))
+        }
+        let hugeTake = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Long Video",
+            createdAt: Date(),
+            durationSeconds: 960.0,
+            targetWPM: 145,
+            wordTimings: manyWords,
+            markers: [],
+            scriptID: UUID(),
+            obsAnchored: false,
+            obsOutputFilename: nil,
+            localeIdentifier: "en-US"
+        )
+        do {
+            _ = try await service.generatePolishedOrLocalizedCaptions(from: hugeTake, targetLocale: "es-ES", snapshot: enabledSnapshot)
+            XCTFail("Expected explicit limit rejection when cues exceed 300")
+        } catch is GeminiAPIError {
+            // Expected
+        }
+    }
+
+    func testOversizedScriptRejectedAcrossPublishPackEntrypoints() async throws {
+        let (service, transport) = makeService { _ in try Self.geminiTextResponse("{}") }
+        let huge = String(repeating: "a", count: 140_000)
+        do {
+            _ = try await service.generateYouTubeChapters(scriptText: huge, snapshot: enabledSnapshot)
+            XCTFail("Expected 128 KB rejection")
+        } catch is GeminiAPIError {}
+        do {
+            _ = try await service.generateDescriptionPack(scriptText: huge, workingTitle: "T", snapshot: enabledSnapshot)
+            XCTFail("Expected 128 KB rejection")
+        } catch is GeminiAPIError {}
+        XCTAssertEqual(transport.requestCount, 0)
+    }
+
+    // MARK: - 4. Social Captions, v1->v2 Bundle Decoding & PublishingBundleStore Round-Trip
+
+    func testGenerateSocialCaptionsBundleStoreRoundTripAndLegacyV1Decoding() async throws {
         let json = """
         {
           "posts": [
@@ -236,7 +315,7 @@ final class PublishPackAIServiceTests: XCTestCase {
           ]
         }
         """
-        let service = makeService { _ in Self.geminiTextResponse(json) }
+        let (service, _) = makeService { _ in try Self.geminiTextResponse(json) }
         let posts = try await service.generateSocialCaptions(
             scriptText: "Position one softbox at 45 degrees for clean studio lighting.",
             workingTitle: "One Light Setup",
@@ -246,13 +325,34 @@ final class PublishPackAIServiceTests: XCTestCase {
         XCTAssertEqual(posts[0].platform, .youtubeShorts)
         XCTAssertEqual(posts[0].hashtags, ["#Lighting", "#CreatorTips"])
 
-        // Phase 3 v1 bundle JSON (missing Phase 4 fields) must decode cleanly without error.
+        // ISO-8601 PublishingBundleStore save/reload round-trip for Phase 4 fields
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dante-p4-bundle-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let bundleStore = PublishingBundleStore(directoryURL: tempDir)
         let scriptID = UUID()
+        var bundle = ScriptPublishingBundle(scriptID: scriptID)
+        bundle.chapterPack = PublishPackAIService.validateAndNormalizeChapters(
+            [
+                YouTubeChapter(startSeconds: 0, title: "Intro"),
+                YouTubeChapter(startSeconds: 20, title: "Setup"),
+                YouTubeChapter(startSeconds: 50, title: "Wrap")
+            ],
+            groundedInWordTimings: true
+        )
+        bundle.socialCaptions = posts
+        try await bundleStore.save(bundle)
+
+        let freshStore = PublishingBundleStore(directoryURL: tempDir)
+        let reloaded = await freshStore.load(scriptID: scriptID)
+        XCTAssertEqual(reloaded.chapterPack?.chapters.count, 3)
+        XCTAssertEqual(reloaded.socialCaptions.count, 2)
+
+        // Phase 3 v1 bundle JSON (missing Phase 4 fields) must decode cleanly without error.
         let legacyJSON = """
         {
           "schemaVersion": 1,
           "scriptID": "\(scriptID.uuidString)",
-          "updatedAt": 0,
+          "updatedAt": "2026-01-01T00:00:00Z",
           "referenceAssetIDs": [],
           "thumbnailCandidates": [],
           "platformTitles": [],
@@ -269,7 +369,9 @@ final class PublishPackAIServiceTests: XCTestCase {
           }
         }
         """
-        let decoded = try JSONDecoder().decode(ScriptPublishingBundle.self, from: Data(legacyJSON.utf8))
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(ScriptPublishingBundle.self, from: Data(legacyJSON.utf8))
         XCTAssertEqual(decoded.scriptID, scriptID)
         XCTAssertNil(decoded.chapterPack)
         XCTAssertNil(decoded.descriptionPack)

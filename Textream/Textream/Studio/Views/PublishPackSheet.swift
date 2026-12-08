@@ -27,7 +27,7 @@ struct PublishPackSheet: View {
     let scriptText: String
     let workingTitle: String
     let viewerPromise: String
-    let latestTakeRecord: TakeTranscriptRecord?
+    let resolveLatestTakeRecord: @Sendable () async -> TakeTranscriptRecord?
     let targetWPM: Int
     let sourceLocaleIdentifier: String
     let pronunciationTerms: [String]
@@ -36,6 +36,7 @@ struct PublishPackSheet: View {
     let palette: DantePalette
 
     @State private var selectedTab: PublishPackTab = .chapters
+    @State private var resolvedTakeRecord: TakeTranscriptRecord?
     @State private var chapterPack: YouTubeChapterPack?
     @State private var descriptionPack: ScriptDescriptionPack?
     @State private var captionPacks: [LocalizedCaptionPack] = []
@@ -68,7 +69,7 @@ struct PublishPackSheet: View {
         scriptText: String,
         workingTitle: String,
         viewerPromise: String,
-        latestTakeRecord: TakeTranscriptRecord?,
+        resolveLatestTakeRecord: @escaping @Sendable () async -> TakeTranscriptRecord?,
         targetWPM: Int,
         sourceLocaleIdentifier: String,
         pronunciationTerms: [String],
@@ -80,7 +81,7 @@ struct PublishPackSheet: View {
         self.scriptText = scriptText
         self.workingTitle = workingTitle
         self.viewerPromise = viewerPromise
-        self.latestTakeRecord = latestTakeRecord
+        self.resolveLatestTakeRecord = resolveLatestTakeRecord
         self.targetWPM = targetWPM
         self.sourceLocaleIdentifier = sourceLocaleIdentifier
         self.pronunciationTerms = pronunciationTerms
@@ -161,7 +162,7 @@ struct PublishPackSheet: View {
                 Text("AI Post-Shoot Publish Pack")
                     .font(.headline)
                     .foregroundStyle(palette.textPrimary)
-                Text(latestTakeRecord != nil
+                Text(resolvedTakeRecord != nil
                      ? "Word-timed take attached — timestamps & caption timecodes stay locked."
                      : "No recorded take for this script yet — chapters use estimated WPM.")
                     .font(.caption)
@@ -422,11 +423,11 @@ struct PublishPackSheet: View {
                         Label("Generate SRT / VTT Pack", systemImage: "captions.bubble")
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(isBusy || latestTakeRecord == nil || (latestTakeRecord?.wordTimings.isEmpty ?? true))
+                    .disabled(isBusy || resolvedTakeRecord == nil || (resolvedTakeRecord?.wordTimings.isEmpty ?? true))
                     .accessibilityIdentifier("macPublishPackGenerateCaptionsButton")
                 }
 
-                if latestTakeRecord == nil || (latestTakeRecord?.wordTimings.isEmpty ?? true) {
+                if resolvedTakeRecord == nil || (resolvedTakeRecord?.wordTimings.isEmpty ?? true) {
                     Text("Record a take with Smart Follow word timings to generate timecode-locked .srt and .vtt packs.")
                         .font(.caption)
                         .foregroundStyle(palette.textSecondary)
@@ -525,8 +526,12 @@ struct PublishPackSheet: View {
     // MARK: - Actions
 
     private func loadBundle() async {
-        let bundle = await bundleStore.load(scriptID: scriptID)
+        async let bundleLoad = bundleStore.load(scriptID: scriptID)
+        async let takeLoad = resolveLatestTakeRecord()
+        let (bundle, take) = await (bundleLoad, takeLoad)
         await MainActor.run {
+            resolvedTakeRecord = take
+            guard requestGeneration == 0 else { return }
             chapterPack = bundle.chapterPack
             descriptionPack = bundle.descriptionPack
             captionPacks = bundle.captionPacks
@@ -543,7 +548,7 @@ struct PublishPackSheet: View {
         errorMessage = nil
 
         let text = scriptText
-        let record = latestTakeRecord
+        let record = resolvedTakeRecord
         let wpm = targetWPM
         let snap = snapshot
         let sID = scriptID
@@ -649,7 +654,7 @@ struct PublishPackSheet: View {
     }
 
     private func runGenerateCaptionPack() {
-        guard let record = latestTakeRecord else { return }
+        guard let record = resolvedTakeRecord else { return }
         requestGeneration &+= 1
         let expectedGen = requestGeneration
         activeTask?.cancel()
@@ -767,8 +772,18 @@ struct PublishPackSheet: View {
     private func saveCaptionFile(content: String, ext: String, locale: String) {
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
-        let safeTitle = workingTitle.isEmpty ? "DanteCaptions" : workingTitle.replacingOccurrences(of: "/", with: "-")
-        panel.nameFieldStringValue = "\(safeTitle)-\(locale).\(ext)"
+        let rawStem = workingTitle.isEmpty ? "DanteCaptions" : workingTitle
+        let cleanedScalars = rawStem.unicodeScalars.map { scalar -> Character in
+            if scalar == "/" || scalar == ":" || CharacterSet.controlCharacters.contains(scalar) {
+                return "-"
+            }
+            return Character(scalar)
+        }
+        let trimmedStem = String(cleanedScalars)
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        let safeTitle = trimmedStem.isEmpty ? "DanteCaptions" : String(trimmedStem.prefix(64))
+        let safeLocale = PronunciationEntryLimits.sanitizeLocale(locale)
+        panel.nameFieldStringValue = "\(safeTitle)-\(safeLocale).\(ext)"
         if let utType = UTType(filenameExtension: ext) {
             panel.allowedContentTypes = [utType]
         }

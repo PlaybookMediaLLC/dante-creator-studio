@@ -357,31 +357,32 @@ struct RootView: View {
                         filmPreflightStageView
                     case .review:
                         VStack(spacing: 0) {
-                            HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Post-Shoot Publish Pack")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(palette.textPrimary)
-                                    Text("Chapters, description & timecode-locked captions")
-                                        .font(.caption2)
-                                        .foregroundStyle(palette.textSecondary)
+                            if model.geminiEnabled {
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Post-Shoot Publish Pack")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(palette.textPrimary)
+                                        Text("Chapters, description & timecode-locked captions")
+                                            .font(.caption2)
+                                            .foregroundStyle(palette.textSecondary)
+                                    }
+                                    Spacer()
+                                    Button {
+                                        isShowingPublishPack = true
+                                    } label: {
+                                        Label("AI Publish Pack", systemImage: "sparkles.rectangle.stack")
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    .accessibilityIdentifier("iosReviewOpenPublishPackButton")
                                 }
-                                Spacer()
-                                Button {
-                                    isShowingPublishPack = true
-                                } label: {
-                                    Label("AI Publish Pack", systemImage: "sparkles.rectangle.stack")
-                                        .font(.caption.weight(.semibold))
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                                .disabled(!model.geminiSettingsSnapshot.isEnabled)
-                                .accessibilityIdentifier("iosReviewOpenPublishPackButton")
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .background(palette.surface)
+                                Divider().overlay(palette.borderSubtle)
                             }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .background(palette.surface)
-                            Divider().overlay(palette.borderSubtle)
                             SavedRecordingsGallery(
                                 store: reviewRecordingsStore,
                                 roughCutOptions: model.roughCutOptions,
@@ -1178,10 +1179,8 @@ struct RootView: View {
             .sheet(isPresented: $isShowingPublishPack) {
                 let targetScriptID = model.selectedScriptID
                 let currentPackaging = model.activeScript?.packaging
-                let resolvedTake = reviewRecordingsStore.recordings
-                    .prefix(12)
-                    .compactMap { reviewRecordingsStore.sidecarPersistence.load(for: $0.assetIdentifier) }
-                    .first(where: { $0.scriptID == targetScriptID })
+                let candidateAssetIDs = reviewRecordingsStore.recordings.prefix(12).map(\.assetIdentifier)
+                let sidecarPersistence = reviewRecordingsStore.sidecarPersistence
                 let scopedTerms = model.pronunciationDictionary.activeEntries
                     .filter { $0.scope == .personal || $0.scope == .project(targetScriptID) }
                     .map(\.term)
@@ -1190,9 +1189,19 @@ struct RootView: View {
                     scriptText: model.activePages.joined(separator: "\n\n"),
                     workingTitle: currentPackaging?.chosenWorkingTitle ?? (model.activeScript?.displayTitle ?? "Current Script"),
                     viewerPromise: currentPackaging?.viewerPromise ?? "",
-                    latestTakeRecord: resolvedTake,
+                    resolveLatestTakeRecord: {
+                        await Task.detached(priority: .userInitiated) {
+                            for assetID in candidateAssetIDs {
+                                if let record = sidecarPersistence.load(for: assetID),
+                                   record.scriptID == targetScriptID {
+                                    return record
+                                }
+                            }
+                            return nil
+                        }.value
+                    },
                     targetWPM: model.activeTargetWPM,
-                    sourceLocaleIdentifier: model.speechLocaleIdentifier,
+                    sourceLocaleIdentifier: model.effectiveSpeechLocaleIdentifier,
                     pronunciationTerms: scopedTerms,
                     thumbnailStore: model.thumbnailStore,
                     snapshot: model.geminiSettingsSnapshot

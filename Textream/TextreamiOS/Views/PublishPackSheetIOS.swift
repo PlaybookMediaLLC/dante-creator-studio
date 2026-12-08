@@ -27,7 +27,7 @@ struct PublishPackSheetIOS: View {
     let scriptText: String
     let workingTitle: String
     let viewerPromise: String
-    let latestTakeRecord: TakeTranscriptRecord?
+    let resolveLatestTakeRecord: @Sendable () async -> TakeTranscriptRecord?
     let targetWPM: Int
     let sourceLocaleIdentifier: String
     let pronunciationTerms: [String]
@@ -35,6 +35,7 @@ struct PublishPackSheetIOS: View {
     let snapshot: GeminiSettingsSnapshot
 
     @State private var selectedTab: PublishPackTabIOS = .chapters
+    @State private var resolvedTakeRecord: TakeTranscriptRecord?
     @State private var chapterPack: YouTubeChapterPack?
     @State private var descriptionPack: ScriptDescriptionPack?
     @State private var captionPacks: [LocalizedCaptionPack] = []
@@ -67,7 +68,7 @@ struct PublishPackSheetIOS: View {
         scriptText: String,
         workingTitle: String,
         viewerPromise: String,
-        latestTakeRecord: TakeTranscriptRecord?,
+        resolveLatestTakeRecord: @escaping @Sendable () async -> TakeTranscriptRecord?,
         targetWPM: Int,
         sourceLocaleIdentifier: String,
         pronunciationTerms: [String],
@@ -78,7 +79,7 @@ struct PublishPackSheetIOS: View {
         self.scriptText = scriptText
         self.workingTitle = workingTitle
         self.viewerPromise = viewerPromise
-        self.latestTakeRecord = latestTakeRecord
+        self.resolveLatestTakeRecord = resolveLatestTakeRecord
         self.targetWPM = targetWPM
         self.sourceLocaleIdentifier = sourceLocaleIdentifier
         self.pronunciationTerms = pronunciationTerms
@@ -295,7 +296,7 @@ struct PublishPackSheetIOS: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(isBusy || latestTakeRecord == nil || (latestTakeRecord?.wordTimings.isEmpty ?? true))
+            .disabled(isBusy || resolvedTakeRecord == nil || (resolvedTakeRecord?.wordTimings.isEmpty ?? true))
 
             ForEach(captionPacks) { pack in
                 VStack(alignment: .leading, spacing: 6) {
@@ -374,8 +375,12 @@ struct PublishPackSheetIOS: View {
     }
 
     private func loadBundle() async {
-        let bundle = await bundleStore.load(scriptID: scriptID)
+        async let bundleLoad = bundleStore.load(scriptID: scriptID)
+        async let takeLoad = resolveLatestTakeRecord()
+        let (bundle, take) = await (bundleLoad, takeLoad)
         await MainActor.run {
+            resolvedTakeRecord = take
+            guard requestGeneration == 0 else { return }
             chapterPack = bundle.chapterPack
             descriptionPack = bundle.descriptionPack
             captionPacks = bundle.captionPacks
@@ -391,7 +396,7 @@ struct PublishPackSheetIOS: View {
         statusMessage = "Generating chapters…"
         errorMessage = nil
         let text = scriptText
-        let record = latestTakeRecord
+        let record = resolvedTakeRecord
         let wpm = targetWPM
         let snap = snapshot
         let sID = scriptID
@@ -491,7 +496,7 @@ struct PublishPackSheetIOS: View {
     }
 
     private func runGenerateCaptionPack() {
-        guard let record = latestTakeRecord else { return }
+        guard let record = resolvedTakeRecord else { return }
         requestGeneration &+= 1
         let expectedGen = requestGeneration
         activeTask?.cancel()

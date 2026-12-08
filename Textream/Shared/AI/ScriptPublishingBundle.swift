@@ -546,7 +546,7 @@ nonisolated struct ScriptPublishingBundle: Identifiable, Codable, Equatable, Sen
 
     nonisolated var id: UUID { scriptID }
 
-    enum CodingKeys: String, CodingKey {
+    private nonisolated enum CodingKeys: String, CodingKey {
         case schemaVersion, scriptID, sourceTakeID, brandKitID, updatedAt
         case referenceAssetIDs, thumbnailCandidates, selectedThumbnailCandidateID, platformTitles
         case chapterPack, descriptionPack, captionPacks, socialCaptions, approvalState
@@ -697,6 +697,8 @@ actor PublishingBundleStore {
         updated.referenceAssetIDs = Array(updated.referenceAssetIDs.prefix(GeminiModelCatalog.maxReferenceImages))
         updated.thumbnailCandidates = Array(updated.thumbnailCandidates.prefix(ScriptPublishingBundle.maxThumbnailCandidates))
         updated.platformTitles = Array(updated.platformTitles.prefix(ScriptPublishingBundle.maxPlatformTitles))
+        updated.captionPacks = Array(updated.captionPacks.prefix(ScriptPublishingBundle.maxCaptionPacks))
+        updated.socialCaptions = Array(updated.socialCaptions.prefix(ScriptPublishingBundle.maxSocialCaptions))
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
