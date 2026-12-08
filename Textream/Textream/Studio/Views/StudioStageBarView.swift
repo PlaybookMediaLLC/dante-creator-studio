@@ -30,6 +30,7 @@ struct StudioStageBarView: View {
     let onOpenCommandPalette: () -> Void
     let onToggleInspector: () -> Void
     var onImportFromURL: (() -> Void)? = nil
+    var onDraftWithGemini: (() -> Void)? = nil
 
     private var showsTitlePill: Bool {
         availableWidth >= 920 && !isInLibrary
@@ -162,6 +163,14 @@ struct StudioStageBarView: View {
                     onOpenRamble()
                 } label: {
                     Label("Ramble Idea to Script…", systemImage: "waveform")
+                }
+                if let onDraftWithGemini {
+                    Divider()
+                    Button {
+                        onDraftWithGemini()
+                    } label: {
+                        Label("Draft Script with Gemini AI…", systemImage: "sparkles")
+                    }
                 }
             } label: {
                 HStack(spacing: 4) {

@@ -1106,6 +1106,8 @@ struct SettingsView: View {
             return service.obsClient.state.isConnected
                 ? (palette.statusSuccess, "Connected")
                 : (palette.statusWarning, "Connecting")
+        case .geminiAI where settings.geminiEnabled:
+            return (palette.statusSuccess, "Active")
         default:
             return nil
         }
@@ -1390,6 +1392,7 @@ struct SettingsView: View {
         case .browser:      browserTab
         case .director:     directorTab
         case .obs:          obsTab
+        case .geminiAI:     GeminiSettingsView(settings: settings, palette: palette)
         case .shortcuts:    shortcutsTab
         case .about:        aboutTab
         }

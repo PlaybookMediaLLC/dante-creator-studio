@@ -71,11 +71,25 @@ struct RootView: View {
     @State private var capturedSelectionRange: NSRange?
     @State private var editorCaretLocation: Int = 0
     @State private var isShowingSpeakabilitySheet: Bool
+    @State private var activeAICopilotAction: AIScriptActionKind? = nil
+    @State private var isShowingAIHookSuggestions = false
+    @State private var isShowingAIPronunciationSuggestions = false
+    @State private var isShowingAIPacingCritique = false
+    @State private var isShowingAITitleGenerator = false
+    @State private var isShowingThumbnailStudio = false
+    @State private var isShowingPublishPack = false
+    @State private var isShowingFormatsAndAudits = false
+    @State private var iosReviewShowsApproval = false
+    @State private var publishingBundleRefreshRevision = 0
     @State private var openSettingsAfterSpeakabilityDismiss = false
+    @State private var pendingAICopilotAfterSpeakabilityDismiss: AIScriptActionKind? = nil
+    @State private var openAIPronunciationsAfterSpeakabilityDismiss = false
+    @State private var openAIPacingCritiqueAfterSpeakabilityDismiss = false
     @State private var formatUndoSummary: String?
     @State private var formatUndoCanUndo = false
     @State private var formatUndoTask: Task<Void, Never>?
     @State private var lastFormattedScript: String?
+    @State private var aiUndoSnapshot: (scriptID: UUID, pageIndex: Int, previousText: String)? = nil
     @State private var isComposingMarkedText = false
     @State private var isRelocatingLinkedFile = false
     @State private var linkedFileErrorMessage: String? = nil
@@ -345,15 +359,76 @@ struct RootView: View {
                     case .film:
                         filmPreflightStageView
                     case .review:
-                        SavedRecordingsGallery(
-                            store: reviewRecordingsStore,
-                            roughCutOptions: model.roughCutOptions,
-                            fallbackLocaleIdentifier: model.speechLocaleIdentifier,
-                            pronunciationDictionaryProvider: { [model] in
-                                await MainActor.run { model.pronunciationDictionary }
-                            },
-                            presentationMode: .tab
-                        )
+                        VStack(spacing: 0) {
+                            HStack(spacing: 8) {
+                                Picker("Review Mode", selection: $iosReviewShowsApproval) {
+                                    Text("Takes").tag(false)
+                                    Text("Approval").tag(true)
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                                .frame(maxWidth: 180)
+                                .accessibilityIdentifier("iosReviewSubmodePicker")
+                                Spacer()
+                                Button {
+                                    isShowingFormatsAndAudits = true
+                                } label: {
+                                    Label("Audits", systemImage: "slider.horizontal.below.rectangle")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .accessibilityIdentifier("iosReviewOpenFormatsAndAuditsButton")
+                                if model.geminiEnabled {
+                                    Button {
+                                        isShowingPublishPack = true
+                                    } label: {
+                                        Label("Publish Pack", systemImage: "sparkles.rectangle.stack")
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    .accessibilityIdentifier("iosReviewOpenPublishPackButton")
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background(palette.surface)
+                            Divider().overlay(palette.borderSubtle)
+                            if iosReviewShowsApproval {
+                                let currentPackaging = model.activeScript?.packaging
+                                PublishApprovalViewIOS(
+                                    scriptID: model.selectedScriptID,
+                                    scriptTitle: model.activeScript?.displayTitle ?? "Current Script",
+                                    scriptText: model.activePages.joined(separator: "\n\n"),
+                                    workingTitle: currentPackaging?.chosenWorkingTitle ?? (model.activeScript?.displayTitle ?? "Current Script"),
+                                    winningThumbnailAssetID: currentPackaging?.thumbnailAssetID,
+                                    thumbnailStore: model.thumbnailStore,
+                                    refreshRevision: publishingBundleRefreshRevision,
+                                    onOpenPublishPack: model.geminiEnabled ? {
+                                        isShowingPublishPack = true
+                                    } : nil,
+                                    onOpenFormatsAndAudits: {
+                                        isShowingFormatsAndAudits = true
+                                    }
+                                )
+                            } else {
+                                SavedRecordingsGallery(
+                                    store: reviewRecordingsStore,
+                                    roughCutOptions: model.roughCutOptions,
+                                    fallbackLocaleIdentifier: model.speechLocaleIdentifier,
+                                    pronunciationDictionaryProvider: { [model] in
+                                        await MainActor.run { model.pronunciationDictionary }
+                                    },
+                                    presentationMode: .tab
+                                )
+                            }
+                        }
+                        .onChange(of: hasActiveAISheet) { _, isActive in
+                            if !isActive {
+                                publishingBundleRefreshRevision &+= 1
+                            }
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -928,6 +1003,15 @@ struct RootView: View {
                 if openSettingsAfterSpeakabilityDismiss {
                     openSettingsAfterSpeakabilityDismiss = false
                     model.isShowingSettings = true
+                } else if let pendingAction = pendingAICopilotAfterSpeakabilityDismiss {
+                    pendingAICopilotAfterSpeakabilityDismiss = nil
+                    activeAICopilotAction = pendingAction
+                } else if openAIPronunciationsAfterSpeakabilityDismiss {
+                    openAIPronunciationsAfterSpeakabilityDismiss = false
+                    isShowingAIPronunciationSuggestions = true
+                } else if openAIPacingCritiqueAfterSpeakabilityDismiss {
+                    openAIPacingCritiqueAfterSpeakabilityDismiss = false
+                    isShowingAIPacingCritique = true
                 }
             }) {
                 SpeakabilitySheetView(
@@ -956,10 +1040,225 @@ struct RootView: View {
                     },
                     onOpenSettings: {
                         openSettingsAfterSpeakabilityDismiss = true
-                    }
+                    },
+                    onRewriteHardLinesWithAI: model.geminiEnabled ? {
+                        pendingAICopilotAfterSpeakabilityDismiss = .rewriteHardLines
+                    } : nil,
+                    onExtractPronunciationsWithAI: model.geminiEnabled ? {
+                        openAIPronunciationsAfterSpeakabilityDismiss = true
+                    } : nil,
+                    onCritiquePacingWithAI: model.geminiEnabled ? {
+                        openAIPacingCritiqueAfterSpeakabilityDismiss = true
+                    } : nil
                 )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .sheet(item: $activeAICopilotAction) { action in
+                let targetScriptID = model.selectedScriptID
+                let targetPageIndex = model.currentPageIndex
+                let capturedOriginal = model.script
+                AIScriptCopilotSheetIOS(
+                    action: action,
+                    scriptTitle: model.activeScript?.displayTitle ?? "Current Script",
+                    originalText: capturedOriginal,
+                    targetWPM: model.activeTargetWPM,
+                    presetName: model.activePreset?.name ?? "YouTube Video",
+                    speakabilityDiagnostics: speakabilityReport.diagnostics,
+                    snapshot: model.geminiSettingsSnapshot,
+                    onApply: { proposed in
+                        guard !model.isShowingSession else { return }
+                        if action == .draftFromBrief {
+                            let derivedTitle = RambleScriptEngine.deriveTitle(from: proposed)
+                            model.createNewScript(
+                                title: derivedTitle,
+                                text: proposed,
+                                presetID: model.activePreset?.id,
+                                targetWPM: model.activeTargetWPM
+                            )
+                            activeStage = .write
+                        } else {
+                            guard model.selectedScriptID == targetScriptID,
+                                  model.currentPageIndex == targetPageIndex else { return }
+                            model.script = proposed
+                            presentAIUndoBanner(
+                                scriptID: targetScriptID,
+                                pageIndex: targetPageIndex,
+                                previousText: capturedOriginal,
+                                appliedText: proposed,
+                                actionTitle: action.title
+                            )
+                        }
+                    }
+                )
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $isShowingAIHookSuggestions) {
+                let targetScriptID = model.selectedScriptID
+                AIHookSuggestionsSheetIOS(
+                    scriptTitle: model.activeScript?.displayTitle ?? "Current Script",
+                    scriptText: model.activePages.joined(separator: "\n\n"),
+                    existingHooks: model.activeHookVariants,
+                    targetWPM: model.activeTargetWPM,
+                    snapshot: model.geminiSettingsSnapshot,
+                    onInsertHooks: { newHooks in
+                        guard !model.isShowingSession,
+                              model.selectedScriptID == targetScriptID else { return }
+                        var merged = model.activeHookVariants
+                        for hook in newHooks {
+                            if let emptyIdx = merged.firstIndex(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                                merged[emptyIdx] = hook
+                            } else if merged.count < DanteScript.maxHookVariantsCount {
+                                merged.append(hook)
+                            } else {
+                                break
+                            }
+                        }
+                        model.updateHookVariants(merged)
+                    }
+                )
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $isShowingAIPronunciationSuggestions) {
+                let targetScriptID = model.selectedScriptID
+                let existingTerms = Set(
+                    model.pronunciationDictionary.activeEntries
+                        .filter { $0.scope == .personal || $0.scope == .project(targetScriptID) }
+                        .map(\.term)
+                )
+                AIPronunciationSuggestionsSheetIOS(
+                    scriptText: model.activePages.joined(separator: "\n\n"),
+                    localeIdentifier: model.effectiveSpeechLocaleIdentifier,
+                    existingTerms: existingTerms,
+                    snapshot: model.geminiSettingsSnapshot,
+                    onImportEntries: { suggestions in
+                        guard !model.isShowingSession else { return }
+                        var updated = model.pronunciationDictionary
+                        let scope: PronunciationScope = .project(targetScriptID)
+                        for item in suggestions {
+                            updated.upsert(item.toPronunciationEntry(
+                                localeIdentifier: model.effectiveSpeechLocaleIdentifier,
+                                scope: scope
+                            ))
+                        }
+                        model.savePronunciationDictionary(updated)
+                    }
+                )
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $isShowingAIPacingCritique) {
+                AIPacingCritiqueSheetIOS(
+                    scriptText: model.activePages.joined(separator: "\n\n"),
+                    targetWPM: model.activeTargetWPM,
+                    speakabilitySummary: "\(speakabilityReport.metrics.gradeLabel) (\(speakabilityReport.metrics.issueCount) issues)",
+                    snapshot: model.geminiSettingsSnapshot
+                )
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $isShowingAITitleGenerator) {
+                let targetScriptID = model.selectedScriptID
+                let currentPackaging = model.activeScript?.packaging
+                AITitleGeneratorSheetIOS(
+                    scriptText: model.activePages.joined(separator: "\n\n"),
+                    viewerPromise: currentPackaging?.viewerPromise ?? "",
+                    snapshot: model.geminiSettingsSnapshot,
+                    onAddWorkingTitles: { newTitles in
+                        guard !model.isShowingSession else { return }
+                        guard let targetScript = model.allScriptsSnapshot.first(where: { $0.id == targetScriptID && !$0.isDeleted }) else {
+                            return
+                        }
+                        var updated = targetScript.packaging ?? ScriptPackaging()
+                        var titles = updated.workingTitles
+                        for title in newTitles {
+                            let clean = ScriptPackaging.sanitizeWorkingTitle(title)
+                            guard !clean.isEmpty,
+                                  !titles.contains(where: { $0.caseInsensitiveCompare(clean) == .orderedSame }) else { continue }
+                            if let emptyIdx = titles.firstIndex(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                                titles[emptyIdx] = clean
+                            } else if titles.count < ScriptPackaging.maxWorkingTitlesCount {
+                                titles.append(clean)
+                            } else {
+                                break
+                            }
+                        }
+                        updated.workingTitles = titles
+                        _ = model.updatePackaging(forScriptID: targetScriptID, packaging: updated, immediateDiskWrite: true)
+                    }
+                )
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $isShowingThumbnailStudio) {
+                let targetScriptID = model.selectedScriptID
+                let currentPackaging = model.activeScript?.packaging
+                ThumbnailStudioSheetIOS(
+                    scriptID: targetScriptID,
+                    scriptText: model.activePages.joined(separator: "\n\n"),
+                    workingTitle: currentPackaging?.chosenWorkingTitle ?? (model.activeScript?.displayTitle ?? "Current Script"),
+                    viewerPromise: currentPackaging?.viewerPromise ?? "",
+                    existingThumbnailAssetID: currentPackaging?.thumbnailAssetID,
+                    thumbnailStore: model.thumbnailStore,
+                    snapshot: model.geminiSettingsSnapshot,
+                    onAttachWinningThumbnailData: { jpegData in
+                        guard !model.isShowingSession else {
+                            throw CancellationError()
+                        }
+                        _ = try await model.attachThumbnail(
+                            data: jpegData,
+                            toScriptID: targetScriptID,
+                            abortIfDeselected: false
+                        )
+                    }
+                )
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $isShowingPublishPack) {
+                let targetScriptID = model.selectedScriptID
+                let currentPackaging = model.activeScript?.packaging
+                let candidateAssetIDs = reviewRecordingsStore.recordings.prefix(12).map(\.assetIdentifier)
+                let sidecarPersistence = reviewRecordingsStore.sidecarPersistence
+                let scopedTerms = model.pronunciationDictionary.activeEntries
+                    .filter { $0.scope == .personal || $0.scope == .project(targetScriptID) }
+                    .map(\.term)
+                PublishPackSheetIOS(
+                    scriptID: targetScriptID,
+                    scriptText: model.activePages.joined(separator: "\n\n"),
+                    workingTitle: currentPackaging?.chosenWorkingTitle ?? (model.activeScript?.displayTitle ?? "Current Script"),
+                    viewerPromise: currentPackaging?.viewerPromise ?? "",
+                    resolveLatestTakeRecord: {
+                        await Task.detached(priority: .userInitiated) {
+                            for assetID in candidateAssetIDs {
+                                if let record = sidecarPersistence.load(for: assetID),
+                                   record.scriptID == targetScriptID {
+                                    return record
+                                }
+                            }
+                            return nil
+                        }.value
+                    },
+                    targetWPM: model.activeTargetWPM,
+                    sourceLocaleIdentifier: model.effectiveSpeechLocaleIdentifier,
+                    pronunciationTerms: scopedTerms,
+                    thumbnailStore: model.thumbnailStore,
+                    snapshot: model.geminiSettingsSnapshot
+                )
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $isShowingFormatsAndAudits) {
+                let targetScriptID = model.selectedScriptID
+                let currentPackaging = model.activeScript?.packaging
+                let fullScript = model.activePages.joined(separator: "\n\n")
+                let wordCount = fullScript.split(whereSeparator: \.isWhitespace).count
+                let estSeconds = Double(wordCount) / (Double(max(80, model.activeTargetWPM)) / 60.0)
+                FormatAndAuditSheetIOS(
+                    scriptID: targetScriptID,
+                    scriptText: fullScript,
+                    workingTitle: currentPackaging?.chosenWorkingTitle ?? (model.activeScript?.displayTitle ?? "Current Script"),
+                    estimatedDurationSeconds: estSeconds,
+                    winningThumbnailAssetID: currentPackaging?.thumbnailAssetID,
+                    thumbnailStore: model.thumbnailStore,
+                    snapshot: model.geminiSettingsSnapshot
+                )
                 .preferredColorScheme(model.appAppearance.colorScheme)
             }
             .onChange(of: model.script, initial: true) { _, script in
@@ -1040,6 +1339,14 @@ struct RootView: View {
                     }
                     isShowingSpeakabilitySheet = false
                     isShowingPackagingSheet = false
+                    activeAICopilotAction = nil
+                    isShowingAIHookSuggestions = false
+                    isShowingAIPronunciationSuggestions = false
+                    isShowingAIPacingCritique = false
+                    isShowingAITitleGenerator = false
+                    isShowingThumbnailStudio = false
+                    isShowingPublishPack = false
+                    isShowingFormatsAndAudits = false
                     inspectedDiagnostic = nil
                     model.isShowingURLImporter = false
                 }
@@ -1710,6 +2017,36 @@ struct RootView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel("Add Hook Variant")
                         .accessibilityIdentifier("addHookVariantButton")
+
+                        if model.geminiEnabled {
+                            Button {
+                                isShowingAITitleGenerator = true
+                            } label: {
+                                Label("AI Titles", systemImage: "text.badge.star")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.accentText)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .frame(minHeight: 44)
+                                    .background(palette.accentSubtle, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("iosOpenAITitleGeneratorButton")
+
+                            Button {
+                                isShowingThumbnailStudio = true
+                            } label: {
+                                Label("Thumbnail Studio", systemImage: "photo.stack")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.accentText)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .frame(minHeight: 44)
+                                    .background(palette.accentSubtle, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("iosOpenThumbnailStudioButton")
+                        }
                     }
                 }
             } else {
@@ -1751,6 +2088,40 @@ struct RootView: View {
                     }
                 )
 
+                if model.geminiEnabled {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Button {
+                                isShowingAITitleGenerator = true
+                            } label: {
+                                Label("AI Titles", systemImage: "text.badge.star")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.accentText)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .frame(minHeight: 44)
+                                    .background(palette.accentSubtle, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("iosOpenAITitleGeneratorButton")
+
+                            Button {
+                                isShowingThumbnailStudio = true
+                            } label: {
+                                Label("Thumbnail Studio Pro", systemImage: "photo.stack")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.accentText)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .frame(minHeight: 44)
+                                    .background(palette.accentSubtle, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("iosOpenThumbnailStudioButton")
+                        }
+                    }
+                }
+
                 HookVariantsStripView(
                     variants: model.activeHookVariants,
                     activeIndex: model.activeHookVariantIndex,
@@ -1767,7 +2138,10 @@ struct RootView: View {
                     },
                     onRemoveVariant: { index in
                         model.removeHookVariant(at: index)
-                    }
+                    },
+                    onSuggestHooksWithAI: model.geminiEnabled ? {
+                        isShowingAIHookSuggestions = true
+                    } : nil
                 )
             }
 
@@ -1894,9 +2268,19 @@ struct RootView: View {
                         content: .formatUndo(summary: summary, canUndo: formatUndoCanUndo),
                         onInspectAll: nil,
                         onUndo: {
-                            speakabilityUndoRequestID = UUID()
-                            dismissFormatUndoBanner()
-                            UIAccessibility.post(notification: .announcement, argument: "Undid teleprompter formatting")
+                            if let snap = aiUndoSnapshot {
+                                if !model.isShowingSession,
+                                   model.selectedScriptID == snap.scriptID,
+                                   model.currentPageIndex == snap.pageIndex {
+                                    model.script = snap.previousText
+                                    UIAccessibility.post(notification: .announcement, argument: "Undid Gemini AI edit")
+                                }
+                                dismissFormatUndoBanner()
+                            } else {
+                                speakabilityUndoRequestID = UUID()
+                                dismissFormatUndoBanner()
+                                UIAccessibility.post(notification: .announcement, argument: "Undid teleprompter formatting")
+                            }
                         },
                         onDismiss: dismissFormatUndoBanner
                     )
@@ -2078,6 +2462,17 @@ struct RootView: View {
         tableRead.lifecycle.isPlaying || tableRead.lifecycle.isSynthesizing
     }
 
+    private var hasActiveAISheet: Bool {
+        activeAICopilotAction != nil
+            || isShowingAIHookSuggestions
+            || isShowingAIPronunciationSuggestions
+            || isShowingAIPacingCritique
+            || isShowingAITitleGenerator
+            || isShowingThumbnailStudio
+            || isShowingPublishPack
+            || isShowingFormatsAndAudits
+    }
+
     private var canPresentAudioTools: Bool {
         !model.isShowingSession
         && !model.isShowingRambleSheet
@@ -2093,6 +2488,7 @@ struct RootView: View {
         && !isShowingExpandedScriptEditor
         && !isShowingSpeakabilitySheet
         && !isShowingPackagingSheet
+        && !hasActiveAISheet
     }
 
     private func prepareForAudioStudioSheet() {
@@ -2100,6 +2496,14 @@ struct RootView: View {
         isInlineScriptEditorFocused = false
         isShowingSpeakabilitySheet = false
         isShowingPackagingSheet = false
+        activeAICopilotAction = nil
+        isShowingAIHookSuggestions = false
+        isShowingAIPronunciationSuggestions = false
+        isShowingAIPacingCritique = false
+        isShowingAITitleGenerator = false
+        isShowingThumbnailStudio = false
+        isShowingPublishPack = false
+        isShowingFormatsAndAudits = false
         inspectedDiagnostic = nil
         dismissFormatUndoBanner()
         speakabilityFormatRequest = nil
@@ -2602,36 +3006,88 @@ struct RootView: View {
         .accessibilityIdentifier("speakabilityPillButton")
     }
 
+    @ViewBuilder
     private func formatForTeleprompterButton(compact: Bool, allowWrapping: Bool = false) -> some View {
-        Button {
-            triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "wand.and.stars")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.accent)
-                Text((!compact && editorHasSelection) ? "Format Selection" : "Format")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.textPrimary)
-                    .lineLimit(allowWrapping ? nil : 1)
-                    .fixedSize(horizontal: !allowWrapping, vertical: allowWrapping)
-            }
-            .padding(.horizontal, compact ? 10 : 12)
-            .padding(.vertical, allowWrapping ? 8 : 0)
-            .frame(minWidth: 44, minHeight: 44)
-            .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
-            )
-            .contentShape(Rectangle())
+        let buttonLabel = HStack(spacing: 5) {
+            Image(systemName: "wand.and.stars")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(palette.accent)
+            Text((!compact && editorHasSelection) ? "Format Selection" : "Format")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(palette.textPrimary)
+                .lineLimit(allowWrapping ? nil : 1)
+                .fixedSize(horizontal: !allowWrapping, vertical: allowWrapping)
         }
-        .buttonStyle(.plain)
-        .disabled(!canFormatScript)
-        .opacity(canFormatScript ? 1 : 0.45)
-        .keyboardShortcut("f", modifiers: [.command, .shift])
-        .accessibilityLabel(editorHasSelection ? "Format Selection for Teleprompter" : "Format for Teleprompter")
-        .accessibilityIdentifier("formatForTeleprompterButton")
+        .padding(.horizontal, compact ? 10 : 12)
+        .padding(.vertical, allowWrapping ? 8 : 0)
+        .frame(minWidth: 44, minHeight: 44)
+        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+
+        if model.geminiEnabled {
+            Menu {
+                Button {
+                    triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
+                } label: {
+                    Label(
+                        editorHasSelection ? "Format Selection for Teleprompter" : "Format for Teleprompter",
+                        systemImage: "wand.and.stars"
+                    )
+                }
+                .disabled(!canFormatScript)
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+                Divider()
+                Button {
+                    activeAICopilotAction = .draftFromBrief
+                } label: {
+                    Label("Draft Script from Brief…", systemImage: "sparkles.rectangle.stack")
+                }
+                Button {
+                    activeAICopilotAction = .tightenToBudget
+                } label: {
+                    Label("Tighten to Target Runtime…", systemImage: "scissors")
+                }
+                .disabled(!canFormatScript)
+                Button {
+                    activeAICopilotAction = .insertStageCues
+                } label: {
+                    Label("Insert Breathing & Stage Cues…", systemImage: "text.badge.plus")
+                }
+                .disabled(!canFormatScript)
+                Button {
+                    activeAICopilotAction = .shortsCutdown
+                } label: {
+                    Label("Adapt as 60s Shorts Cutdown…", systemImage: "rectangle.portrait.and.arrow.right")
+                }
+                .disabled(!canFormatScript)
+                Button {
+                    activeAICopilotAction = .translateSpoken
+                } label: {
+                    Label("Translate for Teleprompter…", systemImage: "globe")
+                }
+                .disabled(!canFormatScript)
+            } label: {
+                buttonLabel
+            }
+            .accessibilityLabel("Format and Gemini AI script actions")
+            .accessibilityIdentifier("formatForTeleprompterButton")
+        } else {
+            Button {
+                triggerFormatForTeleprompter(explicitSelection: capturedSelectionRange)
+            } label: {
+                buttonLabel
+            }
+            .buttonStyle(.plain)
+            .disabled(!canFormatScript)
+            .opacity(canFormatScript ? 1 : 0.45)
+            .keyboardShortcut("f", modifiers: [.command, .shift])
+            .accessibilityLabel(editorHasSelection ? "Format Selection for Teleprompter" : "Format for Teleprompter")
+            .accessibilityIdentifier("formatForTeleprompterButton")
+        }
     }
 
     private func scheduleSpeakabilityAnalysis(for text: String, immediate: Bool) {
@@ -2674,7 +3130,8 @@ struct RootView: View {
               !model.isShowingOnboarding,
               !model.isShowingStudioRemote,
               !model.isShowingSession,
-              !isShowingExpandedScriptEditor else { return }
+              !isShowingExpandedScriptEditor,
+              !hasActiveAISheet else { return }
         tableRead.stop()
         inspectedDiagnostic = nil
         speakabilityFormatRequest = SpeakabilityFormatCommand(
@@ -2708,6 +3165,7 @@ struct RootView: View {
         }
 
         formatUndoTask?.cancel()
+        aiUndoSnapshot = nil
         lastFormattedScript = model.script
         formatUndoCanUndo = result.didChange && canUndo
         formatUndoSummary = summary
@@ -2717,9 +3175,34 @@ struct RootView: View {
             formatUndoSummary = nil
             formatUndoCanUndo = false
             lastFormattedScript = nil
+            aiUndoSnapshot = nil
             formatUndoTask = nil
         }
         scheduleSpeakabilityAnalysis(for: model.script, immediate: true)
+    }
+
+    private func presentAIUndoBanner(
+        scriptID: UUID,
+        pageIndex: Int,
+        previousText: String,
+        appliedText: String,
+        actionTitle: String
+    ) {
+        formatUndoTask?.cancel()
+        aiUndoSnapshot = (scriptID: scriptID, pageIndex: pageIndex, previousText: previousText)
+        lastFormattedScript = appliedText
+        formatUndoCanUndo = true
+        formatUndoSummary = "Applied \(actionTitle)"
+        formatUndoTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(6_000))
+            guard !Task.isCancelled else { return }
+            formatUndoSummary = nil
+            formatUndoCanUndo = false
+            lastFormattedScript = nil
+            aiUndoSnapshot = nil
+            formatUndoTask = nil
+        }
+        scheduleSpeakabilityAnalysis(for: appliedText, immediate: true)
     }
 
     private func dismissFormatUndoBanner() {
@@ -2728,6 +3211,7 @@ struct RootView: View {
         formatUndoSummary = nil
         formatUndoCanUndo = false
         lastFormattedScript = nil
+        aiUndoSnapshot = nil
     }
 
     private func matchingSiblingVariant(for suggestion: SpeechLanguageSuggestion) -> DanteScript? {

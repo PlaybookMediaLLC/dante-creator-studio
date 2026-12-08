@@ -228,7 +228,46 @@ export function PrivacyPage() {
             </li>
           </ul>
 
-          <h2>9. Contact</h2>
+          <h2>9. Optional Google Gemini AI Features (BYOK &amp; Hosted Proxy)</h2>
+          <p>
+            Dante’s AI studio capabilities (Script Copilot, Thumbnail Studio
+            Pro, Anti-Clickbait Titles, Post-Shoot Publish Pack, and optional
+            multimodal Copyright &amp; Brand Audits) are{' '}
+            <strong>disabled by default</strong>. Until you explicitly turn on{' '}
+            <strong>Settings → Connections → AI Assistant (Gemini)</strong>,
+            Dante makes zero AI network requests.
+          </p>
+          <ul>
+            <li>
+              <strong>Bring Your Own Key (BYOK):</strong> Your Gemini API key is
+              stored exclusively in your device’s Apple Keychain (
+              <code>kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly</code> —
+              never synced across devices) and sent directly from your device to
+              Google’s <code>generativelanguage.googleapis.com</code> over HTTPS
+              under Google’s Gemini API terms.
+            </li>
+            <li>
+              <strong>Optional Hosted Backend Proxy:</strong> If you opt into
+              Dante’s hosted proxy (<code>/api/v1/ai/*</code>), requests are
+              forwarded over HTTPS to Google Gemini without storing your
+              scripts, prompts, transcripts, or generated thumbnails on{' '}
+              {SITE.company} servers.
+            </li>
+            <li>
+              <strong>Explicit Visual Upload Opt-In:</strong> Reference photos
+              and thumbnails are included in multimodal AI requests only when
+              you explicitly enable <strong>Allow Visual Uploads</strong>.
+            </li>
+            <li>
+              <strong>On-Device Studio Tools:</strong> Platform format
+              conversion (AVFoundation + Apple Vision auto-reframe), Brand Kit
+              storage, deterministic Copyright/Brand preflight rules, and
+              Publish Bundle exports run strictly on-device without transmitting
+              API keys or credentials.
+            </li>
+          </ul>
+
+          <h2>10. Contact</h2>
           <p>
             Questions about privacy or data handling? Email{' '}
             <a href={`mailto:${SITE.supportEmail}`}>{SITE.supportEmail}</a>.

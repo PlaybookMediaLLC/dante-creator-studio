@@ -900,6 +900,15 @@ struct IOSRambleSheet: View {
                     Label("Apple Intelligence Tighten (On-Device)", systemImage: "sparkles")
                 }
             }
+
+            if model.geminiEnabled {
+                Button {
+                    isEditorFocused = false
+                    runGeminiTighten()
+                } label: {
+                    Label("Gemini AI Tighten (\(model.geminiProviderMode.shortLabel))", systemImage: "sparkles.rectangle.stack")
+                }
+            }
         } label: {
             HStack(spacing: 5) {
                 if isRefining {
@@ -1245,6 +1254,48 @@ struct IOSRambleSheet: View {
                 )
                 if !applied {
                     refinementError = "Apple Intelligence returned the same draft without shortening it."
+                }
+            } catch {
+                guard !Task.isCancelled, refinementGeneration == expectedGeneration else { return }
+                refinementError = error.localizedDescription
+            }
+        }
+    }
+
+    private func runGeminiTighten() {
+        session.commitManualEditsIfNeeded()
+        refinementTask?.cancel()
+        refinementGeneration &+= 1
+        let expectedGeneration = refinementGeneration
+        let draftSnapshot = session.editableText
+        let formatSnapshot = session.format
+        let optionsSnapshot = session.options
+        let geminiSnapshot = model.geminiSettingsSnapshot
+
+        isRefining = true
+        refinementError = nil
+
+        refinementTask = Task { @MainActor in
+            defer {
+                if refinementGeneration == expectedGeneration {
+                    isRefining = false
+                }
+            }
+            do {
+                let tightened = try await refinementService.tightenWithGemini(
+                    text: draftSnapshot,
+                    format: formatSnapshot,
+                    options: optionsSnapshot,
+                    snapshot: geminiSnapshot
+                )
+                guard !Task.isCancelled, refinementGeneration == expectedGeneration else { return }
+                let applied = session.applyRefinedScript(
+                    tightened,
+                    label: "Gemini AI Tighten",
+                    source: .gemini
+                )
+                if !applied {
+                    refinementError = "Gemini returned the same draft without shortening it."
                 }
             } catch {
                 guard !Task.isCancelled, refinementGeneration == expectedGeneration else { return }

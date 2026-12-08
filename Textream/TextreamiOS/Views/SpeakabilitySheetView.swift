@@ -14,6 +14,9 @@ struct SpeakabilitySheetView: View {
     let onSelectDiagnostic: (SpeakabilityDiagnostic) -> Void
     let onFormat: () -> Void
     let onOpenSettings: (() -> Void)?
+    var onRewriteHardLinesWithAI: (() -> Void)? = nil
+    var onExtractPronunciationsWithAI: (() -> Void)? = nil
+    var onCritiquePacingWithAI: (() -> Void)? = nil
 
     private var palette: DantePalette {
         DantePalette(colorScheme: colorScheme)
@@ -277,6 +280,52 @@ struct SpeakabilitySheetView: View {
             .disabled(isFormatDisabled)
             .opacity(isFormatDisabled ? 0.45 : 1)
             .accessibilityIdentifier("speakabilitySheetFormatButton")
+
+            if onRewriteHardLinesWithAI != nil || onExtractPronunciationsWithAI != nil || onCritiquePacingWithAI != nil {
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        if let onRewriteHardLinesWithAI {
+                            Button {
+                                dismiss()
+                                onRewriteHardLinesWithAI()
+                            } label: {
+                                Label("Rewrite Hard Lines", systemImage: "sparkles")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity, minHeight: 40)
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(isFormatDisabled)
+                            .accessibilityIdentifier("iosSpeakabilityAIRewriteButton")
+                        }
+                        if let onExtractPronunciationsWithAI {
+                            Button {
+                                dismiss()
+                                onExtractPronunciationsWithAI()
+                            } label: {
+                                Label("Pronunciations", systemImage: "character.phonetic")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity, minHeight: 40)
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(isFormatDisabled)
+                            .accessibilityIdentifier("iosSpeakabilityAIExtractPronunciationsButton")
+                        }
+                    }
+                    if let onCritiquePacingWithAI {
+                        Button {
+                            dismiss()
+                            onCritiquePacingWithAI()
+                        } label: {
+                            Label("Pre-Shoot Pacing Critique", systemImage: "metronome")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 40)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(isFormatDisabled)
+                        .accessibilityIdentifier("iosSpeakabilityAIPacingCritiqueButton")
+                    }
+                }
+            }
 
             Text("Preserves [stage cues] · Native Undo supported")
                 .font(.caption2)
