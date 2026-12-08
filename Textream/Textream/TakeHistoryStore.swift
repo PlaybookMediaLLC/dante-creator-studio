@@ -115,10 +115,11 @@ final class TakeHistoryStore {
     }
 
     func loadRecordOffMainActor(for id: UUID) async -> TakeTranscriptRecord? {
-        let storePersistence = self.persistence
+        let sidecarPersistence = persistence.sidecarPersistence
+        let key = PersistedTakeEntry.canonicalSidecarKey(for: id)
         let obsFilename = entries.first(where: { $0.id == id })?.obsOutputFilename
         let record = await Task.detached(priority: .userInitiated) {
-            storePersistence.loadRecord(for: id)
+            sidecarPersistence.load(for: key)
         }.value
         guard let record else { return nil }
         if let obsFilename, !obsFilename.isEmpty, record.obsOutputFilename != obsFilename {
