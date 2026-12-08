@@ -1041,6 +1041,10 @@
         "PackagingAIService.evaluateThumbnail",
         "PackagingAIService.generatePlatformTitles",
         "PackagingAIService.localizeThumbnailHeadlines",
+        "PublishPackAIService.generateYouTubeChapters",
+        "PublishPackAIService.generateDescriptionPack",
+        "PublishPackAIService.generatePolishedOrLocalizedCaptions",
+        "PublishPackAIService.generateSocialCaptions",
         "handleGeminiProxyStatus",
         "handleGeminiProxyForward"
       ],
@@ -1055,6 +1059,7 @@
         "Textream/Shared/AI/CreatorReferenceAssetStore.swift",
         "Textream/Shared/AI/ThumbnailCanvasDocument.swift",
         "Textream/Shared/AI/PackagingAIService.swift",
+        "Textream/Shared/AI/PublishPackAIService.swift",
         "web/src/server/geminiProxy.ts",
         "web/src/routes/api.v1.ai.status.ts",
         "web/src/routes/api.v1.ai.generate.ts",
@@ -1071,6 +1076,7 @@
         "Textream/Shared/AI/CreatorReferenceAssetStore.swift",
         "Textream/Shared/AI/ThumbnailCanvasDocument.swift",
         "Textream/Shared/AI/PackagingAIService.swift",
+        "Textream/Shared/AI/PublishPackAIService.swift",
         "Textream/Textream/Studio/Views/GeminiSettingsView.swift",
         "Textream/Textream/Studio/Views/AIScriptCopilotSheet.swift",
         "Textream/Textream/Studio/Views/AIPronunciationSuggestionsSheet.swift",
@@ -1078,11 +1084,13 @@
         "Textream/Textream/Studio/Views/AITitleGeneratorSheet.swift",
         "Textream/Textream/Studio/Views/ThumbnailStudioSheet.swift",
         "Textream/Textream/Studio/Views/ThumbnailStudioInspectorPanel.swift",
+        "Textream/Textream/Studio/Views/PublishPackSheet.swift",
         "Textream/TextreamiOS/Views/GeminiSettingsSectionIOS.swift",
         "Textream/TextreamiOS/Views/AIScriptCopilotSheetIOS.swift",
         "Textream/TextreamiOS/Views/AIPronunciationAndHooksSheetsIOS.swift",
         "Textream/TextreamiOS/Views/AITitleGeneratorSheetIOS.swift",
         "Textream/TextreamiOS/Views/ThumbnailStudioSheetIOS.swift",
+        "Textream/TextreamiOS/Views/PublishPackSheetIOS.swift",
         "web/src/server/geminiProxy.ts",
         "web/src/routes/api.v1.ai.status.ts",
         "web/src/routes/api.v1.ai.generate.ts",
@@ -1095,6 +1103,8 @@
         "Textream/Shared/PronunciationDictionary.swift",
         "Textream/Shared/ScriptPackaging.swift",
         "Textream/Shared/ScriptThumbnailStore.swift",
+        "Textream/Shared/TakeTimelineRecorder.swift",
+        "Textream/Shared/TakeExporters.swift",
         "Textream/Textream/NotchSettings.swift",
         "Textream/TextreamiOS/Models/AppModel.swift"
       ],
@@ -1114,9 +1124,11 @@
           "Textream/TextreamTests/GeminiFoundationTests.swift",
           "Textream/TextreamTests/ScriptAIServiceTests.swift",
           "Textream/TextreamTests/PackagingAIServiceTests.swift",
+          "Textream/TextreamTests/PublishPackAIServiceTests.swift",
           "Textream/TextreamiOSTests/GeminiFoundationIOSTests.swift",
           "Textream/TextreamiOSTests/ScriptAIServiceIOSTests.swift",
           "Textream/TextreamiOSTests/PackagingAIServiceIOSTests.swift",
+          "Textream/TextreamiOSTests/PublishPackAIServiceIOSTests.swift",
           "web/tests/geminiProxy.test.ts"
         ],
         "integration": [
@@ -1127,7 +1139,8 @@
           "web/tests/geminiProxy.test.ts",
           "Textream/TextreamTests/GeminiFoundationTests.swift",
           "Textream/TextreamTests/ScriptAIServiceTests.swift",
-          "Textream/TextreamTests/PackagingAIServiceTests.swift"
+          "Textream/TextreamTests/PackagingAIServiceTests.swift",
+          "Textream/TextreamTests/PublishPackAIServiceTests.swift"
         ],
         "e2e": [
           "web/tests/geminiProxy.test.ts"

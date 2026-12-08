@@ -308,6 +308,180 @@ nonisolated struct ThumbnailCandidate: Identifiable, Codable, Equatable, Hashabl
     }
 }
 
+// MARK: - Phase 4: Post-Shoot Publish Pack Models (Chapters, Descriptions, Captions & Social)
+
+nonisolated struct YouTubeChapter: Identifiable, Codable, Equatable, Hashable, Sendable {
+    let id: UUID
+    var startSeconds: Double
+    var title: String
+    var summary: String
+    var sourceWordIndex: Int?
+    var groundedInWordTimings: Bool
+
+    nonisolated init(
+        id: UUID = UUID(),
+        startSeconds: Double,
+        title: String,
+        summary: String = "",
+        sourceWordIndex: Int? = nil,
+        groundedInWordTimings: Bool = false
+    ) {
+        self.id = id
+        self.startSeconds = startSeconds.isFinite ? max(0, startSeconds) : 0
+        self.title = ScriptPackaging.sanitizeSingleLine(title, maxCharacters: 100, maxUTF8Bytes: 256)
+        self.summary = ScriptPackaging.sanitizeSingleLine(summary, maxCharacters: 220, maxUTF8Bytes: 640)
+        self.sourceWordIndex = sourceWordIndex.map { max(0, $0) }
+        self.groundedInWordTimings = groundedInWordTimings
+    }
+
+    nonisolated func formattedTimestamp(forceHours: Bool = false) -> String {
+        let total = max(0, Int(startSeconds.rounded(.down)))
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let seconds = total % 60
+        if forceHours || hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+        }
+        return String(format: "%02d:%02d", minutes, seconds)
+    }
+}
+
+nonisolated struct YouTubeChapterPack: Codable, Equatable, Hashable, Sendable {
+    var chapters: [YouTubeChapter]
+    var groundedInWordTimings: Bool
+    var meetsYouTubeRules: Bool
+    var validationNotes: [String]
+    var formattedCopyBlock: String
+    var generatedAt: Date
+
+    nonisolated init(
+        chapters: [YouTubeChapter],
+        groundedInWordTimings: Bool,
+        meetsYouTubeRules: Bool,
+        validationNotes: [String] = [],
+        formattedCopyBlock: String,
+        generatedAt: Date = Date()
+    ) {
+        self.chapters = Array(chapters.prefix(40))
+        self.groundedInWordTimings = groundedInWordTimings
+        self.meetsYouTubeRules = meetsYouTubeRules
+        self.validationNotes = Array(validationNotes.prefix(12))
+        self.formattedCopyBlock = formattedCopyBlock
+        self.generatedAt = generatedAt
+    }
+}
+
+nonisolated struct SourceReferenceLink: Identifiable, Codable, Equatable, Hashable, Sendable {
+    let id: UUID
+    var label: String
+    var urlString: String
+    /// `true` ONLY when deterministically matched against creator-supplied URLs or script text.
+    var verifiedLocal: Bool
+    var rationale: String
+
+    nonisolated init(
+        id: UUID = UUID(),
+        label: String,
+        urlString: String,
+        verifiedLocal: Bool,
+        rationale: String = ""
+    ) {
+        self.id = id
+        self.label = ScriptPackaging.sanitizeSingleLine(label, maxCharacters: 120, maxUTF8Bytes: 256)
+        self.urlString = ScriptPackaging.sanitizeSingleLine(urlString, maxCharacters: 512, maxUTF8Bytes: 1_024)
+        self.verifiedLocal = verifiedLocal
+        self.rationale = ScriptPackaging.sanitizeSingleLine(rationale, maxCharacters: 220, maxUTF8Bytes: 640)
+    }
+}
+
+nonisolated struct ScriptDescriptionPack: Codable, Equatable, Hashable, Sendable {
+    var shortSummary: String
+    var fullDescription: String
+    var keyTakeaways: [String]
+    var hashtags: [String]
+    var pinnedComment: String
+    var sourceReferences: [SourceReferenceLink]
+    var generatedAt: Date
+
+    nonisolated init(
+        shortSummary: String,
+        fullDescription: String,
+        keyTakeaways: [String] = [],
+        hashtags: [String] = [],
+        pinnedComment: String = "",
+        sourceReferences: [SourceReferenceLink] = [],
+        generatedAt: Date = Date()
+    ) {
+        self.shortSummary = ScriptPackaging.sanitizeSingleLine(shortSummary, maxCharacters: 320, maxUTF8Bytes: 1_024)
+        self.fullDescription = String(fullDescription.trimmingCharacters(in: .whitespacesAndNewlines).prefix(5_000))
+        self.keyTakeaways = keyTakeaways.prefix(8).map {
+            ScriptPackaging.sanitizeSingleLine($0, maxCharacters: 180, maxUTF8Bytes: 512)
+        }.filter { !$0.isEmpty }
+        self.hashtags = hashtags.prefix(15).map {
+            ScriptPackaging.sanitizeSingleLine($0, maxCharacters: 48, maxUTF8Bytes: 128)
+        }.filter { !$0.isEmpty }
+        self.pinnedComment = ScriptPackaging.sanitizeSingleLine(pinnedComment, maxCharacters: 400, maxUTF8Bytes: 1_024)
+        self.sourceReferences = Array(sourceReferences.prefix(16))
+        self.generatedAt = generatedAt
+    }
+}
+
+nonisolated struct LocalizedCaptionPack: Identifiable, Codable, Equatable, Hashable, Sendable {
+    let id: UUID
+    var localeIdentifier: String
+    var displayLanguage: String
+    var cueCount: Int
+    var srtContent: String
+    var vttContent: String
+    /// `true` when every cue preserved exact deterministic `CaptionExporter` start/end timecodes.
+    var timecodeLocked: Bool
+    var generatedAt: Date
+
+    nonisolated init(
+        id: UUID = UUID(),
+        localeIdentifier: String,
+        displayLanguage: String,
+        cueCount: Int,
+        srtContent: String,
+        vttContent: String,
+        timecodeLocked: Bool = true,
+        generatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.localeIdentifier = PronunciationEntryLimits.sanitizeLocale(localeIdentifier)
+        self.displayLanguage = ScriptPackaging.sanitizeSingleLine(displayLanguage, maxCharacters: 64, maxUTF8Bytes: 160)
+        self.cueCount = max(0, cueCount)
+        self.srtContent = srtContent
+        self.vttContent = vttContent
+        self.timecodeLocked = timecodeLocked
+        self.generatedAt = generatedAt
+    }
+}
+
+nonisolated struct SocialPostCaption: Identifiable, Codable, Equatable, Hashable, Sendable {
+    let id: UUID
+    var platform: PublishPlatform
+    var caption: String
+    var hashtags: [String]
+    var callToAction: String
+
+    nonisolated init(
+        id: UUID = UUID(),
+        platform: PublishPlatform,
+        caption: String,
+        hashtags: [String] = [],
+        callToAction: String = ""
+    ) {
+        self.id = id
+        self.platform = platform
+        self.caption = String(caption.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2_200))
+        self.hashtags = hashtags.prefix(12).map {
+            ScriptPackaging.sanitizeSingleLine($0, maxCharacters: 48, maxUTF8Bytes: 128)
+        }.filter { !$0.isEmpty }
+        self.callToAction = ScriptPackaging.sanitizeSingleLine(callToAction, maxCharacters: 180, maxUTF8Bytes: 512)
+    }
+}
+
 // MARK: - Approval & Sidecar Root Model (Forward-Compatible Through Phase 6)
 
 nonisolated enum PublishingAssetApprovalStatus: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
@@ -348,9 +522,11 @@ nonisolated struct PublishingApprovalState: Codable, Equatable, Hashable, Sendab
 }
 
 nonisolated struct ScriptPublishingBundle: Identifiable, Codable, Equatable, Sendable {
-    static let currentSchemaVersion = 1
+    static let currentSchemaVersion = 2
     static let maxThumbnailCandidates = 24
     static let maxPlatformTitles = 24
+    static let maxCaptionPacks = 12
+    static let maxSocialCaptions = 12
 
     var schemaVersion: Int = ScriptPublishingBundle.currentSchemaVersion
     var scriptID: UUID
@@ -362,9 +538,19 @@ nonisolated struct ScriptPublishingBundle: Identifiable, Codable, Equatable, Sen
     var thumbnailCandidates: [ThumbnailCandidate] = []
     var selectedThumbnailCandidateID: UUID? = nil
     var platformTitles: [PlatformTitleVariant] = []
+    var chapterPack: YouTubeChapterPack? = nil
+    var descriptionPack: ScriptDescriptionPack? = nil
+    var captionPacks: [LocalizedCaptionPack] = []
+    var socialCaptions: [SocialPostCaption] = []
     var approvalState: PublishingApprovalState = PublishingApprovalState()
 
     nonisolated var id: UUID { scriptID }
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion, scriptID, sourceTakeID, brandKitID, updatedAt
+        case referenceAssetIDs, thumbnailCandidates, selectedThumbnailCandidateID, platformTitles
+        case chapterPack, descriptionPack, captionPacks, socialCaptions, approvalState
+    }
 
     nonisolated init(
         scriptID: UUID,
@@ -375,6 +561,10 @@ nonisolated struct ScriptPublishingBundle: Identifiable, Codable, Equatable, Sen
         thumbnailCandidates: [ThumbnailCandidate] = [],
         selectedThumbnailCandidateID: UUID? = nil,
         platformTitles: [PlatformTitleVariant] = [],
+        chapterPack: YouTubeChapterPack? = nil,
+        descriptionPack: ScriptDescriptionPack? = nil,
+        captionPacks: [LocalizedCaptionPack] = [],
+        socialCaptions: [SocialPostCaption] = [],
         approvalState: PublishingApprovalState = PublishingApprovalState()
     ) {
         self.scriptID = scriptID
@@ -385,7 +575,29 @@ nonisolated struct ScriptPublishingBundle: Identifiable, Codable, Equatable, Sen
         self.thumbnailCandidates = Array(thumbnailCandidates.prefix(Self.maxThumbnailCandidates))
         self.selectedThumbnailCandidateID = selectedThumbnailCandidateID
         self.platformTitles = Array(platformTitles.prefix(Self.maxPlatformTitles))
+        self.chapterPack = chapterPack
+        self.descriptionPack = descriptionPack
+        self.captionPacks = Array(captionPacks.prefix(Self.maxCaptionPacks))
+        self.socialCaptions = Array(socialCaptions.prefix(Self.maxSocialCaptions))
         self.approvalState = approvalState
+    }
+
+    nonisolated init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        self.scriptID = try c.decode(UUID.self, forKey: .scriptID)
+        self.sourceTakeID = try c.decodeIfPresent(UUID.self, forKey: .sourceTakeID)
+        self.brandKitID = try c.decodeIfPresent(UUID.self, forKey: .brandKitID)
+        self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        self.referenceAssetIDs = Array((try c.decodeIfPresent([String].self, forKey: .referenceAssetIDs) ?? []).prefix(GeminiModelCatalog.maxReferenceImages))
+        self.thumbnailCandidates = Array((try c.decodeIfPresent([ThumbnailCandidate].self, forKey: .thumbnailCandidates) ?? []).prefix(Self.maxThumbnailCandidates))
+        self.selectedThumbnailCandidateID = try c.decodeIfPresent(UUID.self, forKey: .selectedThumbnailCandidateID)
+        self.platformTitles = Array((try c.decodeIfPresent([PlatformTitleVariant].self, forKey: .platformTitles) ?? []).prefix(Self.maxPlatformTitles))
+        self.chapterPack = try c.decodeIfPresent(YouTubeChapterPack.self, forKey: .chapterPack)
+        self.descriptionPack = try c.decodeIfPresent(ScriptDescriptionPack.self, forKey: .descriptionPack)
+        self.captionPacks = Array((try c.decodeIfPresent([LocalizedCaptionPack].self, forKey: .captionPacks) ?? []).prefix(Self.maxCaptionPacks))
+        self.socialCaptions = Array((try c.decodeIfPresent([SocialPostCaption].self, forKey: .socialCaptions) ?? []).prefix(Self.maxSocialCaptions))
+        self.approvalState = try c.decodeIfPresent(PublishingApprovalState.self, forKey: .approvalState) ?? PublishingApprovalState()
     }
 
     nonisolated var selectedCandidate: ThumbnailCandidate? {
@@ -403,7 +615,11 @@ nonisolated struct ScriptPublishingBundle: Identifiable, Codable, Equatable, Sen
             scriptText,
             winningTitle,
             selectedCandidate?.assetID ?? "",
-            platformTitles.map { "\($0.platform.rawValue):\($0.title)" }.joined(separator: "|")
+            platformTitles.map { "\($0.platform.rawValue):\($0.title)" }.joined(separator: "|"),
+            chapterPack?.formattedCopyBlock ?? "",
+            descriptionPack?.fullDescription ?? "",
+            captionPacks.map { "\($0.localeIdentifier):\($0.cueCount):\($0.srtContent)" }.joined(separator: "|"),
+            socialCaptions.map { "\($0.platform.rawValue):\($0.caption)" }.joined(separator: "|")
         ].joined(separator: "\u{1F}")
         let data = Data(joined.utf8)
         #if canImport(CryptoKit)

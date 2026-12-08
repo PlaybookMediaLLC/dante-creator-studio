@@ -93,6 +93,7 @@ struct ContentView: View {
     @State private var showAIPacingCritique = false
     @State private var showAITitleGenerator = false
     @State private var showThumbnailStudio = false
+    @State private var showPublishPack = false
     @State private var urlImportInitialString = ""
     @State private var urlImportInitialFolderID: UUID? = nil
     @State private var urlImportSessionID = UUID()
@@ -222,6 +223,7 @@ struct ContentView: View {
             || showAIPacingCritique
             || showAITitleGenerator
             || showThumbnailStudio
+            || showPublishPack
     }
 
     private var hasBlockingSheetPresented: Bool {
@@ -1371,6 +1373,36 @@ struct ContentView: View {
                 )
                 .preferredColorScheme(settings.appAppearance.colorScheme)
             }
+            .sheet(isPresented: $showPublishPack) {
+                let targetScriptID = library.selectedScriptID
+                let currentPackaging = library.activeScript?.packaging
+                let resolvedTake: TakeTranscriptRecord? = {
+                    if let live = service.lastTakeRecord, live.scriptID == targetScriptID {
+                        return live
+                    }
+                    if let entry = takeHistoryStore.entries.first(where: { $0.scriptID == targetScriptID }) {
+                        return takeHistoryStore.loadRecord(for: entry.id)
+                    }
+                    return nil
+                }()
+                let scopedTerms = library.pronunciationDictionary.activeEntries
+                    .filter { $0.scope == .personal || $0.scope == .project(targetScriptID) }
+                    .map(\.term)
+                PublishPackSheet(
+                    scriptID: targetScriptID,
+                    scriptText: service.pages.joined(separator: "\n\n"),
+                    workingTitle: currentPackaging?.chosenWorkingTitle ?? activeEditorTitle,
+                    viewerPromise: currentPackaging?.viewerPromise ?? "",
+                    latestTakeRecord: resolvedTake,
+                    targetWPM: activeTargetWPM,
+                    sourceLocaleIdentifier: effectiveSpeechLocaleIdentifier,
+                    pronunciationTerms: scopedTerms,
+                    thumbnailStore: library.thumbnailStore,
+                    snapshot: settings.geminiSettingsSnapshot,
+                    palette: palette
+                )
+                .preferredColorScheme(settings.appAppearance.colorScheme)
+            }
     }
 
     private func applyAIScriptRewriteWithUndo(
@@ -2493,7 +2525,10 @@ struct ContentView: View {
                         }
                     },
                     onFilmAnotherTake: { selectStudioStage(.film) },
-                    onEditScript: { selectStudioStage(.write) }
+                    onEditScript: { selectStudioStage(.write) },
+                    onOpenPublishPack: settings.geminiSettingsSnapshot.isEnabled ? {
+                        showPublishPack = true
+                    } : nil
                 )
             }
         }
