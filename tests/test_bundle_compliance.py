@@ -406,19 +406,43 @@ class BundleComplianceTests(unittest.TestCase):
             self.assertEqual(res_unsigned.warnings, [])
             self.assertNotIn("embedded_codesign_entitlements", res_unsigned.checks_run)
 
+        real_which = shutil.which
+        real_run = subprocess.run
+
+        def _mock_codesign(proc: mock.Mock) -> tuple[mock.MagicMock, mock.MagicMock]:
+            def _which(name: str, *args: object, **kwargs: object) -> str | None:
+                if name in {"codesign", "otool"}:
+                    return f"/usr/bin/{name}"
+                return real_which(name, *args, **kwargs)  # type: ignore[arg-type]
+
+            def _run(cmd: list[str], *args: object, **kwargs: object) -> object:
+                if cmd and Path(cmd[0]).name == "codesign":
+                    return proc
+                if cmd and Path(cmd[0]).name == "otool":
+                    return mock.Mock(returncode=0, stdout="", stderr="")
+                if cmd and Path(cmd[0]).name == "file":
+                    target = str(cmd[-1])
+                    if target.endswith("/Contents/MacOS/Dante"):
+                        return mock.Mock(returncode=0, stdout="Mach-O universal binary", stderr="")
+                    return mock.Mock(returncode=0, stdout="ASCII text", stderr="")
+                return real_run(cmd, *args, **kwargs)  # type: ignore[call-overload]
+
+            return mock.MagicMock(side_effect=_which), mock.MagicMock(side_effect=_run)
+
         # With --require-signed on darwin, missing/empty codesign entitlements MUST fail closed.
         empty_proc = mock.Mock(returncode=1, stdout=b"", stderr=b"code object is not signed")
+        which_fn, run_fn = _mock_codesign(empty_proc)
         with (
             mock.patch.object(vbc.sys, "platform", "darwin"),
-            mock.patch.object(vbc.shutil, "which", return_value="/usr/bin/codesign"),
-            mock.patch.object(vbc.subprocess, "run", return_value=empty_proc),
+            mock.patch.object(vbc.shutil, "which", which_fn),
+            mock.patch.object(vbc.subprocess, "run", run_fn),
         ):
             res_missing_sig = vbc.verify_bundle(app, platform="macos", require_signed=True)
             self.assertFalse(res_missing_sig.passed)
             self.assertIn("embedded_codesign_entitlements", res_missing_sig.checks_run)
             self.assertTrue(any("--require-signed" in e for e in res_missing_sig.errors), res_missing_sig.errors)
 
-        # With --require-signed on darwin, forbidden embedded entitlement or missing app-sandbox fails closed.
+        # With --require-signed --app-store on darwin, forbidden embedded entitlement or missing app-sandbox fails closed.
         bad_plist = plistlib.dumps(
             {
                 "com.apple.security.app-sandbox": False,
@@ -426,28 +450,64 @@ class BundleComplianceTests(unittest.TestCase):
             }
         )
         bad_proc = mock.Mock(returncode=0, stdout=bad_plist, stderr=b"")
+        which_fn, run_fn = _mock_codesign(bad_proc)
         with (
             mock.patch.object(vbc.sys, "platform", "darwin"),
-            mock.patch.object(vbc.shutil, "which", return_value="/usr/bin/codesign"),
-            mock.patch.object(vbc.subprocess, "run", return_value=bad_proc),
+            mock.patch.object(vbc.shutil, "which", which_fn),
+            mock.patch.object(vbc.subprocess, "run", run_fn),
         ):
-            res_bad_sig = vbc.verify_bundle(app, platform="macos", require_signed=True)
+            res_bad_sig = vbc.verify_bundle(app, platform="macos", app_store=True, require_signed=True)
             self.assertFalse(res_bad_sig.passed)
             joined = "\n".join(res_bad_sig.errors)
             self.assertIn("com.apple.security.cs.allow-jit", joined)
             self.assertIn("com.apple.security.app-sandbox", joined)
 
-        # Clean signed entitlements plist passes with zero warnings.
+        # Signed Mac App Store bundle with app-sandbox = true passes with zero warnings.
         good_plist = plistlib.dumps({"com.apple.security.app-sandbox": True})
         good_proc = mock.Mock(returncode=0, stdout=good_plist, stderr=b"")
+        which_fn, run_fn = _mock_codesign(good_proc)
         with (
             mock.patch.object(vbc.sys, "platform", "darwin"),
-            mock.patch.object(vbc.shutil, "which", return_value="/usr/bin/codesign"),
-            mock.patch.object(vbc.subprocess, "run", return_value=good_proc),
+            mock.patch.object(vbc.shutil, "which", which_fn),
+            mock.patch.object(vbc.subprocess, "run", run_fn),
         ):
-            res_good_sig = vbc.verify_bundle(app, platform="macos", require_signed=True)
+            res_good_sig = vbc.verify_bundle(app, platform="macos", app_store=True, require_signed=True)
             self.assertTrue(res_good_sig.passed, res_good_sig.errors)
             self.assertEqual(res_good_sig.warnings, [])
+
+        # Signed Developer ID bundle (app_store=False) using real Textream-DeveloperID.entitlements passes without app-sandbox.
+        dev_id_entitlements = (ROOT / "Textream" / "Textream" / "Textream-DeveloperID.entitlements").read_bytes()
+        dev_id_proc = mock.Mock(returncode=0, stdout=dev_id_entitlements, stderr=b"")
+        which_fn, run_fn = _mock_codesign(dev_id_proc)
+        with (
+            mock.patch.object(vbc.sys, "platform", "darwin"),
+            mock.patch.object(vbc.shutil, "which", which_fn),
+            mock.patch.object(vbc.subprocess, "run", run_fn),
+        ):
+            res_dev_id = vbc.verify_bundle(app, platform="macos", app_store=False, require_signed=True)
+            self.assertTrue(res_dev_id.passed, res_dev_id.errors)
+            self.assertEqual(res_dev_id.warnings, [])
+
+        # Signed Developer ID bundle still fails closed if a forbidden entitlement (allow-jit) is embedded.
+        dev_id_bad_plist = plistlib.dumps(
+            {
+                "com.apple.security.device.audio-input": True,
+                "com.apple.security.cs.allow-jit": True,
+            }
+        )
+        dev_id_bad_proc = mock.Mock(returncode=0, stdout=dev_id_bad_plist, stderr=b"")
+        which_fn, run_fn = _mock_codesign(dev_id_bad_proc)
+        with (
+            mock.patch.object(vbc.sys, "platform", "darwin"),
+            mock.patch.object(vbc.shutil, "which", which_fn),
+            mock.patch.object(vbc.subprocess, "run", run_fn),
+        ):
+            res_dev_id_bad = vbc.verify_bundle(app, platform="macos", app_store=False, require_signed=True)
+            self.assertFalse(res_dev_id_bad.passed)
+            self.assertTrue(
+                any("com.apple.security.cs.allow-jit" in e for e in res_dev_id_bad.errors),
+                res_dev_id_bad.errors,
+            )
 
 
 if __name__ == "__main__":

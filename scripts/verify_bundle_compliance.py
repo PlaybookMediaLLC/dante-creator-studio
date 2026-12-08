@@ -403,8 +403,8 @@ def verify_embedded_codesign_entitlements(
             enabled = val is True or (not isinstance(val, bool) and bool(val))
             if enabled:
                 errors.append(f"Forbidden embedded codesign entitlement enabled on signed bundle: '{key}'")
-    if platform == "macos" and data.get("com.apple.security.app-sandbox") is not True:
-        errors.append("Signed macOS bundle must embed 'com.apple.security.app-sandbox = true'.")
+    if app_store and platform == "macos" and data.get("com.apple.security.app-sandbox") is not True:
+        errors.append("Signed Mac App Store bundle must embed 'com.apple.security.app-sandbox = true'.")
     return errors, warnings
 
 
