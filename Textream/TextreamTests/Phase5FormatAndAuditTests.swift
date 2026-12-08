@@ -262,7 +262,7 @@ final class Phase5FormatAndAuditTests: XCTestCase {
         )
         XCTAssertFalse(noUploadCopyright.usedMultimodalReview)
         XCTAssertEqual(noUploadCopyrightTransport.requestCount, 1)
-        let noUploadCopyrightBody = String(data: noUploadCopyrightTransport.capturedRequests[0].body, encoding: .utf8) ?? ""
+        let noUploadCopyrightBody = String(data: noUploadCopyrightTransport.capturedRequests[0].body ?? Data(), encoding: .utf8) ?? ""
         XCTAssertFalse(noUploadCopyrightBody.contains("inlineData"))
 
         let (noUploadBrandService, noUploadBrandTransport) = makeService { _ in try Self.geminiTextResponse(brandJSON) }
@@ -275,7 +275,7 @@ final class Phase5FormatAndAuditTests: XCTestCase {
         )
         XCTAssertFalse(noUploadBrand.usedVisualMultimodalAudit)
         XCTAssertEqual(noUploadBrandTransport.requestCount, 1)
-        let noUploadBrandBody = String(data: noUploadBrandTransport.capturedRequests[0].body, encoding: .utf8) ?? ""
+        let noUploadBrandBody = String(data: noUploadBrandTransport.capturedRequests[0].body ?? Data(), encoding: .utf8) ?? ""
         XCTAssertFalse(noUploadBrandBody.contains("inlineData"))
 
         // allowMediaUpload == true -> inlineData IS attached
@@ -288,7 +288,7 @@ final class Phase5FormatAndAuditTests: XCTestCase {
             snapshot: enabledSnapshot
         )
         XCTAssertTrue(uploadBrand.usedVisualMultimodalAudit)
-        let uploadBrandBody = String(data: uploadBrandTransport.capturedRequests[0].body, encoding: .utf8) ?? ""
+        let uploadBrandBody = String(data: uploadBrandTransport.capturedRequests[0].body ?? Data(), encoding: .utf8) ?? ""
         XCTAssertTrue(uploadBrandBody.contains("inlineData"))
     }
 

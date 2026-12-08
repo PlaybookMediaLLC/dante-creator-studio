@@ -364,18 +364,19 @@ nonisolated enum StudioMediaConverter {
                 throw StudioMediaConversionError.exportFailed(error.localizedDescription)
             }
         } else {
-            session.outputURL = outputURL
-            session.outputFileType = fileType
+            nonisolated(unsafe) let exportSession = session
+            exportSession.outputURL = outputURL
+            exportSession.outputFileType = fileType
             await withTaskCancellationHandler {
-                await session.export()
+                await exportSession.export()
             } onCancel: {
-                session.cancelExport()
+                exportSession.cancelExport()
             }
-            if Task.isCancelled || session.status == .cancelled {
+            if Task.isCancelled || exportSession.status == .cancelled {
                 throw CancellationError()
             }
-            guard session.status == .completed else {
-                throw StudioMediaConversionError.exportFailed(session.error?.localizedDescription ?? "Media export failed")
+            guard exportSession.status == .completed else {
+                throw StudioMediaConversionError.exportFailed(exportSession.error?.localizedDescription ?? "Media export failed")
             }
         }
     }
