@@ -568,9 +568,15 @@ struct FormatAndAuditSheet: View {
 
     private func brandMiniPillar(_ title: String, score: Int) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Text(title).font(.system(size: 10.5)).foregroundStyle(palette.textSecondary)
-                Text("\(score)").font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(palette.textPrimary)
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text("\(score)")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(palette.textPrimary)
             }
             DanteStudioThinProgressBar(
                 progress: Double(score) / 100.0,
@@ -578,8 +584,8 @@ struct FormatAndAuditSheet: View {
                 palette: palette,
                 height: 4
             )
-            .frame(width: 84)
         }
+        .frame(width: 94)
     }
 
     private func severityColor(_ severity: AuditSeverity) -> Color {

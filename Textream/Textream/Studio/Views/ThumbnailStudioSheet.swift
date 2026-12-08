@@ -239,14 +239,16 @@ struct ThumbnailStudioSheet: View {
 
     private var referenceAssetsRail: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Personal Refs")
+            HStack(spacing: 6) {
+                Text("References")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
                 Text("\(selectedReferenceAssetIDs.count)/\(GeminiModelCatalog.maxReferenceImages)")
                     .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(palette.textTertiary)
-                Spacer()
+                    .lineLimit(1)
+                Spacer(minLength: 4)
                 DanteStudioButton(
                     "Add",
                     icon: "plus",
@@ -256,6 +258,7 @@ struct ThumbnailStudioSheet: View {
                 ) {
                     uploadReferenceImage()
                 }
+                .fixedSize()
                 .help("Upload personal headshot, prop, or brand logo reference")
             }
 

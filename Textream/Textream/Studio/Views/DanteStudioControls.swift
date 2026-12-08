@@ -182,18 +182,19 @@ struct DanteStudioMenuPill<Option: Hashable & Identifiable>: View {
             }
             .padding(.horizontal, compact ? 8.5 : 11)
             .padding(.vertical, compact ? 5 : 6.5)
-            .background(
-                (isHovered ? palette.surfaceHover : (palette.isDark ? palette.elevatedSurface : palette.surface)),
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(isHovered ? palette.borderStrong : palette.borderSubtle, lineWidth: 1)
-            )
+            .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
+        .background(
+            (isHovered ? palette.surfaceHover : (palette.isDark ? palette.elevatedSurface : palette.surface)),
+            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(isHovered ? palette.borderStrong : palette.borderSubtle, lineWidth: 1)
+        )
         .onHover { hovering in isHovered = hovering }
     }
 }
@@ -337,7 +338,8 @@ struct DanteStudioSheetHeader<Trailing: View>: View {
                 Text(subtitle)
                     .font(.system(size: 11.5))
                     .foregroundStyle(palette.textSecondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Spacer(minLength: 10)
