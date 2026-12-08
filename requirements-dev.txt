@@ -1,0 +1,6 @@
+# Pinned Python verification, static analysis, SMT & property-testing dependencies
+pyyaml==6.0.2
+z3-solver==5.5.0.0
+hypothesis==6.170.33
+ruff==0.17.5
+mypy==2.4.1

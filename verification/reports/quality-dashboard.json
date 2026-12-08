@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "generated_at_utc": "2026-12-07T19:50:44.955589+00:00",
-  "total_generation_duration_s": 230.41,
+  "generated_at_utc": "2026-12-08T13:51:20.754926+00:00",
+  "total_generation_duration_s": 37.73,
   "posture_summary": {
     "registered_golden_paths": 12,
     "protected_golden_paths": 12,
@@ -13,8 +13,8 @@
     "architectural_violations": 0,
     "verification_integrity_violations": 0,
     "unprotected_critical_files": [],
-    "dependency_graph_nodes": 162,
-    "dependency_graph_edges": 481,
+    "dependency_graph_nodes": 166,
+    "dependency_graph_edges": 493,
     "change_impact_analysis_accuracy_percent": 100.0,
     "flaky_tests_detected": null,
     "performance_budget_violations": null,
@@ -23,7 +23,7 @@
   "measured_guarantees": {
     "static_guardrails": {
       "passed": true,
-      "duration_s": 8.28,
+      "duration_s": 11.13,
       "errors": 0
     },
     "golden_path_registry": {
@@ -33,19 +33,19 @@
     },
     "architecture_rules": {
       "passed": true,
-      "duration_s": 0.1,
+      "duration_s": 0.3,
       "errors": 0
     },
     "verification_integrity": {
       "passed": true,
-      "duration_s": 0.31,
+      "duration_s": 1.39,
       "errors": 0
     },
     "formal_tlc_verification": {
       "executed": true,
       "passed": true,
-      "duration_s": 7.38,
-      "spec_count": 4,
+      "duration_s": 22.02,
+      "spec_count": 8,
       "specs": [
         {
           "id": "SPEC-APPCAST-CACHE",
@@ -54,14 +54,14 @@
           "states_generated": 174,
           "distinct_states": 53,
           "min_distinct_states": 40,
-          "normalized_hash": "de614efa1b4fa07141f6dac735b957d6abf9d632933ad12b2be46f54aab85d51",
+          "normalized_hash": "7960ed2291ff8e843e9240bab88ca3ddab1943125221cb45e622257c642711b6",
           "buggy_models": [
             {
               "tla_file": "verification/specs/tla/AppcastProxyCache_Buggy.tla",
               "expected_violated_invariant": "BoundedConcurrentUpstreamFetches",
               "counterexample_detected": true,
               "returncode": 12,
-              "distinct_states": 5,
+              "distinct_states": 8,
               "violated_invariants": [
                 "BoundedConcurrentUpstreamFetches"
               ]
@@ -72,17 +72,17 @@
           "id": "SPEC-DIRECTOR-AUTH",
           "tla_file": "verification/specs/tla/DirectorAuthAndSession.tla",
           "passed": true,
-          "states_generated": 2568,
+          "states_generated": 568,
           "distinct_states": 328,
           "min_distinct_states": 250,
-          "normalized_hash": "dd1b1d7b2a7718576aac4accea2bd9631bacf5a7be6577d89882a20496110b7d",
+          "normalized_hash": "bad5aba78b367ef090fdfcf1d14c54b6e81cdc7d0c54d9a9a0f736f29087c02f",
           "buggy_models": [
             {
               "tla_file": "verification/specs/tla/DirectorAuthAndSession_Buggy.tla",
               "expected_violated_invariant": "NoWebSessionWhenHTTPDisabled",
               "counterexample_detected": true,
               "returncode": 12,
-              "distinct_states": 11,
+              "distinct_states": 21,
               "violated_invariants": [
                 "NoWebSessionWhenHTTPDisabled"
               ]
@@ -96,14 +96,14 @@
           "states_generated": 58,
           "distinct_states": 15,
           "min_distinct_states": 10,
-          "normalized_hash": "e6281524bffeb55321506e040a0c82d91032d7944be56beebee6173dafff2623",
+          "normalized_hash": "9bda0106da5ea9ecb3dc5bb1813f03848fce1c06423bed0a80454aa63afc6c20",
           "buggy_models": [
             {
               "tla_file": "verification/specs/tla/OBSSyncStateMachine_Buggy.tla",
               "expected_violated_invariant": "NoDuplicateOBSStart",
               "counterexample_detected": true,
               "returncode": 12,
-              "distinct_states": 4,
+              "distinct_states": 14,
               "violated_invariants": [
                 "NoDuplicateOBSStart"
               ]
@@ -117,16 +117,100 @@
           "states_generated": 24865,
           "distinct_states": 3136,
           "min_distinct_states": 2000,
-          "normalized_hash": "696e67641415dcbfc6941c6ab0242ab1d7cc21fb88ec803b29453e996622dab2",
+          "normalized_hash": "2f9ab2f5d0db722d8bedc803469abf772acb39f782f8ea6b5e551ed05c40a7cc",
           "buggy_models": [
             {
               "tla_file": "verification/specs/tla/ScriptTrashAndSync_Buggy.tla",
               "expected_violated_invariant": "NoStaleResurrection",
               "counterexample_detected": true,
               "returncode": 12,
-              "distinct_states": 4,
+              "distinct_states": 297,
               "violated_invariants": [
                 "NoStaleResurrection"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "SPEC-LOCAL-FILE-SYNC",
+          "tla_file": "verification/specs/tla/LocalFileSync.tla",
+          "passed": true,
+          "states_generated": 727,
+          "distinct_states": 204,
+          "min_distinct_states": 50,
+          "normalized_hash": "033510f138e3134998fda384e9939c406de0dc58736d66d6129d7c5d6ecb2c09",
+          "buggy_models": [
+            {
+              "tla_file": "verification/specs/tla/LocalFileSync_Buggy.tla",
+              "expected_violated_invariant": "NoRemoteWriteBack",
+              "counterexample_detected": true,
+              "returncode": 12,
+              "distinct_states": 15,
+              "violated_invariants": [
+                "NoRemoteWriteBack"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "SPEC-SPEECH-ARBITER",
+          "tla_file": "verification/specs/tla/SpeechResourceArbiter.tla",
+          "passed": true,
+          "states_generated": 31,
+          "distinct_states": 6,
+          "min_distinct_states": 6,
+          "normalized_hash": "9e53d9860c28255803b0428ba2e9a4f82811a42798c3f33b7a3e073424eb6264",
+          "buggy_models": [
+            {
+              "tla_file": "verification/specs/tla/SpeechResourceArbiter_Buggy.tla",
+              "expected_violated_invariant": "MutualExclusion",
+              "counterexample_detected": true,
+              "returncode": 12,
+              "distinct_states": 7,
+              "violated_invariants": [
+                "MutualExclusion"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "SPEC-MODEL-DOWNLOAD",
+          "tla_file": "verification/specs/tla/ModelDownloadLifecycle.tla",
+          "passed": true,
+          "states_generated": 10,
+          "distinct_states": 5,
+          "min_distinct_states": 5,
+          "normalized_hash": "15f1707df1064a295c91b8755982f308f34ca6e6d561c9fe4964efec7ddf8fe1",
+          "buggy_models": [
+            {
+              "tla_file": "verification/specs/tla/ModelDownloadLifecycle_Buggy.tla",
+              "expected_violated_invariant": "InstallRequiresSHA256",
+              "counterexample_detected": true,
+              "returncode": 12,
+              "distinct_states": 5,
+              "violated_invariants": [
+                "InstallRequiresSHA256"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "SPEC-TAKE-PERSISTENCE",
+          "tla_file": "verification/specs/tla/TakePersistenceCrashSafety.tla",
+          "passed": true,
+          "states_generated": 37,
+          "distinct_states": 20,
+          "min_distinct_states": 15,
+          "normalized_hash": "41ec97ebb1f9d319343a7ecafe00cfd01d37f598a34efbce44d094e4a66ef41a",
+          "buggy_models": [
+            {
+              "tla_file": "verification/specs/tla/TakePersistenceCrashSafety_Buggy.tla",
+              "expected_violated_invariant": "NoDanglingIndexEntry",
+              "counterexample_detected": true,
+              "returncode": 12,
+              "distinct_states": 5,
+              "violated_invariants": [
+                "NoDanglingIndexEntry"
               ]
             }
           ]
@@ -134,39 +218,8 @@
       ]
     },
     "mutation_testing": {
-      "executed": true,
-      "passed": true,
-      "duration_s": 213.53,
-      "overall_score_percent": 100.0,
-      "killed_mutants": 22,
-      "total_mutants": 22,
-      "surviving_mutants": 0,
-      "module_scores": {
-        "web_security_and_appcast": {
-          "total": 12,
-          "killed": 12,
-          "survived": 0,
-          "score_percent": 100.0,
-          "min_score_percent": 95.0,
-          "passed": true
-        },
-        "release_appcast_and_compliance": {
-          "total": 7,
-          "killed": 7,
-          "survived": 0,
-          "score_percent": 100.0,
-          "min_score_percent": 95.0,
-          "passed": true
-        },
-        "guardrails_enforcement": {
-          "total": 3,
-          "killed": 3,
-          "survived": 0,
-          "score_percent": 100.0,
-          "min_score_percent": 95.0,
-          "passed": true
-        }
-      }
+      "executed": false,
+      "note": "Run `cli.py dashboard --with-mutations` or `cli.py mutate` to measure live mutation scores."
     },
     "change_impact_probes": {
       "probes_passed": 4,
@@ -238,7 +291,7 @@
     }
   },
   "inferred_or_static_coverage": {
-    "swift_static_concurrency_and_purity_files_scanned": 280,
+    "swift_static_concurrency_and_purity_files_scanned": 292,
     "macos_ci_verified_golden_paths": [
       "GP-01",
       "GP-03",
@@ -248,7 +301,7 @@
     "note": "macOS/iOS native Swift runtime tests (`TextreamTests`, `TextreamiOSTests`, `benchmarks/speech-tracking -check`) are enforced by GitHub Actions macos-26 runners and cannot execute natively on Linux."
   },
   "unverified_and_unresolved_gaps": {
-    "fixed_audit_risks_count": 8,
+    "fixed_audit_risks_count": 9,
     "open_risks_count": 11,
     "open_risks": [
       {
@@ -297,15 +350,6 @@
         "incident_id": null
       },
       {
-        "id": "RISK-014",
-        "severity": "high",
-        "golden_path": "GP-11",
-        "location": "Textream/Textream.xcodeproj/project.pbxproj:777",
-        "title": "Textream target AppStore configuration references Info.plist instead of Info-AppStore.plist",
-        "status": "open-macos-verified-followup",
-        "incident_id": null
-      },
-      {
         "id": "RISK-015",
         "severity": "medium",
         "golden_path": "GP-03",
@@ -348,6 +392,15 @@
         "location": "GitHub repository settings (outside Git)",
         "title": "Branch protection rules, required status checks, merge queues, and admin bypass controls require GitHub repository admin configuration",
         "status": "accepted-platform-limitation",
+        "incident_id": null
+      },
+      {
+        "id": "RISK-020",
+        "severity": "medium",
+        "golden_path": "GP-01",
+        "location": "tests/test_dictation.py",
+        "title": "Standalone swiftc dictation regression harness is missing newer HighlightingTextEditor dependencies (SectionFocusTargetResolver, SpeakabilityUTF16Range, SlashCommandDetector, StageCueParser) and fails compilation on macOS CI",
+        "status": "open-macos-verified-followup",
         "incident_id": null
       }
     ]

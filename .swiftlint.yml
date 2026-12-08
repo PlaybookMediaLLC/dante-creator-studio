@@ -1,0 +1,58 @@
+included:
+  - Textream/Shared
+  - Textream/SharedSynthesis
+  - Textream/Textream
+  - Textream/TextreamiOS
+  - Textream/Vendor/DanteSynthesisKit/Sources
+
+excluded:
+  - Textream/Vendor/TranscribeCpp
+  - Textream/Textream.xcodeproj
+  - .build
+
+disabled_rules:
+  - line_length
+  - file_length
+  - type_body_length
+  - function_body_length
+  - cyclomatic_complexity
+  - identifier_name
+  - trailing_comma
+  - opening_brace
+  - nesting
+
+opt_in_rules:
+  - force_unwrapping
+  - empty_count
+  - fatal_error_message
+  - discouraged_direct_init
+
+force_cast: error
+force_try: error
+
+custom_rules:
+  no_bare_uitextview_ios26:
+    included: "Textream/TextreamiOS/.*\\.swift"
+    name: "Route UITextView through makeTextKit1()"
+    regex: "\\bUITextView\\s*\\("
+    message: "iOS 26 TextKit 2 UITextView SIGSEGV (#144/#145): construct via makeTextKit1() instead of bare UITextView(...)."
+    severity: error
+
+  no_fluidaudio_in_shared:
+    included: "Textream/Shared/.*\\.swift"
+    name: "Zero FluidAudio/DanteSynthesisKit in Shared (ADR-014)"
+    regex: "^\\s*import\\s+(?:FluidAudio|DanteSynthesisKit)\\b"
+    message: "ADR-014 forbids importing FluidAudio or DanteSynthesisKit in Textream/Shared/."
+    severity: error
+
+  no_nonisolated_actor_extension:
+    name: "Invalid Swift 6 nonisolated extension"
+    regex: "^\\s*nonisolated\\s+extension\\b"
+    message: "Swift 6 rejects `nonisolated extension` (#133/#140); apply `nonisolated` per member instead."
+    severity: error
+
+  no_empty_catch:
+    name: "Prohibit silent empty catch blocks"
+    regex: "\\bcatch\\s*\\{\\s*\\}"
+    message: "Do not silently swallow errors in empty catch {} blocks; log via OSLog or propagate."
+    severity: warning

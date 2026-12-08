@@ -47,12 +47,14 @@ ALLOWED_CRITICALITIES: frozenset[str] = frozenset({"critical", "high", "medium"}
 
 def load_golden_paths(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
     path = repo_root / GOLDEN_PATHS_REL
-    return json.loads(path.read_text(encoding="utf-8"))
+    data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return data
 
 
 def load_invariants(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
     path = repo_root / INVARIANTS_REL
-    return json.loads(path.read_text(encoding="utf-8"))
+    data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return data
 
 
 def _resolve_adr_exists(repo_root: Path, adr_id: str) -> bool:
@@ -241,6 +243,40 @@ def validate_registries(repo_root: Path = REPO_ROOT) -> CheckOutcome:
         for gid in inv.get("golden_paths", []):
             if gid not in gp_ids:
                 errors.append(f"[ADR-004] {iid}: references unknown golden path `{gid}`.")
+
+    # Detect duplicate ADR numbering prefixes (e.g., two ADR-001-*.md files).
+    adr_dir = repo_root / "docs/adr"
+    if adr_dir.is_dir():
+        adr_by_id: dict[str, list[str]] = {}
+        for p in sorted(adr_dir.iterdir()):
+            if p.is_file() and p.suffix == ".md" and p.name.startswith("ADR-"):
+                parts = p.name.split("-", 2)
+                if len(parts) >= 2:
+                    aid = f"{parts[0]}-{parts[1]}"
+                    adr_by_id.setdefault(aid, []).append(p.name)
+        for aid, files in sorted(adr_by_id.items()):
+            if len(files) > 1:
+                errors.append(
+                    f"[ADR-002] Duplicate ADR numbering collision for `{aid}`: {files}. Renumber so every ADR ID is unique."
+                )
+
+    # Verify quality-dashboard.md includes every open risk tracked in risk-inventory.json.
+    risk_inv_path = repo_root / "verification/audit/risk-inventory.json"
+    dash_md_path = repo_root / "verification/reports/quality-dashboard.md"
+    if risk_inv_path.is_file() and dash_md_path.is_file():
+        try:
+            risk_doc = json.loads(risk_inv_path.read_text(encoding="utf-8"))
+            dash_text = dash_md_path.read_text(encoding="utf-8")
+            for risk in risk_doc.get("risks", []):
+                if risk.get("status") != "fixed":
+                    rid = str(risk.get("id", ""))
+                    if rid and rid not in dash_text:
+                        errors.append(
+                            f"[ADR-002] Open risk `{rid}` in `verification/audit/risk-inventory.json` is missing from "
+                            "`verification/reports/quality-dashboard.md`. Regenerate the quality dashboard."
+                        )
+        except Exception as exc:
+            errors.append(f"[ADR-002] Failed to cross-check risk-inventory.json against quality-dashboard.md: {exc}")
 
     # Detect unregistered critical implementations matching discovery globs.
     discovery_globs = gp_doc.get("critical_discovery_globs", [])

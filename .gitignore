@@ -53,8 +53,12 @@ artifacts/pr-evidence/
 __pycache__/
 *.py[cod]
 
-# Cloudflare Wrangler & Node caches
+# Cloudflare Wrangler, Node & mutation caches
 .wrangler/
 node_modules/
+*.xcuserdatad/
+.stryker-tmp/
+reports/mutation/
+
 
 

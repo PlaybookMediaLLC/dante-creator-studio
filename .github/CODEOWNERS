@@ -9,6 +9,7 @@
 /.github/workflows/ @PlaybookMediaLLC/maintainers
 /tooling/guardrails/ @PlaybookMediaLLC/maintainers
 /tooling/pr-video-evidence/ @PlaybookMediaLLC/maintainers
+/tooling/agent-evals/ @PlaybookMediaLLC/maintainers
 /verification/ @PlaybookMediaLLC/maintainers
 /docs/adr/ @PlaybookMediaLLC/maintainers
 /benchmarks/speech-tracking/run.go @PlaybookMediaLLC/maintainers

@@ -9,7 +9,7 @@ export const SITE = {
   releasesUrl: 'https://github.com/PlaybookMediaLLC/dante-creator-studio/releases',
   wikiUrl: 'https://github.com/PlaybookMediaLLC/dante-creator-studio/wiki',
   /** Fallback only — the live version comes from GitHub Releases at request time. */
-  defaultVersion: '1.9.4',
+  defaultVersion: '1.20.0',
   description:
     'Native, fast teleprompter for Mac with Smart Follow voice tracking, optional offline speech models, and marker and caption exports for Final Cut Pro, DaVinci Resolve, and Premiere Pro. Free. iPhone and iPad coming soon.',
   /** Mac-only wording for the SoftwareApplication JSON-LD record. */

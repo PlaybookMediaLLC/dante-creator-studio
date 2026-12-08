@@ -1,9 +1,13 @@
+import { writeFileSync } from 'node:fs'
+import fc from 'fast-check'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isPublicEntry, parseChangelog } from '../src/data/changelog'
 import { FALLBACK_RELEASE } from '../src/data/site'
 import { Route as AppcastRoute } from '../src/routes/appcast[.]xml'
 import {
+  type AppcastTraceEvent,
   _resetAppcastCacheForTests,
+  _setAppcastTraceSinkForTests,
   fetchSparkleAppcast,
   isAllowedAppcastUrl,
   isAllowedReleaseNotesUrl,
@@ -41,6 +45,7 @@ const VALID_APPCAST_XML = `<?xml version="1.0" encoding="UTF-8"?>
 afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
+  _setAppcastTraceSinkForTests(null)
   _resetAppcastCacheForTests()
   _resetReleaseCacheForTests()
 })
@@ -162,12 +167,18 @@ describe('GP-09 Appcast XML Security & Anti-Smuggling (INV-02, INC-003)', () => 
     )
     expect(validateAppcastXmlPayload(defaultNs)).toBe(false)
 
-    // 5. CDATA smuggling & <content:encoded>
+    // 5. CDATA smuggling (including benign CDATA inside non-description tags) & <content:encoded>
     const cdataPayload = VALID_APPCAST_XML.replace(
       '<title>Version 1.20.0</title>',
       '<title>Version 1.20.0</title><description><![CDATA[<script>alert(1)</script>]]></description>',
     )
     expect(validateAppcastXmlPayload(cdataPayload)).toBe(false)
+
+    const benignCdataTitle = VALID_APPCAST_XML.replace(
+      '<title>Version 1.20.0</title>',
+      '<title><![CDATA[Version 1.20.0]]></title>',
+    )
+    expect(validateAppcastXmlPayload(benignCdataTitle)).toBe(false)
 
     const contentEncoded = VALID_APPCAST_XML.replace(
       '<title>Version 1.20.0</title>',
@@ -474,3 +485,113 @@ describe('GP-10 Changelog Multi-Scope Filtering & Boundary Cases (INV-04, INC-00
     expect(parsed[0]!.sections).toEqual([{ heading: 'Bug Fixes', entries: ['macos: real creator fix'] }])
   })
 })
+
+describe('GP-09 fast-check Property-Based Security & Live TLA+ Trace Conformance', () => {
+  it('fast-check: rejects arbitrary non-https schemes, hostile hosts, credentials, ports, and traversals', () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom('http', 'ftp', 'javascript', 'data', 'ws', 'file'),
+        fc.constantFrom('evil.example', 'github.com.evil.com', '127.0.0.1', 'localhost', '169.254.169.254'),
+        fc.stringMatching(/^[a-z0-9_-]{1,16}$/),
+        fc.integer({ min: 1, max: 65535 }).filter((p) => p !== 443),
+        (scheme, badHost, slug, badPort) => {
+          const candidates = [
+            `${scheme}://github.com/PlaybookMediaLLC/dante-creator-studio/${slug}`,
+            `https://${badHost}/PlaybookMediaLLC/dante-creator-studio/${slug}`,
+            `https://github.com:${badPort}/PlaybookMediaLLC/dante-creator-studio/${slug}`,
+            `https://user:${slug}@github.com/PlaybookMediaLLC/dante-creator-studio/${slug}`,
+            `https://github.com/PlaybookMediaLLC/dante-creator-studio/../${slug}`,
+          ]
+          for (const url of candidates) {
+            expect(isAllowedGitHubDownloadUrl(url)).toBe(false)
+            expect(isAllowedAppcastUrl(url)).toBe(false)
+            expect(isAllowedReleaseNotesUrl(url)).toBe(false)
+          }
+        },
+      ),
+      { numRuns: 100, seed: 20261208 },
+    )
+  })
+
+  it('fast-check: fast-xml-parser rejects malformed, unclosed, or boolean-attribute XML payloads', () => {
+    fc.assert(
+      fc.property(fc.stringMatching(/^[a-z]{2,10}$/), (tag) => {
+        const unclosed = VALID_APPCAST_XML.replace(
+          '<title>Version 1.20.0</title>',
+          `<title>Version 1.20.0</title><${tag}>broken`,
+        )
+        const mismatched = VALID_APPCAST_XML.replace(
+          '<title>Version 1.20.0</title>',
+          `<title>Version 1.20.0</title><${tag}>broken</other_${tag}>`,
+        )
+        const booleanAttr = VALID_APPCAST_XML.replace(
+          '<item>',
+          `<item ${tag}>`,
+        )
+        expect(validateAppcastXmlPayload(unclosed)).toBe(false)
+        expect(validateAppcastXmlPayload(mismatched)).toBe(false)
+        expect(validateAppcastXmlPayload(booleanAttr)).toBe(false)
+      }),
+      { numRuns: 50, seed: 20261208 },
+    )
+  })
+
+  it('captures real appcast.ts runtime trace across randomized steps for AppcastProxyCache_Trace.tla', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-08T12:00:00Z'))
+    const captured: AppcastTraceEvent[] = []
+    _setAppcastTraceSinkForTests((ev) => {
+      captured.push(ev)
+    })
+
+    let mode: 'valid' | 'fail' = 'fail'
+    const fetchMock = vi.fn(async () => {
+      await Promise.resolve()
+      if (mode === 'valid') {
+        return new Response(VALID_APPCAST_XML, { status: 200 })
+      }
+      return new Response('err', { status: 500 })
+    })
+
+    // Sequence exercises StartUpstreamFetch, CoalesceInflight, CompleteFetchInvalidOrFailed,
+    // ServeBackoffUnavailable, CompleteFetchValid, ServeFreshCache, and ServeBackoffStale.
+    const tracePlan: Array<'burst_fail' | 'burst_valid' | 'wait_backoff' | 'wait_ttl'> = [
+      'burst_fail',
+      'burst_fail',
+      'wait_backoff',
+      'burst_valid',
+      'burst_fail',
+      'wait_ttl',
+      'burst_fail',
+      'burst_fail',
+      'wait_backoff',
+      'burst_valid',
+    ]
+
+    for (const op of tracePlan) {
+      if (op === 'wait_backoff') {
+        vi.advanceTimersByTime(65 * 1000)
+        continue
+      }
+      if (op === 'wait_ttl') {
+        vi.advanceTimersByTime(6 * 60 * 1000)
+        continue
+      }
+      mode = op === 'burst_valid' ? 'valid' : 'fail'
+      await Promise.all([
+        fetchSparkleAppcast(fetchMock as unknown as typeof fetch),
+        fetchSparkleAppcast(fetchMock as unknown as typeof fetch),
+      ])
+    }
+
+    expect(captured.length).toBeGreaterThanOrEqual(10)
+    expect(captured.every((ev) => ev.inflightCount <= 1)).toBe(true)
+    expect(captured.every((ev) => ev.cacheState === 'empty' || ev.cacheValidated)).toBe(true)
+
+    const outPath = process.env.DANTE_APPCAST_TRACE_OUT
+    if (outPath) {
+      writeFileSync(outPath, JSON.stringify(captured, null, 2), 'utf-8')
+    }
+  })
+})
+

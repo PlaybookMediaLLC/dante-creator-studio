@@ -1,6 +1,6 @@
 # Pillar 06 — On-Device Speech Synthesis, Rehearsal Studio & Delivery Intelligence
 
-[← Pillar 05: Distribution, Platform Expansion & Monetization](./05-distribution-platform-expansion-monetization.md) · [Deep Wiki Index](./README.md) · [ADR-001](../adr/ADR-001-fluidaudio-kokoro-tts.md) · [ADR-002](../adr/ADR-002-broader-fluidaudio-evaluation.md)
+[← Pillar 05: Distribution, Platform Expansion & Monetization](./05-distribution-platform-expansion-monetization.md) · [Deep Wiki Index](./README.md) · [ADR-014](../adr/ADR-014-fluidaudio-kokoro-tts.md) · [ADR-015](../adr/ADR-015-broader-fluidaudio-evaluation.md)
 
 ---
 
@@ -212,4 +212,4 @@ To measure whether Pillar 06 genuinely improves creator workflows **without** co
 | **27** | **Unified `ScriptQueue`, Crash-Safe `SynthesisJobQueue` & Streaming `Zip64ArchiveWriter`** | `ScriptQueue.swift`, `SynthesisJobQueue.swift`, `DanteSynthesisKit/DSP/Zip64ArchiveWriter.swift` | **Implemented** (`#104`) |
 | **28** | **Accessible `ListeningPlaylistController` with Resume Cursor & Capture Teardown** | `ListeningPlaylistController.swift` | **Implemented** *(iOS background audio mode deferred until UI surfaces)* (`#104`) |
 | **29** | **Rational `VideoTimebase`, DTD-Valid FCPXML v1.10 (`lane -1`/`-2`), DF EDL & `[AD:]` Stems** | `TakeExporters.swift`, `VoiceoverExporter.swift` | **Implemented** (`#105`) |
-| **30** | **5-Domain FluidAudio Benchmark Suite (`benchmarks/speech-synthesis/`) & ADR-002** | `benchmarks/speech-synthesis/run.go`, `docs/adr/ADR-002-broader-fluidaudio-evaluation.md` | **Implemented** (`#106`) |
+| **30** | **5-Domain FluidAudio Benchmark Suite (`benchmarks/speech-synthesis/`) & ADR-015** | `benchmarks/speech-synthesis/run.go`, `docs/adr/ADR-015-broader-fluidaudio-evaluation.md` | **Implemented** (`#106`) |

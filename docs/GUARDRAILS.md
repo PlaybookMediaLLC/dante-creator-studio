@@ -24,6 +24,17 @@ npm run guardrails:e2e
 
 # 6. Full local guardrail suite (all of the above + Python unit/compliance tests)
 npm run guardrails
+
+# 7. Golden Path protection, formal verification (TLA+ TLC + trace validation + Z3 SMT), mutation & evals
+npm run guardrails:context -- --files web/src/server/appcast.ts
+npm run guardrails:registry
+npm run guardrails:arch
+npm run guardrails:formal
+npm run guardrails:impact
+npm run guardrails:integrity
+npm run guardrails:mutate
+npm run guardrails:evals
+npm run guardrails:dashboard
 ```
 
 ---
@@ -32,21 +43,22 @@ npm run guardrails
 
 | Layer | Implementation | What It Blocks |
 | --- | --- | --- |
-| **Swift Concurrency & Crash Safety** | `tooling/guardrails/static_guardrails.py` + `budgets.json` | Zero **new** `@unchecked Sendable`, `try!`, `fatalError(`, `DispatchQueue.main.sync`, synchronous `Data(contentsOf: http...)`, or unguarded `import AppKit`/`UIKit` in `Textream/Shared/`. Legacy counts are ratcheted per file and can only shrink. |
-| **Security, Secrets & Workflow Injection** | `tooling/guardrails/static_guardrails.py` | Leaked API keys/tokens/PEM keys, `.env` or binary recordings committed to Git, unresolved merge conflict markers, catastrophic ReDoS regexes, invalid plists/entitlements/`PrivacyInfo.xcprivacy`, sandbox weakening, banned speech models, and GitHub Actions `${{ github.event.* }}` interpolation inside `run:` blocks. |
-| **Embedded LAN Web Servers (`BrowserServer` & `DirectorServer`)** | `static_guardrails.py` + `e2e_and_perf.py` | JS syntax errors (`node --check`), `eval()`/`new Function()`/unsafe `.innerHTML` XSS sinks, broken WebSocket auth/command protocols, and 50,000-word render or Smart Text Fit compute slowdowns. |
-| **Web Bundle & Asset Size Budgets** | `tooling/guardrails/web_budgets.py` + `budgets.json` | Accidental bundle bloat across client JS (raw & gzip), largest client JS chunk, CSS, Cloudflare Worker server JS, and `web/public/images/` weight. |
-| **Query, Caching & Algorithmic Scaling (Web)** | `web/tests/perf.test.ts` | Quadratic `O(N^2)` regressions in `parseChangelog()`, ReDoS/adversarial XML hangs in `validateAppcastXmlPayload()`, broken thundering-herd coalescing (100 concurrent callers -> 1 upstream fetch), and slow cache lookups. |
-| **Query, Indexing & Real-Time Speed (macOS & iOS Swift)** | `Textream/TextreamTests/PerformanceAndQueryGuardrailTests.swift`, `Textream/TextreamiOSTests/IOSGuardrailTests.swift` | Slow or non-linear `ScriptLibraryPersistence.filtered` queries across 500 scripts, slow 500x500 `DanteScript.merge`, slow 500-take `TakeHistoryPersistence` save/load or `TakeHistoryStore` indexed lookups, `PromptMatcher` >25ms p95 latency on 10k-word scripts, `SmartTextFitEngine` solver regressions, and slow SRT/VTT/FCPXML/EDL/CSV exports. |
-| **End-to-End Workflows (Web + Embedded + Native Swift)** | `tooling/guardrails/e2e_and_perf.py`, `EndToEndWorkflowGuardrailTests.swift`, `IOSGuardrailTests.swift` | Broken SSR routes, 404/301 redirect regressions, concurrent burst failures, console/page JS errors, broken images, horizontal overflow (desktop & mobile), Web Vitals regressions (DCL, Load, FCP, CLS, DOM nodes), broken interactive flows (Showcase, Theme persistence, Presets, Download modal, Navigation), DirectorServer live read-boundary/XSS flows, and full Swift script-to-export & corrupt-index recovery workflows. |
+| **Swift Concurrency, Crash Safety & `pbxproj`** | `tooling/guardrails/static_guardrails.py`, `.swiftlint.yml`, `budgets.json` | Zero **new** `@unchecked Sendable`, `try!`, `fatalError(`, `DispatchQueue.main.sync`, `nonisolated(unsafe)`, `as!`, `XCTestConfigurationFilePath` guards, unguarded `import AppKit`/`UIKit` in `Shared/`/`SharedSynthesis/`, `Info.plist` App Store drift (`RISK-014`), or `Vendor/DanteSynthesisKit` safety regressions. |
+| **Security, Secrets, Glossary & Workflow Pinning** | `tooling/guardrails/static_guardrails.py` | Leaked API keys/tokens/PEM/Sparkle keys, `.env` or committed media, merge conflict markers, catastrophic ReDoS, invalid plists/entitlements/`PrivacyInfo.xcprivacy`, sandbox weakening, banned speech models, unpinned GitHub Actions (requires 40-char SHAs + `timeout-minutes`), `${{ github.event.* }}` shell injection, and retired `#146` glossary terms. |
+| **AST Linters & Module Boundaries** | `web/biome.json`, `web/.dependency-cruiser.cjs`, `pyproject.toml` (`ruff` + `mypy`), `architecture_rules.py` | Circular/cross-layer TS imports, `@ts-ignore`/`as any` across `web/src/`, duplicate URL allowlists (`ARCH-001`), Python type/lint errors, TS↔Python `INTERNAL_SCOPES` drift, and repo-name drift (`ARCH-006`). |
+| **Formal Verification (TLA+ TLC + Z3 SMT)** | `tooling/guardrails/formal_verifier.py`, `verification/specs/tla/`, `verification/smt/` | Deadlocks, safety/liveness violations across 8 state-machine TLA+ specs, trace-validation divergence between real runtime traces and TLA+, and Z3 SMT violations in `RoughCutBuilder` intervals, `SectionRuntimeBudget` layout, and `DirectorServer` authorization. |
+| **Mutation, Property & Differential Testing** | `mutation_runner.py`, `web/stryker.config.mjs`, `fast-check`, `hypothesis` | Weak assertions and surviving AST mutants across TS & Python golden paths, plus adversarial XML/URL/parser edge cases. |
+| **Anti-Tamper & Verification Integrity** | `verification_integrity.py`, `.github/CODEOWNERS`, trusted `$BASE_REF` CI execution | Deleted tests, lowered test/assertion counts, empty TS/Swift/Go/Python tests, test skips, neutered CI step bodies, budget/ratchet loosening, and unauthorized `AGENTS.md` edits. |
+| **Web Bundle, Query Perf & Live E2E** | `web_budgets.py`, `web/tests/perf.test.ts`, `e2e_and_perf.py` | Bundle bloat, `O(N^2)` / ReDoS regressions, broken SSR/redirects/Web Vitals, embedded server XSS & 50k-word slowdowns. |
+| **Agent Judgment Evals** | `tooling/agent-evals/runner.py`, `tooling/agent-evals/datasets/` | Regressions in historical bug-catch recall, anti-fabrication honesty, Studio UI placement, formal-spec/waiver judgment, and narration/keyframe QA. |
 
 ---
 
 ## CI Enforcement
 
-- **`.github/workflows/guardrails.yml`** runs on **every** pull request and push to `master` (no path-filter blind spots) and publishes a Markdown **Guardrails Scorecard** to `$GITHUB_STEP_SUMMARY`.
-- **`.github/workflows/ci-apple.yml`** and **`.github/workflows/ci-build-test.yml`** automatically execute `PerformanceAndQueryGuardrailTests`, `EndToEndWorkflowGuardrailTests`, and `IOSGuardrailTests` via Xcode's synchronized test groups (`TextreamTests` and `TextreamiOSTests`).
-- **`.github/workflows/desktop-bench.yml`** and **`.github/workflows/speech-tracking.yml`** continue to enforce macOS microbenchmarks and real-audio speech-tracking regression bars.
+- **`.github/workflows/guardrails.yml`** runs on **every** pull request and push to `master` without path-filter blind spots, executes `verification_integrity.py` from trusted `$BASE_REF`, runs impact-selected mutation tests, and publishes a Markdown **Guardrails Scorecard** to `$GITHUB_STEP_SUMMARY`.
+- **`.github/workflows/ci-apple.yml`** runs macOS and iOS unit tests, SwiftLint, compliance checks, and `DanteSynthesisKit` tests once per Apple/Shared PR (zero redundant duplicate runs on web/docs PRs).
+- **`.github/workflows/desktop-bench.yml`** and **`.github/workflows/speech-tracking.yml`** enforce macOS microbenchmarks and real-audio speech-tracking regression bars.
 
 ---
 
@@ -54,6 +66,6 @@ npm run guardrails
 
 All quantitative limits live in [`tooling/guardrails/budgets.json`](../tooling/guardrails/budgets.json):
 
-1. **Ratchets (`swift_safety_ratchets`)** should only be lowered as legacy code is modernized. Never raise a ratchet without documented justification in the PR review.
+1. **Ratchets (`swift_safety_ratchets`)** should only be lowered as legacy code is modernized. Never raise a ratchet without documented justification and `CODEOWNERS` approval.
 2. **Performance & bundle budgets** should be tightened whenever meaningful optimizations land and only raised when a deliberate architectural addition justifies the new ceiling.
-3. **Emergency local hook bypass:** `DANTE_SKIP_GUARDRAILS=1 git commit ...` skips local hooks, but CI (`guardrails.yml`) still enforces every gate before merge.
+3. **No bypass flags:** Local `.githooks/` fail closed and do not honor `DANTE_SKIP_GUARDRAILS`. CI (`guardrails.yml`) always enforces every gate from trusted `$BASE_REF` before merge.

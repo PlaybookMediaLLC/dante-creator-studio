@@ -2,7 +2,7 @@
   "schema_version": "1.0",
   "epic": "PlaybookMediaLLC/dante-creator-studio#93",
   "issue": "#106",
-  "adr": "docs/adr/ADR-002-broader-fluidaudio-evaluation.md",
+  "adr": "docs/adr/ADR-015-broader-fluidaudio-evaluation.md",
   "fluidaudio_fork": {
     "repository": "https://github.com/PlaybookMediaLLC/FluidAudio.git",
     "branch": "dante-clean-tts",

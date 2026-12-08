@@ -96,11 +96,21 @@ Next ==
     \/ \E src \in Devices, dst \in Devices, s \in Scripts :
         SyncScript(src, dst, s)
 
-Spec == Init /\ [][Next]_vars
+Fairness ==
+    /\ \A src \in Devices, dst \in Devices, s \in Scripts :
+        WF_vars(src /= dst /\ status[src][s] = "purged" /\ status[dst][s] /= "purged" /\ SyncScript(src, dst, s))
+
+Spec == Init /\ [][Next]_vars /\ Fairness
 
 \* ---- Safety Invariants ----
 AtLeastOneActiveScript == \A d \in Devices : Cardinality(ActiveScripts(d)) >= 1
 PurgedContentAlwaysScrubbed == \A d \in Devices, s \in Scripts : status[d][s] = "purged" => ~hasContent[d][s]
 NoStaleResurrection == ~staleResurrection
+
+\* ---- Temporal Liveness Properties ----
+PurgedEventuallyPropagates ==
+    \A s \in Scripts :
+        (\E d \in Devices : status[d][s] = "purged")
+            ~> (\A d \in Devices : status[d][s] = "purged" \/ Cardinality(ActiveScripts(d)) = 1)
 
 ====

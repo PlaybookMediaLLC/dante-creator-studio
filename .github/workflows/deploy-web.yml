@@ -38,15 +38,16 @@ jobs:
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     name: Build, Typecheck & Smoke Test (TanStack Start + Vite)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: web
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
@@ -54,6 +55,11 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Lint & module boundary checks
+        run: |
+          npm run lint
+          npm run depcruise
 
       - name: Typecheck
         run: npm run typecheck
@@ -63,6 +69,13 @@ jobs:
 
       - name: Build Cloudflare Workers bundle
         run: npm run build
+
+      - name: Upload built web bundle artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: web-cloudflare-dist
+          path: web/dist
+          retention-days: 1
 
       - name: Smoke test SSR routes, 404 handling & canonicals in workerd preview
         run: |
@@ -119,6 +132,7 @@ jobs:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     needs: build-and-verify
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       deployments: write
@@ -138,24 +152,18 @@ jobs:
 
       - name: Checkout repository
         if: steps.cf.outputs.enabled == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Setup Node.js 22
+      - name: Download pre-built bundle artifact
         if: steps.cf.outputs.enabled == 'true'
-        uses: actions/setup-node@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - name: Build preview bundle
-        if: steps.cf.outputs.enabled == 'true'
-        working-directory: web
-        run: npm ci && npm run build
+          name: web-cloudflare-dist
+          path: web/dist
 
       - name: Upload Cloudflare Workers Preview Version
         if: steps.cf.outputs.enabled == 'true'
-        uses: cloudflare/wrangler-action@v3
+        uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -167,6 +175,7 @@ jobs:
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/master'
     needs: build-and-verify
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment: production
     permissions:
       contents: read
@@ -187,24 +196,18 @@ jobs:
 
       - name: Checkout repository
         if: steps.cf.outputs.enabled == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Setup Node.js 22
+      - name: Download pre-built bundle artifact
         if: steps.cf.outputs.enabled == 'true'
-        uses: actions/setup-node@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - name: Build production bundle
-        if: steps.cf.outputs.enabled == 'true'
-        working-directory: web
-        run: npm ci && npm run build
+          name: web-cloudflare-dist
+          path: web/dist
 
       - name: Deploy to Cloudflare Workers (creators.usedante.app)
         if: steps.cf.outputs.enabled == 'true'
-        uses: cloudflare/wrangler-action@v3
+        uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

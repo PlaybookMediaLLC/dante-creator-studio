@@ -54,6 +54,9 @@ SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("slack_token", re.compile(r"\bxox[baprs]-[0-9]{10,}-[A-Za-z0-9-]{10,}\b")),
     ("anthropic_key", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{24,}\b")),
+    ("cloudflare_api_token", re.compile(r"\bCLOUDFLARE_API_TOKEN\s*[:=]\s*['\"]?[A-Za-z0-9_-]{35,64}['\"]?")),
+    ("sparkle_ed25519_private_key", re.compile(r"\bSPARKLE_ED25519_PRIVATE_KEY\s*[:=]\s*['\"]?[A-Za-z0-9+/]{40,}={0,2}['\"]?")),
+    ("hardcoded_bearer_token", re.compile(r"Authorization['\"]?\s*[:=]\s*['\"]Bearer\s+[A-Za-z0-9._-]{24,}['\"]")),
 )
 
 # Catastrophic nested quantifier patterns (ReDoS hazard).
@@ -119,7 +122,8 @@ class CheckOutcome:
 
 
 def load_budgets(budgets_path: Path = BUDGETS_PATH) -> dict[str, Any]:
-    return json.loads(budgets_path.read_text(encoding="utf-8"))
+    data: dict[str, Any] = json.loads(budgets_path.read_text(encoding="utf-8"))
+    return data
 
 
 def _strip_swift_comments_and_strings(text: str) -> str:
@@ -280,6 +284,7 @@ def _is_likely_text(raw: bytes) -> bool:
 
 
 def _has_platform_guard(cond_stack: list[str], framework: str) -> bool:
+    allowed_tokens: tuple[str, ...]
     if framework == "AppKit":
         allowed_tokens = ("canImport(AppKit)", "os(macOS)")
     else:
@@ -312,9 +317,12 @@ def check_swift_safety_and_concurrency(
         ("try_bang", "try!", re.compile(r"\btry!")),
         ("fatal_error", "fatalError(", re.compile(r"\bfatalError\s*\(")),
         ("dispatch_main_sync", "DispatchQueue.main.sync", re.compile(r"DispatchQueue\.main\.sync\b")),
+        ("nonisolated_unsafe", "nonisolated(unsafe)", re.compile(r"\bnonisolated\s*\(\s*unsafe\s*\)")),
     ]
+    xctest_env_re = re.compile(r"XCTestConfigurationFilePath")
     sync_net_re = re.compile(r"\b(?:Data|String)\s*\(\s*contentsOf\s*:\s*URL\s*\(\s*string\s*:\s*\"https?://")
     totals: dict[str, int] = {k: 0 for k, _, _ in rule_patterns}
+    totals["xctest_env_branch"] = 0
 
     if staged_only:
         candidate_rels = [
@@ -330,13 +338,14 @@ def check_swift_safety_and_concurrency(
     for rel in candidate_rels:
         rel_inside = rel[len("Textream/") :] if rel.startswith("Textream/") else rel
         rel_parts = Path(rel_inside).parts
-        if any(part in EXCLUDED_SWIFT_DIRS for part in rel_parts):
+        is_dante_synth_src = rel_inside.startswith("Vendor/DanteSynthesisKit/Sources/")
+        if any(part in EXCLUDED_SWIFT_DIRS for part in rel_parts) and not is_dante_synth_src:
             continue
         raw_bytes = _read_repo_file_bytes(repo_root, rel, staged_only=staged_only)
         if raw_bytes is None:
             continue
         raw_text = raw_bytes.decode("utf-8", errors="ignore")
-        is_test_file = bool(rel_parts) and rel_parts[0].endswith("Tests")
+        is_test_file = bool(rel_parts) and (rel_parts[0].endswith("Tests") or "Tests" in rel_parts)
         files_scanned += 1
         cleaned = _strip_swift_comments_and_strings(raw_text)
 
@@ -344,7 +353,12 @@ def check_swift_safety_and_concurrency(
             for rule_key, label, pattern in rule_patterns:
                 count = len(pattern.findall(cleaned))
                 totals[rule_key] += count
-                allowed = int(ratchets.get(rule_key, {}).get(rel_inside, 0))
+                effective_key = (
+                    "dante_synthesis_unchecked_sendable"
+                    if is_dante_synth_src and rule_key == "unchecked_sendable"
+                    else rule_key
+                )
+                allowed = int(ratchets.get(effective_key, {}).get(rel_inside, 0))
                 if count > allowed:
                     errors.append(
                         f"Textream/{rel_inside}: found {count} occurrence(s) of `{label}` "
@@ -356,13 +370,28 @@ def check_swift_safety_and_concurrency(
                         "tighten tooling/guardrails/budgets.json ratchet!"
                     )
 
+            xctest_count = len(xctest_env_re.findall(raw_text))
+            totals["xctest_env_branch"] += xctest_count
+            if "xctest_env_branch" in ratchets:
+                xctest_allowed = int(ratchets.get("xctest_env_branch", {}).get(rel_inside, 0))
+                if xctest_count > xctest_allowed:
+                    errors.append(
+                        f"Textream/{rel_inside}: found {xctest_count} occurrence(s) of `XCTestConfigurationFilePath` "
+                        f"(ratchet limit: {xctest_allowed}). Inject protocol dependencies instead of branching production logic on XCTest env."
+                    )
+                elif xctest_count < xctest_allowed:
+                    warnings.append(
+                        f"Textream/{rel_inside}: `XCTestConfigurationFilePath` dropped from {xctest_allowed} to {xctest_count} — "
+                        "tighten tooling/guardrails/budgets.json ratchet!"
+                    )
+
             # Check raw text (minus comments) for synchronous HTTP URL fetches so literal URLs are visible.
             if sync_net_re.search(raw_text):
                 errors.append(
                     f"Textream/{rel_inside}: synchronous network I/O via Data/String(contentsOf: http...) is forbidden."
                 )
 
-        if rel_parts and rel_parts[0] == "Shared":
+        if rel_parts and rel_parts[0] in {"Shared", "SharedSynthesis"}:
             cond_stack: list[str] = []
             for lineno, line in enumerate(cleaned.splitlines(), 1):
                 stripped = line.strip()
@@ -381,8 +410,15 @@ def check_swift_safety_and_concurrency(
                     imp = re.match(r"^(?:@preconcurrency\s+)?import\s+(AppKit|UIKit)\b", stripped)
                     if imp and not _has_platform_guard(cond_stack, imp.group(1)):
                         errors.append(
-                            f"Textream/{rel_inside}:{lineno}: unguarded `{stripped}` in Shared/ breaks cross-platform macOS/iOS builds. "
-                            f"Guard with `#if canImport({imp.group(1)})` or keep Shared/ platform-agnostic."
+                            f"Textream/{rel_inside}:{lineno}: unguarded `{stripped}` in {rel_parts[0]}/ breaks cross-platform macOS/iOS builds. "
+                            f"Guard with `#if canImport({imp.group(1)})` or keep {rel_parts[0]}/ platform-agnostic."
+                        )
+                    if rel_parts[0] == "Shared" and re.match(
+                        r"^(?:@preconcurrency\s+)?import\s+(?:FluidAudio|DanteSynthesisKit)\b", stripped
+                    ):
+                        errors.append(
+                            f"Textream/{rel_inside}:{lineno}: `{stripped}` in Shared/ violates ADR-014 boundary. "
+                            "Keep FluidAudio/DanteSynthesisKit isolated inside SharedSynthesis/ and Vendor/DanteSynthesisKit/."
                         )
 
         if not is_test_file:
@@ -445,7 +481,7 @@ def check_swift_safety_and_concurrency(
 
 
 def _strip_swift_comments_preserving_strings(text: str) -> str:
-    """Strip Swift // and nested /* ... */ comments while preserving string literals and line numbers."""
+    """Strip Swift // and nested /* ... */ comments while preserving string literals (including #\"...\"# raw strings) and line numbers."""
     out: list[str] = []
     i = 0
     n = len(text)
@@ -470,6 +506,25 @@ def _strip_swift_comments_preserving_strings(text: str) -> str:
                         out.append("\n")
                     i += 1
             continue
+        if ch == "#":
+            j = i
+            while j < n and text[j] == "#":
+                j += 1
+            hash_count = j - i
+            if j < n and text[j] == '"':
+                is_multiline = text[j : j + 3] == '"""'
+                open_delim = ("#" * hash_count) + ('"""' if is_multiline else '"')
+                close_delim = ('"""' if is_multiline else '"') + ("#" * hash_count)
+                out.append(open_delim)
+                i = j + (3 if is_multiline else 1)
+                while i < n:
+                    if text[i : i + len(close_delim)] == close_delim:
+                        out.append(close_delim)
+                        i += len(close_delim)
+                        break
+                    out.append(text[i])
+                    i += 1
+                continue
         if ch == '"':
             if text[i : i + 3] == '"""':
                 out.append('"""')
@@ -570,6 +625,12 @@ def check_embedded_web_servers(
         ("outerHTML assignment", re.compile(r"\.outerHTML\s*[+]?=")),
         ("insertAdjacentHTML()", re.compile(r"\.insertAdjacentHTML\s*\(")),
         ("innerHTML +=", re.compile(r"\.innerHTML\s*\+=")),
+        ("bracket innerHTML assignment", re.compile(r"""\[\s*['"]innerHTML['"]\s*\]\s*[+]?=""")),
+        ("srcdoc assignment", re.compile(r"\.srcdoc\s*=")),
+        ("DOMParser.parseFromString()", re.compile(r"\bDOMParser\b")),
+        ("string setTimeout()", re.compile(r"""\bsetTimeout\s*\(\s*['"`]""")),
+        ("string setInterval()", re.compile(r"""\bsetInterval\s*\(\s*['"`]""")),
+        ("location.href assignment", re.compile(r"\blocation\.href\s*=")),
     )
 
     staged_set = set(_list_repo_files(repo_root, staged_only=True)) if staged_only else None
@@ -627,11 +688,59 @@ def check_embedded_web_servers(
     )
 
 
+def _validate_xcode_pbxproj_and_pins(
+    repo_root: Path,
+    staged_set: set[str] | None,
+    staged_only: bool,
+) -> list[str]:
+    """Validate project.pbxproj AppStore plist/entitlement parity (prevents RISK-014) and Package.resolved SHA pins."""
+    errors: list[str] = []
+    pbx_rel = "Textream/Textream.xcodeproj/project.pbxproj"
+    if staged_set is None or pbx_rel in staged_set:
+        raw_pbx = _read_repo_file_bytes(repo_root, pbx_rel, staged_only=staged_only)
+        if raw_pbx is not None:
+            pbx_text = raw_pbx.decode("utf-8", errors="ignore")
+            for m in re.finditer(
+                r"([A-F0-9]{24})\s*/\*\s*AppStore\s*\*/\s*=\s*\{(.*?)\n\t\t\};",
+                pbx_text,
+                re.DOTALL,
+            ):
+                cfg_id, body = m.group(1), m.group(2)
+                ent_m = re.search(r'\bCODE_SIGN_ENTITLEMENTS\s*=\s*"?([^";]+)"?;', body)
+                plist_m = re.search(r'\bINFOPLIST_FILE\s*=\s*"?([^";]+)"?;', body)
+                ent_val = ent_m.group(1).strip() if ent_m else ""
+                plist_val = plist_m.group(1).strip() if plist_m else ""
+                if ent_val == "Textream/Textream-AppStore.entitlements":
+                    if plist_val != "Info-AppStore.plist":
+                        errors.append(
+                            f"{pbx_rel}: macOS AppStore config `{cfg_id}` uses `{plist_val or '<missing>'}` instead of `Info-AppStore.plist` "
+                            "(RISK-014: Mac App Store builds must exclude Sparkle SU* Info.plist keys)."
+                        )
+
+    resolved_rel = "Textream/Textream.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+    if staged_set is None or resolved_rel in staged_set:
+        raw_res = _read_repo_file_bytes(repo_root, resolved_rel, staged_only=staged_only)
+        if raw_res is not None:
+            try:
+                res_doc = json.loads(raw_res.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                errors.append(f"{resolved_rel}: invalid JSON ({exc})")
+            else:
+                hex40 = re.compile(r"^[0-9a-f]{40}$")
+                for pin in res_doc.get("pins", []):
+                    identity = str(pin.get("identity", "?"))
+                    rev = str((pin.get("state") or {}).get("revision", ""))
+                    if not hex40.match(rev):
+                        errors.append(f"{resolved_rel}: pin `{identity}` has non-40-char SHA revision `{rev}`.")
+
+    return errors
+
+
 def check_plists_entitlements_and_catalog(
     repo_root: Path = REPO_ROOT,
     staged_only: bool = False,
 ) -> CheckOutcome:
-    """Validate XML plists, PrivacyInfo manifests, entitlements, and SpeechModelCatalog.json."""
+    """Validate XML plists, PrivacyInfo manifests, entitlements, project.pbxproj, and SpeechModelCatalog.json."""
     errors: list[str] = []
     warnings: list[str] = []
     plists_checked = 0
@@ -683,6 +792,8 @@ def check_plists_entitlements_and_catalog(
                     errors.append(f"{rel}: NSPrivacyTracking must remain false")
                 if not isinstance(data.get("NSPrivacyAccessedAPITypes"), list) or not data["NSPrivacyAccessedAPITypes"]:
                     errors.append(f"{rel}: NSPrivacyAccessedAPITypes must be a non-empty list")
+
+        errors.extend(_validate_xcode_pbxproj_and_pins(repo_root, staged_set, staged_only))
 
     catalog_rel = "Textream/Textream/Resources/SpeechModelCatalog.json"
     models_checked = 0
@@ -772,11 +883,14 @@ def _find_untrusted_gha_expressions(line: str) -> list[str]:
     return hits
 
 
+GHA_PINNED_SHA_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$")
+
+
 def check_github_workflows_security(
     repo_root: Path = REPO_ROOT,
     staged_only: bool = False,
 ) -> CheckOutcome:
-    """Validate workflow files against shell/script injection and structural YAML errors."""
+    """Validate workflow files against shell/script injection, unpinned actions, missing timeouts, and YAML errors."""
     wf_dir = repo_root / ".github/workflows"
     if not wf_dir.is_dir():
         return CheckOutcome(name="github_workflows_security", passed=True, summary="No workflows directory.")
@@ -812,15 +926,39 @@ def check_github_workflows_security(
         if re.search(r"^[ ]*\t", text, re.MULTILINE):
             errors.append(f"{rel}: contains tab indentation (invalid YAML).")
 
-        # Validate YAML syntax structurally when PyYAML is available.
+        # Fail closed when PyYAML is unavailable so structural workflow checks can never be silently skipped.
+        parsed_wf: dict[str, Any] | None = None
         try:
             import yaml  # type: ignore[import-untyped]  # noqa: PLC0415
 
-            yaml.safe_load(text)
+            loaded = yaml.safe_load(text)
+            if isinstance(loaded, dict):
+                parsed_wf = loaded
         except ImportError:
-            pass
+            errors.append(
+                f"{rel}: PyYAML is required for fail-closed GitHub Actions workflow validation (`pip install -r requirements-dev.txt`)."
+            )
         except Exception as exc:
             errors.append(f"{rel}: invalid YAML syntax ({exc})")
+
+        if parsed_wf is not None and isinstance(parsed_wf.get("jobs"), dict):
+            for job_id, job_cfg in parsed_wf["jobs"].items():
+                if not isinstance(job_cfg, dict):
+                    continue
+                if "timeout-minutes" not in job_cfg and "uses" not in job_cfg:
+                    errors.append(
+                        f"{rel}: job `{job_id}` is missing mandatory `timeout-minutes:` (prevents runaway CI billing)."
+                    )
+                for step in job_cfg.get("steps") or []:
+                    if not isinstance(step, dict) or "uses" not in step:
+                        continue
+                    uses_val = str(step["uses"]).strip()
+                    if uses_val.startswith(("./", "docker://")):
+                        continue
+                    if not GHA_PINNED_SHA_RE.match(uses_val):
+                        errors.append(
+                            f"{rel}: job `{job_id}` uses floating action ref `{uses_val}`; pin every third-party action to a full 40-char commit SHA."
+                        )
 
         in_exec_block = False
         block_indent = 0
@@ -865,6 +1003,64 @@ def check_github_workflows_security(
         errors=errors,
         warnings=warnings,
         metrics={"workflows_checked": workflows_checked},
+    )
+
+
+RETIRED_GLOSSARY_TERMS: tuple[tuple[str, str], ...] = (
+    ("Remote Connection", "Browser Monitor"),
+    ("Director Mode", "Director Console"),
+    ("Mac Studio Remote", "iOS Studio Remote"),
+    ("Word Tracking", "Smart Follow"),
+    ("Project Folder", "Project"),
+)
+
+
+def check_canonical_glossary(
+    repo_root: Path = REPO_ROOT,
+    staged_only: bool = False,
+) -> CheckOutcome:
+    """Enforce `#146` Canonical Product Glossary on user-facing web source files."""
+    web_src = repo_root / "web/src"
+    if not web_src.is_dir():
+        return CheckOutcome(name="canonical_glossary", passed=True, summary="No web/src directory.")
+
+    errors: list[str] = []
+    scanned = 0
+    staged_set = set(_list_repo_files(repo_root, staged_only=True)) if staged_only else None
+    if staged_set is not None:
+        rels = [
+            r
+            for r in sorted(staged_set)
+            if r.startswith("web/src/") and Path(r).suffix in {".ts", ".tsx"}
+        ]
+    else:
+        rels = sorted(
+            p.relative_to(repo_root).as_posix()
+            for p in web_src.rglob("*")
+            if p.is_file() and p.suffix in {".ts", ".tsx"}
+        )
+
+    for rel in rels:
+        if Path(rel).name in {"routeTree.gen.ts", "changelog.ts"}:
+            continue
+        raw_bytes = _read_repo_file_bytes(repo_root, rel, staged_only=staged_only)
+        if raw_bytes is None:
+            continue
+        scanned += 1
+        text = raw_bytes.decode("utf-8", errors="ignore")
+        for lineno, line in enumerate(text.splitlines(), 1):
+            for retired, canonical in RETIRED_GLOSSARY_TERMS:
+                if retired in line:
+                    errors.append(
+                        f"{rel}:{lineno}: retired product term `{retired}` found; use canonical `#146` glossary term `{canonical}`."
+                    )
+
+    return CheckOutcome(
+        name="canonical_glossary",
+        passed=len(errors) == 0,
+        summary=f"Scanned {scanned} web source files for #146 canonical glossary compliance; {len(errors)} violation(s).",
+        errors=errors,
+        metrics={"web_files_scanned": scanned},
     )
 
 
@@ -966,6 +1162,7 @@ def run_all_static_guardrails(
         check_embedded_web_servers(repo_root=repo_root, staged_only=staged_only),
         check_plists_entitlements_and_catalog(repo_root=repo_root, staged_only=staged_only),
         check_github_workflows_security(repo_root=repo_root, staged_only=staged_only),
+        check_canonical_glossary(repo_root=repo_root, staged_only=staged_only),
         check_secrets_hygiene_and_redos(repo_root=repo_root, budgets=budgets, staged_only=staged_only),
     ]
     passed = all(o.passed for o in outcomes)

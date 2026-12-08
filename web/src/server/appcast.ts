@@ -1,3 +1,4 @@
+import { XMLValidator } from 'fast-xml-parser'
 import { SITE } from '../data/site'
 import {
   isAllowedAppcastUrl,
@@ -23,14 +24,45 @@ export interface AppcastFetchResult {
   source: 'fresh' | 'cache' | 'stale' | 'unavailable'
 }
 
+export interface AppcastTraceEvent {
+  action: 'ServeFreshCache' | 'ServeBackoffStale' | 'ServeBackoffUnavailable' | 'CoalesceInflight' | 'StartUpstreamFetch' | 'CompleteFetchValid' | 'CompleteFetchInvalidOrFailed'
+  cacheState: 'empty' | 'fresh' | 'stale'
+  cacheValidated: boolean
+  backoffActive: boolean
+  inflightCount: number
+  source?: AppcastFetchResult['source']
+}
+
 let cachedAppcast: { xml: string; expiresAt: number } | null = null
 let failureBackoffUntil = 0
 let inflightFetch: Promise<AppcastFetchResult> | null = null
+let activeInflightCount = 0
+let traceSink: ((event: AppcastTraceEvent) => void) | null = null
 
 export function _resetAppcastCacheForTests() {
   cachedAppcast = null
   failureBackoffUntil = 0
   inflightFetch = null
+  activeInflightCount = 0
+}
+
+export function _setAppcastTraceSinkForTests(sink: ((event: AppcastTraceEvent) => void) | null) {
+  traceSink = sink
+}
+
+function emitTrace(action: AppcastTraceEvent['action'], source?: AppcastFetchResult['source']) {
+  if (!traceSink) return
+  const now = Date.now()
+  const cacheState: AppcastTraceEvent['cacheState'] =
+    cachedAppcast === null ? 'empty' : cachedAppcast.expiresAt > now ? 'fresh' : 'stale'
+  traceSink({
+    action,
+    cacheState,
+    cacheValidated: cachedAppcast !== null,
+    backoffActive: failureBackoffUntil > now,
+    inflightCount: activeInflightCount,
+    source,
+  })
 }
 
 export function isValidBase64Ed25519Signature(raw: string | undefined): boolean {
@@ -212,6 +244,12 @@ export function validateAppcastXmlPayload(xml: string): boolean {
     }
   }
 
+  // Enforce strict XML well-formedness via a real XML parser after fast-fail checks reject tag floods
+  // (catches malformed/nested/unclosed tags and boolean attribute smuggling).
+  if (XMLValidator.validate(withoutComments, { allowBooleanAttributes: false }) !== true) {
+    return false
+  }
+
   return true
 }
 
@@ -272,47 +310,64 @@ export async function fetchSparkleAppcast(
 ): Promise<AppcastFetchResult> {
   const now = Date.now()
   if (cachedAppcast && cachedAppcast.expiresAt > now) {
+    emitTrace('ServeFreshCache', 'cache')
     return { ok: true, xml: cachedAppcast.xml, status: 200, source: 'cache' }
   }
 
   if (failureBackoffUntil > now) {
     if (cachedAppcast) {
+      emitTrace('ServeBackoffStale', 'stale')
       return { ok: true, xml: cachedAppcast.xml, status: 200, source: 'stale' }
     }
+    emitTrace('ServeBackoffUnavailable', 'unavailable')
     return { ok: false, status: 503, source: 'unavailable' }
   }
 
   // Coalesce concurrent upstream fetches (`ADR-009`, `AppcastProxyCache.tla`) to prevent cache stampedes.
   if (inflightFetch) {
+    emitTrace('CoalesceInflight')
+  }
+  if (inflightFetch) {
     return inflightFetch
   }
 
+  activeInflightCount += 1
+  emitTrace('StartUpstreamFetch')
   inflightFetch = (async (): Promise<AppcastFetchResult> => {
     try {
       const response = await fetchWithValidatedRedirects(UPSTREAM_APPCAST_URL, fetchImpl)
       if (!response) {
         failureBackoffUntil = Date.now() + FAILURE_BACKOFF_TTL_MS
+        activeInflightCount = Math.max(0, activeInflightCount - 1)
         if (cachedAppcast) {
+          emitTrace('CompleteFetchInvalidOrFailed', 'stale')
           return { ok: true, xml: cachedAppcast.xml, status: 200, source: 'stale' }
         }
+        emitTrace('CompleteFetchInvalidOrFailed', 'unavailable')
         return { ok: false, status: 502, source: 'unavailable' }
       }
 
       if (!response.ok) {
         await response.body?.cancel().catch(() => {})
         failureBackoffUntil = Date.now() + FAILURE_BACKOFF_TTL_MS
+        activeInflightCount = Math.max(0, activeInflightCount - 1)
         if (cachedAppcast) {
+          emitTrace('CompleteFetchInvalidOrFailed', 'stale')
           return { ok: true, xml: cachedAppcast.xml, status: 200, source: 'stale' }
         }
+        emitTrace('CompleteFetchInvalidOrFailed', 'unavailable')
         return { ok: false, status: 503, source: 'unavailable' }
       }
 
       const body = await readBoundedText(response, MAX_APPCAST_BYTES)
       if (!body || !validateAppcastXmlPayload(body)) {
         failureBackoffUntil = Date.now() + FAILURE_BACKOFF_TTL_MS
+        activeInflightCount = Math.max(0, activeInflightCount - 1)
         if (cachedAppcast) {
+          emitTrace('CompleteFetchInvalidOrFailed', 'stale')
           return { ok: true, xml: cachedAppcast.xml, status: 200, source: 'stale' }
         }
+        emitTrace('CompleteFetchInvalidOrFailed', 'unavailable')
         return { ok: false, status: 502, source: 'unavailable' }
       }
 
@@ -321,15 +376,21 @@ export async function fetchSparkleAppcast(
         expiresAt: Date.now() + SUCCESS_CACHE_TTL_MS,
       }
       failureBackoffUntil = 0
+      activeInflightCount = Math.max(0, activeInflightCount - 1)
+      emitTrace('CompleteFetchValid', 'fresh')
       return { ok: true, xml: body, status: 200, source: 'fresh' }
     } catch {
       failureBackoffUntil = Date.now() + FAILURE_BACKOFF_TTL_MS
+      activeInflightCount = Math.max(0, activeInflightCount - 1)
       if (cachedAppcast) {
+        emitTrace('CompleteFetchInvalidOrFailed', 'stale')
         return { ok: true, xml: cachedAppcast.xml, status: 200, source: 'stale' }
       }
+      emitTrace('CompleteFetchInvalidOrFailed', 'unavailable')
       return { ok: false, status: 503, source: 'unavailable' }
     } finally {
       inflightFetch = null
+      activeInflightCount = 0
     }
   })()
 

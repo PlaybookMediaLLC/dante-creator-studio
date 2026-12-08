@@ -1,14 +1,8 @@
 name: iOS & iPadOS Unit Tests
 
+# Parallel iOS PR unit tests run automatically in ci-apple.yml (ios-ci) on every
+# Textream/** PR; keep this standalone workflow for targeted manual Simulator runs.
 on:
-  pull_request:
-    paths:
-      - 'Textream/Shared/**'
-      - 'Textream/TextreamiOS/**'
-      - 'Textream/TextreamiOSTests/**'
-      - 'Textream/TextreamiOS-Info.plist'
-      - 'Textream/scripts/**'
-      - '.github/workflows/ios-tests.yml'
   workflow_dispatch:
 
 permissions:
@@ -25,7 +19,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Detect Xcode version
         id: xcode
@@ -36,7 +30,7 @@ jobs:
           echo "version=$XCODE_KEY" >> "$GITHUB_OUTPUT"
 
       - name: Cache SwiftPM source packages
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/spm-source-packages
           key: spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Textream/Vendor/**/Package.swift', 'Textream/Vendor/**/Package@swift-6.2.swift', '**/Package.resolved') }}

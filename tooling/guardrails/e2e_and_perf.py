@@ -370,7 +370,7 @@ class DirectorServerLiveHarness:
             if not key_match:
                 return
             accept = base64.b64encode(
-                hashlib.sha1(key_match.group(1) + WS_MAGIC.encode("ascii")).digest()
+                hashlib.sha1(key_match.group(1) + WS_MAGIC.encode("ascii")).digest()  # noqa: S324  # RFC 6455 handshake
             ).decode("ascii")
             handshake = (
                 "HTTP/1.1 101 Switching Protocols\r\n"
@@ -422,7 +422,7 @@ class DirectorServerLiveHarness:
                 if opcode == 0x1:  # text
                     try:
                         cmd = json.loads(payload.decode("utf-8"))
-                    except Exception:
+                    except (UnicodeDecodeError, json.JSONDecodeError):
                         continue
                     if not isinstance(cmd, dict):
                         if not conn_authenticated:
@@ -680,11 +680,14 @@ def run_web_browser_e2e_and_vitals(
                     console_errors: list[str] = []
                     page_errors: list[str] = []
                     failed_requests: list[str] = []
-                    page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
-                    page.on("pageerror", lambda exc: page_errors.append(str(exc)))
+                    page.on(
+                        "console",
+                        lambda msg, errs=console_errors: errs.append(msg.text) if msg.type == "error" else None,
+                    )
+                    page.on("pageerror", lambda exc, errs=page_errors: errs.append(str(exc)))
                     page.on(
                         "response",
-                        lambda resp: failed_requests.append(f"{resp.status} {resp.url}")
+                        lambda resp, errs=failed_requests: errs.append(f"{resp.status} {resp.url}")
                         if resp.url.startswith(base_url) and resp.status >= 400
                         else None,
                     )

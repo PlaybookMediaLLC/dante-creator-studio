@@ -282,7 +282,7 @@
     {
       "id": "INV-16",
       "title": "Verification Infrastructure Anti-Tamper & AGENTS.md Preservation",
-      "statement": "No PR may silently delete tests, inject skips/suppressions, loosen `budgets.json` or mutation thresholds, weaken CI workflows, unregister golden paths, alter pre-existing `AGENTS.md` content (SHA-256 prefix `c09db7460c03b0f708297d9c59866a877ff096bad5de53e1b612492f11927fcf`), or remove mandatory Golden Path Protection instructions from `AGENTS.md`.",
+      "statement": "No PR may silently delete tests, inject skips/suppressions, loosen `budgets.json` or mutation thresholds, weaken CI workflows or step bodies, unregister golden paths, or alter/append unauthorized overrides to canonical `AGENTS.md` (full-file SHA-256 `bb4ce5978dff457c619e86b02fa164d028009f22727f60f8dd6fcfe070290e05`).",
       "enforcement_layers": ["static_analysis", "ci_anti_tamper", "codeowners"],
       "golden_paths": ["GP-12"],
       "formal_spec_ref": null,

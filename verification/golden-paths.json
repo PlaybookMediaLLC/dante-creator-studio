@@ -937,12 +937,15 @@
         "tooling/guardrails/architecture_rules.py",
         "tooling/guardrails/formal_verifier.py",
         "tooling/guardrails/impact.py",
+        "tooling/guardrails/context.py",
         "tooling/guardrails/mutation_runner.py",
         "tooling/guardrails/verification_integrity.py",
         "tooling/guardrails/dashboard.py",
         "tooling/guardrails/pbt.py",
         "tooling/guardrails/verify_acceptance_scenarios.py",
-        "tooling/pr-video-evidence/validator.py"
+        "tooling/pr-video-evidence/validator.py",
+        "tooling/agent-evals/runner.py",
+        "verification/smt/verify_policies_and_timelines.py"
       ],
       "protected_files": [
         "tooling/guardrails/cli.py",
@@ -954,6 +957,7 @@
         "tooling/guardrails/architecture_rules.py",
         "tooling/guardrails/formal_verifier.py",
         "tooling/guardrails/impact.py",
+        "tooling/guardrails/context.py",
         "tooling/guardrails/mutation_runner.py",
         "tooling/guardrails/verification_integrity.py",
         "tooling/guardrails/dashboard.py",
@@ -961,6 +965,8 @@
         "tooling/guardrails/verify_acceptance_scenarios.py",
         "tooling/pr-video-evidence/cli.py",
         "tooling/pr-video-evidence/validator.py",
+        "tooling/agent-evals/runner.py",
+        "verification/smt/verify_policies_and_timelines.py",
         "verification/golden-paths.json",
         "verification/invariants.json",
         "verification/incidents.json",
@@ -992,7 +998,8 @@
         "unit": [
           "tests/test_guardrails.py",
           "tests/test_golden_path_protection.py",
-          "tests/test_pr_video_evidence.py"
+          "tests/test_pr_video_evidence.py",
+          "tests/test_agent_evals.py"
         ],
         "integration": [
           "tests/test_golden_path_protection.py",

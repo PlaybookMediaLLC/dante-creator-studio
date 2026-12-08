@@ -25,6 +25,10 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from tooling.guardrails.architecture_rules import run_architecture_rules  # noqa: E402
+from tooling.guardrails.context import (  # noqa: E402
+    build_agent_context,
+    render_agent_context_markdown,
+)
 from tooling.guardrails.dashboard import generate_quality_dashboard  # noqa: E402
 from tooling.guardrails.e2e_and_perf import run_e2e_suite  # noqa: E402
 from tooling.guardrails.formal_verifier import run_formal_verification  # noqa: E402
@@ -219,10 +223,25 @@ def main(argv: list[str] | None = None) -> int:
     p_impact.add_argument("--base-ref", default=None, help="Git base ref to diff against (e.g. origin/master).")
     p_impact.add_argument("--files", nargs="*", default=None, help="Explicit list of relative file paths to analyze.")
     p_impact.add_argument("--write-graph", action="store_true", help="Write refreshed verification/dependency-graph.json.")
+    p_impact.add_argument(
+        "--github-output",
+        default=None,
+        help="Optional path (e.g. $GITHUB_OUTPUT) to write tier/macos/mutate CI routing outputs.",
+    )
+
+    p_context = sub.add_parser(
+        "context",
+        help="Emit a compact (<800-token) targeted pre-implementation context packet for specific files.",
+    )
+    p_context.add_argument("--files", nargs="*", default=None, help="Target relative file paths.")
+    p_context.add_argument("--base-ref", default=None, help="Optional git base ref to derive changed files from.")
+    p_context.add_argument("--format", choices=("markdown", "json"), default="markdown", help="Output format (default: markdown).")
 
     p_mutate = sub.add_parser("mutate", help="Run isolated-sandbox mutation testing across critical golden paths.")
     p_mutate.add_argument("--module", action="append", default=None, help="Restrict to specific mutation module(s).")
     p_mutate.add_argument("--mutant", action="append", default=None, help="Restrict to specific mutant ID(s).")
+    p_mutate.add_argument("--base-ref", default=None, help="Restrict mutation run to modules impacted relative to git base ref.")
+    p_mutate.add_argument("--ast", action="store_true", help="Also run automated Python AST mutant operators.")
 
     p_integrity = sub.add_parser("integrity", help="Verify anti-tamper protections & AGENTS.md preservation.")
     p_integrity.add_argument("--base-ref", default=None, help="Git base ref for diff-based anti-tamper checks.")
@@ -309,6 +328,16 @@ def main(argv: list[str] | None = None) -> int:
                 get_changed_files_from_git(args.base_ref, repo_root) if args.base_ref else []
             )
             impact_res = analyze_impact(changed, repo_root=repo_root)
+            if args.github_output:
+                gh_out = Path(args.github_output)
+                gh_out.parent.mkdir(parents=True, exist_ok=True)
+                impacted_gps = set(impact_res.get("impacted_golden_paths", []))
+                run_mutate = bool(impact_res["tier"] >= 3 or ({"GP-08", "GP-09", "GP-10", "GP-11", "GP-12"} & impacted_gps))
+                with gh_out.open("a", encoding="utf-8") as fh:
+                    fh.write(f"tier={impact_res['tier']}\n")
+                    fh.write(f"macos_ci_required={'true' if impact_res['macos_ci_required'] else 'false'}\n")
+                    fh.write(f"run_mutations={'true' if run_mutate else 'false'}\n")
+                    fh.write(f"impacted_golden_paths={','.join(sorted(impacted_gps))}\n")
             suites.append(
                 {
                     "suite": "change_impact",
@@ -318,12 +347,36 @@ def main(argv: list[str] | None = None) -> int:
                     "impact": impact_res,
                 }
             )
+        elif args.command == "context":
+            changed = list(args.files) if args.files is not None else (
+                get_changed_files_from_git(args.base_ref, repo_root) if args.base_ref else []
+            )
+            ctx = build_agent_context(changed, repo_root=repo_root)
+            if args.format == "json":
+                print(json.dumps(ctx, indent=2))
+            else:
+                print(render_agent_context_markdown(ctx), end="")
+            return 0
         elif args.command == "mutate":
             t0 = time.perf_counter()
+            only_mods = set(args.module) if args.module else None
+            if args.base_ref and not only_mods:
+                changed = get_changed_files_from_git(args.base_ref, repo_root)
+                imp = analyze_impact(changed, repo_root=repo_root)
+                impacted_gps = set(imp.get("impacted_golden_paths", []))
+                mut_cfg = json.loads((repo_root / "verification/mutation-config.json").read_text(encoding="utf-8"))
+                selected = {
+                    mod
+                    for mod, mcfg in mut_cfg.get("module_baselines", {}).items()
+                    if set(mcfg.get("golden_paths", [])) & impacted_gps
+                }
+                if selected:
+                    only_mods = selected
             outcome = run_mutation_testing(
                 repo_root=repo_root,
-                only_modules=set(args.module) if args.module else None,
+                only_modules=only_mods,
                 only_mutant_ids=set(args.mutant) if args.mutant else None,
+                include_ast_mutants=bool(args.ast),
             )
             suites.append(_outcome_suite(outcome, round(time.perf_counter() - t0, 2)))
         elif args.command == "integrity":

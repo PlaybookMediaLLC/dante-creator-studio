@@ -9,8 +9,8 @@ Verification infrastructure is a protected security asset. Pull requests MUST NO
 1. No unauthorized deletion of test files, reduction of test/assertion counts, or introduction of skips (`@unittest.skip`, `it.skip`, `XCTSkip`, `|| true`, `continue-on-error: true`).
 2. No unauthorized loosening of `tooling/guardrails/budgets.json`, `verification/mutation-config.json`, or `benchmarks/desktop/run.go` gated metrics.
 3. No unauthorized removal of golden paths, invariants, formal specs, or CI jobs.
-4. Pre-existing `AGENTS.md` content (prefix SHA-256 `c09db7460c03b0f708297d9c59866a877ff096bad5de53e1b612492f11927fcf`) and the appended `Mandatory Golden Path Protection and Regression Verification` section MUST NOT be altered or removed without explicit maintainer authorization.
-5. CI evaluates anti-tamper checks using trusted base-branch policy where available and requires `.github/CODEOWNERS` review on all verification files.
+4. Canonical `AGENTS.md` content (full-file SHA-256 `bb4ce5978dff457c619e86b02fa164d028009f22727f60f8dd6fcfe070290e05`) MUST NOT be altered, truncated, or appended with unauthorized overrides without explicit `CODEOWNERS` authorization.
+5. CI extracts and evaluates anti-tamper checks from trusted `$BASE_REF` via `git archive` and requires `.github/CODEOWNERS` review on all verification files.
 
 ## Why It Exists
 

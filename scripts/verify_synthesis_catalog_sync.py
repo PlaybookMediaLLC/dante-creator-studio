@@ -46,6 +46,25 @@ def _strip_swift_comments(text: str) -> str:
                         out.append("\n")
                     i += 1
             continue
+        if ch == "#":
+            j = i
+            while j < n and text[j] == "#":
+                j += 1
+            hash_count = j - i
+            if j < n and text[j] == '"':
+                is_multiline = text[j : j + 3] == '"""'
+                open_delim = ("#" * hash_count) + ('"""' if is_multiline else '"')
+                close_delim = ('"""' if is_multiline else '"') + ("#" * hash_count)
+                out.append(open_delim)
+                i = j + (3 if is_multiline else 1)
+                while i < n:
+                    if text[i : i + len(close_delim)] == close_delim:
+                        out.append(close_delim)
+                        i += len(close_delim)
+                        break
+                    out.append(text[i])
+                    i += 1
+                continue
         if ch == '"':
             if text[i : i + 3] == '"""':
                 out.append('"""')

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified CLI for Dante for Creators (`PlaybookMediaLLC/textream`) PR video evidence.
+"""Unified CLI for Dante for Creators (`PlaybookMediaLLC/dante-creator-studio`) PR video evidence.
 
 Subcommands:
   doctor    Verify ffmpeg, ffprobe, Playwright Chromium, and TTS backends.
@@ -95,7 +95,7 @@ def _detect_repository() -> str:
         if part.endswith(".git"):
             part = part[:-4]
         return part
-    return "PlaybookMediaLLC/textream"
+    return "PlaybookMediaLLC/dante-creator-studio"
 
 
 class _QuietStaticHandler(http.server.SimpleHTTPRequestHandler):

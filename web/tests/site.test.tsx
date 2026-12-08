@@ -179,13 +179,22 @@ describe('Site configuration, navigation & release metadata', () => {
   })
 
   it('keeps Creator Preset target pace in lock-step with CreatorPreset.swift', async () => {
-    const { readFileSync } = await import('node:fs')
-    const { join } = await import('node:path')
-    // Resolve from this file (not process.cwd()) so the test works from any cwd.
-    const swift = readFileSync(
-      join(__dirname, '..', '..', 'Textream', 'Shared', 'CreatorPreset.swift'),
-      'utf8',
-    )
+    const { existsSync, readFileSync } = await import('node:fs')
+    const { dirname, join } = await import('node:path')
+    // Walk up from this file so the test works from any cwd and inside nested StrykerJS sandboxes.
+    let dir = __dirname
+    let swiftPath = join(__dirname, '..', '..', 'Textream', 'Shared', 'CreatorPreset.swift')
+    for (let i = 0; i < 8; i += 1) {
+      const candidate = join(dir, 'Textream', 'Shared', 'CreatorPreset.swift')
+      if (existsSync(candidate)) {
+        swiftPath = candidate
+        break
+      }
+      const parent = dirname(dir)
+      if (parent === dir) break
+      dir = parent
+    }
+    const swift = readFileSync(swiftPath, 'utf8')
     const swiftWpm = [...swift.matchAll(/targetWPM:\s*(\d+)/g)].map((m) => Number(m[1]))
     expect(swiftWpm).toHaveLength(4)
     expect(CREATOR_PRESETS.map((p) => p.targetWpm)).toEqual(swiftWpm)
@@ -571,12 +580,21 @@ describe('Interactive UI & accessibility behaviors', () => {
   })
 
   it('keeps DanteAppLinks.swift pointed at live creators.usedante.app routes', async () => {
-    const { readFileSync } = await import('node:fs')
-    const { join } = await import('node:path')
-    const swift = readFileSync(
-      join(__dirname, '..', '..', 'Textream', 'Shared', 'DanteAppLinks.swift'),
-      'utf8',
-    )
+    const { existsSync, readFileSync } = await import('node:fs')
+    const { dirname, join } = await import('node:path')
+    let dir = __dirname
+    let swiftPath = join(__dirname, '..', '..', 'Textream', 'Shared', 'DanteAppLinks.swift')
+    for (let i = 0; i < 8; i += 1) {
+      const candidate = join(dir, 'Textream', 'Shared', 'DanteAppLinks.swift')
+      if (existsSync(candidate)) {
+        swiftPath = candidate
+        break
+      }
+      const parent = dirname(dir)
+      if (parent === dir) break
+      dir = parent
+    }
+    const swift = readFileSync(swiftPath, 'utf8')
     expect(swift).toContain('https://creators.usedante.app/')
     expect(swift).toContain('https://creators.usedante.app/privacy')
     expect(swift).toContain('https://creators.usedante.app/support')

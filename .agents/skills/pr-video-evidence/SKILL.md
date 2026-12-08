@@ -46,7 +46,7 @@ Create a verification plan mapping acceptance criteria to tests, browser/app/ter
 ## 4. Prepare the Verification Environment
 Use the actual implementation from the current branch:
 - Start the required application and dependent services in an isolated environment.
-- Use the repository's established setup and seed scripts (e.g., `-DanteSeedDemoScripts` for Dante macOS/iOS, isolated localhost HTTP server for `docs/` or LAN Remote/Director surfaces).
+- Use the repository's established setup and seed scripts (e.g., `-DanteSeedDemoScripts` for Dante macOS/iOS, isolated localhost preview server for `web/` or LAN Remote/Director surfaces).
 - Use isolated, deterministic test fixtures.
 - Authenticate using approved test accounts or isolated local credentials.
 - Verify the application is healthy before recording.
@@ -57,12 +57,13 @@ Never bypass authentication, permissions, entitlements, or application validatio
 
 ## 5. Execute Automated Verification
 Run all applicable repository-mandated checks, including:
-- Type checking and compiler checks (`xcodebuild` on macOS hosts).
-- Linting / static checks.
+- Type checking and compiler checks (`xcodebuild` on macOS hosts; `npm --prefix web run typecheck` & `lint`).
+- Linting / static checks (`python3 -B tooling/guardrails/cli.py static`).
 - Unit tests:
   - `python3 -B -m unittest discover -s tests -p 'test_*.py' -v`
   - `TextreamTests` (macOS) and `TextreamiOSTests` (iOS Simulator) on macOS hosts.
-- Integration, contract, and benchmark tests:
+- Integration, contract, formal, and benchmark tests:
+  - `python3 -B tooling/guardrails/cli.py formal --require-tlc`
   - `(cd benchmarks/speech-tracking && go run run.go -check)` when speech/matcher files change.
   - `(cd benchmarks/desktop && go run run.go micro)` when macOS rendering/broadcast files change.
 - End-to-end tests and security/signing checks (`tests/test_release_signing.py`).
@@ -75,12 +76,11 @@ Reuse existing test infrastructure. For each demonstrated workflow, assert the e
 Narrated video evidence must be generated only after the implementation has passed independent engineering review. A successful demonstration is not sufficient evidence of architectural correctness, security, maintainability, or production readiness.
 
 ### 1. Discover Repository-Specific Reviewers
-Before implementation, inspect the repository's:
+Before implementation, run `python3 -B tooling/guardrails/cli.py context --files <paths...>` and inspect the repository's:
 - `AGENTS.md`
 - `CLAUDE.md`
-- Nested product-specific instruction files
-- `.claude/agents/`, `.claude/skills/`, `.claude/prompts/`
 - `.agents/skills/`
+- `docs/adr/README.md`
 - Other repository-defined review procedures
 
 Load all applicable repository instructions. Identify the available review agents, their responsibilities, invocation conditions, and required quality gates. Reuse existing reviewer definitions rather than replacing them with generic prompts. Current repository and product-specific guardrails take precedence over outdated assumptions.
@@ -101,7 +101,7 @@ Each reviewer must receive:
 Reviewers must inspect the actual source code and tests — never rely solely on the implementing agent's summary. Reviewers should initially operate in read-only mode. The implementing agent coordinates all remediation to prevent conflicting edits. Do not recursively dispatch additional review teams from review-only subagents.
 
 ### 3. Mandatory Core Review Team
-For every substantive code change in this repository (`PlaybookMediaLLC/textream`), dispatch the following three core review roles independently:
+For every substantive code change in this repository (`PlaybookMediaLLC/dante-creator-studio`), dispatch the following three core review roles independently:
 
 #### Senior Engineering Reviewer (`senior-code-critic`)
 Responsibilities:
@@ -133,7 +133,7 @@ Dispatch additional domain specialists according to affected functionality and r
 - **SwiftUI / macOS / iOS UI & Accessibility:** Runtime lifecycle, layout, Dark/Light appearance, notch/floating overlays, iOS camera framing, accessibility.
 - **Speech / Audio / Performance:** `PromptMatcher`, `LocalSpeechEngine`, `SpeechRecognizer`, `VoiceActivityDetector`, speech-tracking benchmarks, latency/memory.
 - **Networking, Security, Signing & Privacy:** `BrowserServer`, `DirectorServer`, `OBSWebSocketClient`, `dante://` URLs, App Sandbox entitlements, `Textream/build.sh` Developer ID signing & Apple notarization, CI workflows & secrets, `PrivacyInfo.xcprivacy`.
-- **Web, Docs & DevX Tooling:** `docs/`, `tooling/pr-video-evidence/`, `.github/workflows/`.
+- **Web, Docs & DevX Tooling:** `web/`, `docs/`, `tooling/guardrails/`, `tooling/pr-video-evidence/`, `.github/workflows/`.
 - **Code Quality Remediation:** Invoke targeted cleanup only when review identifies concrete duplication, type-safety, or complexity defects — never introduce unrelated refactoring.
 
 ### 5. Cross-Agent Compatibility
@@ -228,7 +228,7 @@ Build a structured storyboard JSON (`beats` / `scenes`) before recording. Each b
 Organize around what the reviewer needs to verify, not the order code was written. Prioritize evidence over presentation.
 
 ## 7. Capture the Actual Application
-- For web surfaces (`docs/`, LAN Remote/Director UI) and live verification dashboards, use Playwright + Chromium via `tooling/pr-video-evidence/playwright_capture.py`.
+- For web surfaces (`web/`, LAN Remote/Director UI) and live verification dashboards, use Playwright + Chromium via `tooling/pr-video-evidence/playwright_capture.py`.
 - For native macOS / iOS Simulator apps, record the actual running app (`xcrun simctl io <UDID> recordVideo` / `screencapture -v`) and pass the raw recording into `tooling/pr-video-evidence/cli.py narrate`.
 - Record real interactions: navigation, cursor movement, clicking, form/input states, dialog interactions, data updates, validation/error states, recovery, and persisted state.
 - Do not record long installs or compilation waits; do not remove footage that exposes a genuine failure.
@@ -272,7 +272,7 @@ For changes without a standalone web UI (Swift core, CLI scripts, GitHub Actions
 - Benchmark and contract assertions
 - Error handling and recovery paths
 
-Narrate and highlight relevant outputs, redacting any credentials. For genuinely non-demonstrable changes, document an explicit `waiver` (`reason` + `equivalent_artifacts`) — never silently skip verification.
+Narrate and highlight relevant outputs, redacting any credentials. For small non-UI refactors, docs, tooling, or dependency updates (Tier B), document an explicit `waiver` (`reason` + `equivalent_artifacts`) — never silently skip verification.
 
 ## 13. Evidence Integrity
 Bind every recording in `manifest.json` to:
@@ -295,7 +295,7 @@ If inspection fails, fix and regenerate — never present silent, broken, or inc
 
 ## 15. Deliver Evidence
 - Deliver the actual playable `.mp4` directly in the active review thread / artifact channel so the reviewer can play and annotate individual frames (never provide only a text description).
-- Include the accessible recording link and structured PR evidence block in the pull request description without exposing private recordings on public hosts.
+- Include a verifiable `https://` recording/artifact link and structured PR evidence block in the pull request description (placeholder strings like `attached-in-review-thread` and local `file://` paths are rejected in PR validation).
 - Retain raw recording, transcript, captions (`.srt`, `.vtt`), annotation metadata, `manifest.json`, Playwright `trace.zip`, keyframes, and test results outside Git (`.pr-evidence/` is gitignored).
 - Never commit binary recording artifacts to the repository.
 
@@ -343,7 +343,7 @@ When a reviewer submits video frame annotations or PR comments:
 6. Generate a fresh narrated recording for the new head commit SHA (preserving earlier recordings as history; never reusing outdated videos).
 7. Attach the updated recording in the same thread, update the PR evidence summary, and explicitly list addressed vs. remaining comments.
 
-## 18. Dante for Creators (`PlaybookMediaLLC/textream`) Integration
+## 18. Dante for Creators (`PlaybookMediaLLC/dante-creator-studio`) Integration
 Inspect and reuse existing repository infrastructure rather than duplicating it:
 - `tooling/pr-video-evidence/cli.py` (invoked via `npm run devx:video-evidence` or `python3 tooling/pr-video-evidence/cli.py`)
 - `Textream/TextreamTests/DanteScreenshotCaptureTests.swift` and `.github/workflows/capture-screenshots.yml` (static macOS/iOS Dark & Light screenshots)

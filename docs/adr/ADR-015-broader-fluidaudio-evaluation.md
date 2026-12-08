@@ -1,8 +1,8 @@
-# ADR-002: Broader FluidAudio Module Evaluation & Measured Platform Expansion
+# ADR-015: Broader FluidAudio Module Evaluation & Measured Platform Expansion
 
-- **Status:** Accepted (Phase D `#106` — Governance & Evaluation Record; **Zero Production Replacements**)
+- **Status:** Accepted (Phase D `#106` — Governance & Evaluation Record; renumbered from ADR-002 to eliminate numbering collision; **Zero Production Replacements**)
 - **Date:** 2026-11-30
-- **Epic / Issues:** `#93`, `#106` (extends [ADR-001](./ADR-001-fluidaudio-kokoro-tts.md))
+- **Epic / Issues:** `#93`, `#106` (extends [ADR-014](./ADR-014-fluidaudio-kokoro-tts.md))
 - **Owner:** Playbook Interactive Media LLC
 - **Pinned Fork Reference:** `PlaybookMediaLLC/FluidAudio`, branch `dante-clean-tts`, SHA `a522d9ad9a4f2222a7a9a172873840e122c5d6e8`
 - **Reproducible Evaluation Spec:** [`benchmarks/speech-synthesis/fixtures/evaluation_matrix.json`](../../benchmarks/speech-synthesis/fixtures/evaluation_matrix.json) (`cd benchmarks/speech-synthesis && go run run.go -check evaluate`)

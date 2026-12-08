@@ -120,12 +120,21 @@ Next ==
     \/ ExpireCacheTTL
     \/ ExpireBackoff
 
-Spec == Init /\ [][Next]_vars
+Fairness ==
+    /\ \A w \in Workers : WF_vars(CompleteFetchValid(w) \/ CompleteFetchInvalidOrFailed(w))
+    /\ WF_vars(ExpireBackoff)
+
+Spec == Init /\ [][Next]_vars /\ Fairness
 
 \* ---- Safety Invariants ----
 BoundedConcurrentUpstreamFetches == inflightCount <= 1
 NoUntrustedPayloadServed == ~servedUntrusted
 RedirectHopBound == redirectHops <= MaxHops
 CacheImpliesValidated == (cacheState /= "empty") => cacheValidated
+
+\* ---- Temporal Liveness Properties ----
+InflightEventuallyCompletes == (inflightCount > 0) ~> (inflightCount = 0)
+CoalescedWaitersEventuallyReleased ==
+    \A w \in Workers : (workerState[w] = "waiting_coalesced") ~> (workerState[w] = "idle")
 
 ====

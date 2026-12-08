@@ -1,41 +1,20 @@
 ---- MODULE OBSSyncStateMachine_Buggy ----
-\* Deliberately defective model reproducing the audit finding where BeginPrompterLaunch
-\* resets syncedRecording to idle and re-issues StartRecord while OBS is still recording,
-\* violating NoDuplicateOBSStart.
-EXTENDS Naturals
+\* Deliberately defective single-action override using EXTENDS OBSSyncStateMachine:
+\* Allows BeginPrompterLaunch while already syncedRecording (issuing duplicate StartRecord).
+EXTENDS OBSSyncStateMachine
 
-VARIABLES state, obsRecording, duplicateStartIssued
-
-vars == <<state, obsRecording, duplicateStartIssued>>
-
-Init ==
-    /\ state = "idle"
-    /\ obsRecording = FALSE
-    /\ duplicateStartIssued = FALSE
-
-BeginStart ==
-    /\ state = "idle"
-    /\ state' = "awaitingOBSStart"
-    /\ UNCHANGED <<obsRecording, duplicateStartIssued>>
-
-OBSStarted ==
-    /\ state = "awaitingOBSStart"
-    /\ obsRecording' = TRUE
-    /\ state' = "syncedRecording"
-    /\ UNCHANGED duplicateStartIssued
-
-\* DEFECT: allows re-launching while syncedRecording & obsRecording = TRUE!
-BuggyReLaunchWhileSynced ==
+BeginPrompterLaunchBuggy ==
     /\ state = "syncedRecording"
-    /\ obsRecording = TRUE
-    /\ duplicateStartIssued' = TRUE
+    /\ obsConnected = TRUE
+    \* DEFECT: re-enters awaitingOBSStart while obsRecording is already TRUE
     /\ state' = "awaitingOBSStart"
-    /\ UNCHANGED obsRecording
+    /\ duplicateStartIssued' = (duplicateStartIssued \/ obsRecording)
+    /\ UNCHANGED <<obsConnected, obsRecording, initiatedByDante, desktopAudioSafe, unauthorizedStopIssued>>
 
-Next == BeginStart \/ OBSStarted \/ BuggyReLaunchWhileSynced
+BuggyNext ==
+    \/ Next
+    \/ BeginPrompterLaunchBuggy
 
-Spec == Init /\ [][Next]_vars
-
-NoDuplicateOBSStart == ~duplicateStartIssued
+BuggySpec == Init /\ [][BuggyNext]_vars
 
 ====

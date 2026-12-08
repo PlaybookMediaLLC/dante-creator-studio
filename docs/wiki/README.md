@@ -83,4 +83,4 @@ flowchart LR
 - **High-Leverage Creator Speedups:** Issues [`#28`–`#37`](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues)
 - **Extended Pre-Production / On-Set / Post-Production Backlog:** Issues [`#38`–`#67`](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues)
 - **Pillar 06 — On-Device Speech Synthesis, Rehearsal & Delivery Intelligence:** Epic [`#93`](https://github.com/PlaybookMediaLLC/dante-creator-studio/issues/93) & Child Issues `#94`–`#106`
-- **Architecture Decision Records:** [`ADR-001` (Pinned FluidAudio Kokoro v3 TTS)](../adr/ADR-001-fluidaudio-kokoro-tts.md) · [`ADR-002` (Broader FluidAudio 5-Domain Evaluation)](../adr/ADR-002-broader-fluidaudio-evaluation.md)
+- **Architecture Decision Records:** [`ADR-014` (Pinned FluidAudio Kokoro v3 TTS)](../adr/ADR-014-fluidaudio-kokoro-tts.md) · [`ADR-015` (Broader FluidAudio 5-Domain Evaluation)](../adr/ADR-015-broader-fluidaudio-evaluation.md)

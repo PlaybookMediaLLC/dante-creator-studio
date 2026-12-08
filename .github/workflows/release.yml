@@ -21,6 +21,7 @@ jobs:
   plan-release:
     name: Plan Release Version & Build Number
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     outputs:
@@ -29,12 +30,12 @@ jobs:
       build_number: ${{ steps.plan.outputs.build_number }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
 
@@ -56,9 +57,9 @@ jobs:
           DRY_ERR="$RUNNER_TEMP/semantic-release-dry.err"
           set +e
           npx --yes \
-            -p semantic-release@24 \
-            -p @semantic-release/changelog@6 \
-            -p @semantic-release/git@10 \
+            -p semantic-release@24.2.3 \
+            -p @semantic-release/changelog@6.0.3 \
+            -p @semantic-release/git@10.0.1 \
             semantic-release --dry-run --no-ci > "$DRY_LOG" 2> "$DRY_ERR"
           DRY_STATUS=$?
           set -e
@@ -86,7 +87,7 @@ jobs:
 
       - name: Upload planned release notes for Sparkle appcast
         if: steps.plan.outputs.should_release == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: planned-release-notes
           path: ${{ runner.temp }}/release-notes.md
@@ -95,10 +96,11 @@ jobs:
   build-macos:
     name: Build, Test & Package macOS
     runs-on: macos-26
+    timeout-minutes: 90
     needs: [plan-release]
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Test release signing, SPM resolution, appcast, catalog sync & bundle compliance gates
         run: python3 -B -m unittest tests/test_release_signing.py tests/test_spm_resolution.py tests/test_appcast_generator.py tests/test_bundle_compliance.py tests/test_synthesis_catalog_sync.py -v
@@ -203,7 +205,7 @@ jobs:
           echo "version=$XCODE_KEY" >> "$GITHUB_OUTPUT"
 
       - name: Cache SwiftPM source packages
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/spm-source-packages
           key: spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Textream/Vendor/**/Package.swift', 'Textream/Vendor/**/Package@swift-6.2.swift', '**/Package.resolved') }}
@@ -288,7 +290,7 @@ jobs:
       - name: Download planned release notes for Sparkle appcast
         if: steps.sparkle_config.outputs.state == 'enabled' && needs.plan-release.outputs.should_release == 'true'
         continue-on-error: true
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: planned-release-notes
           path: ${{ runner.temp }}/planned-release-notes
@@ -403,7 +405,7 @@ jobs:
           python3 scripts/generate_appcast.py validate release-artifacts/appcast.xml --archive-path "$ARCHIVE"
 
       - name: Upload macOS build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos-release-artifacts
           path: release-artifacts/*
@@ -412,9 +414,11 @@ jobs:
   build-ios:
     name: Build, Test & Package iOS / iPadOS
     runs-on: macos-26
+    timeout-minutes: 60
+    needs: [plan-release]
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Print Xcode & Simulator info
         id: xcode
@@ -426,7 +430,7 @@ jobs:
           xcrun simctl list devices available
 
       - name: Cache SwiftPM source packages
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/spm-source-packages
           key: spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Textream/Vendor/**/Package.swift', 'Textream/Vendor/**/Package@swift-6.2.swift', '**/Package.resolved') }}
@@ -529,7 +533,7 @@ jobs:
           ls -lh release-artifacts/
 
       - name: Upload iOS build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ios-release-artifacts
           path: release-artifacts/*
@@ -538,6 +542,7 @@ jobs:
   semantic-release:
     name: Semantic Release
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
       issues: write
@@ -546,24 +551,24 @@ jobs:
     if: github.ref == 'refs/heads/master' && needs.plan-release.outputs.should_release == 'true'
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           persist-credentials: true
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
 
       - name: Download macOS artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: macos-release-artifacts
           path: release-artifacts
 
       - name: Download iOS artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ios-release-artifacts
           path: release-artifacts
@@ -576,7 +581,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           npx --yes \
-            -p semantic-release@24 \
-            -p @semantic-release/changelog@6 \
-            -p @semantic-release/git@10 \
+            -p semantic-release@24.2.3 \
+            -p @semantic-release/changelog@6.0.3 \
+            -p @semantic-release/git@10.0.1 \
             semantic-release

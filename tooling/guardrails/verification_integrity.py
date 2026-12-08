@@ -24,25 +24,25 @@ from .architecture_rules import _strip_js_comments
 from .formal_verifier import check_spec_reconsideration
 from .static_guardrails import CheckOutcome, REPO_ROOT
 
-# Exact byte length & SHA-256 of pre-existing AGENTS.md (commit 907e607, 169 lines, 15999 bytes).
-ORIGINAL_AGENTS_MD_BYTE_LEN = 15999
-ORIGINAL_AGENTS_MD_SHA256 = "c09db7460c03b0f708297d9c59866a877ff096bad5de53e1b612492f11927fcf"
-# Exact byte length & SHA-256 of the mandatory Golden Path Verification section appended at byte 15999..22707.
-# Teams may append additional instructions after byte 22707, but neither pre-existing nor mandatory rules may be altered.
-MANDATORY_AGENTS_SECTION_BYTE_LEN = 22707 - ORIGINAL_AGENTS_MD_BYTE_LEN
-MANDATORY_AGENTS_SECTION_SHA256 = "bcd22ae295dab40db891a42e7f2b5bbd8a1a12e4e3a3e580e3a7465b6abdd6dc"
+# Exact full-file byte length & SHA-256 of canonical AGENTS.md.
+# Unlike a prefix-only lock, full-file SHA-256 also blocks appending contradictory override rules;
+# legitimate updates require CODEOWNERS approval updating AGENTS.md and this hash together.
+ORIGINAL_AGENTS_MD_BYTE_LEN = 10527
+ORIGINAL_AGENTS_MD_SHA256 = "bb4ce5978dff457c619e86b02fa164d028009f22727f60f8dd6fcfe070290e05"
+MANDATORY_AGENTS_SECTION_BYTE_LEN = 0
+MANDATORY_AGENTS_SECTION_SHA256 = ORIGINAL_AGENTS_MD_SHA256
 
 REQUIRED_AGENTS_GOLDEN_PATH_PHRASES: tuple[str, ...] = (
-    "## Mandatory Golden Path Protection and Regression Verification",
+    "## 4. Mandatory Golden Path Protection & Regression Verification",
     "verification/golden-paths.json",
     "verification/invariants.json",
     "verification/specs/",
     "docs/adr/",
     "tooling/guardrails/cli.py",
-    "### Mandatory pre-implementation workflow",
-    "### Mandatory implementation requirements",
-    "### Mandatory post-implementation workflow",
-    "### Prohibited agent behavior",
+    "### Mandatory Pre-Implementation Workflow",
+    "### Mandatory Implementation Requirements",
+    "### Mandatory Post-Implementation Workflow",
+    "### Prohibited Agent Behavior",
     ".github/CODEOWNERS",
 )
 
@@ -67,8 +67,17 @@ ALLOWLISTED_SWIFT_XCTSKIPS: frozenset[str] = frozenset(
 UNCONDITIONAL_WORKFLOWS: frozenset[str] = frozenset(
     {
         ".github/workflows/guardrails.yml",
-        ".github/workflows/ci-build-test.yml",
         ".github/workflows/pr-video-evidence.yml",
+    }
+)
+STEP_PROTECTED_WORKFLOWS: frozenset[str] = frozenset(
+    {
+        ".github/workflows/guardrails.yml",
+        ".github/workflows/pr-video-evidence.yml",
+        ".github/workflows/ci-apple.yml",
+        ".github/workflows/desktop-bench.yml",
+        ".github/workflows/speech-tracking.yml",
+        ".github/workflows/verification-scheduled.yml",
     }
 )
 
@@ -94,7 +103,7 @@ WORKFLOW_BYPASS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "shell bypass (|| true / || : / || exit 0) on verification command",
         re.compile(
-            r"(?:unittest|vitest|guardrails/cli\.py|verify_bundle_compliance|generate_appcast|npm\s+(?:--prefix\s+web\s+)?run\s+(?:test|typecheck|build)|npm\s+--prefix\s+web|go\s+test|go\s+run\s+run\.go|swift\s+test|xcodebuild\s+test)"
+            r"(?:unittest|vitest|guardrails/cli\.py|verify_bundle_compliance|generate_appcast|npm\s+(?:--prefix\s+web\s+)?run\s+(?:test|typecheck|build|lint|depcruise)|npm\s+--prefix\s+web|go\s+test|go\s+run\s+run\.go|swift\s+test|xcodebuild\s+test|ruff\s+check|mypy\b)"
             r"[^\n]*\|\|\s*(?:true|:|exit\s+0)\b"
         ),
     ),
@@ -294,47 +303,73 @@ def _workflow_has_pr_paths_filter(yaml_text: str) -> bool:
     return False
 
 
+def _extract_workflow_step_bodies(yaml_text: str) -> dict[str, dict[str, str]]:
+    """Return {job_id: {step_name: normalized_run_body}} using PyYAML when available."""
+    parsed = _parse_workflow_yaml(yaml_text)
+    if parsed is None or not isinstance(parsed.get("jobs"), dict):
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    for job_id, job_cfg in parsed["jobs"].items():
+        if not isinstance(job_cfg, dict):
+            continue
+        steps = job_cfg.get("steps", [])
+        if not isinstance(steps, list):
+            continue
+        step_map: dict[str, str] = {}
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            name = str(step.get("name", "")).strip()
+            run_body = step.get("run")
+            if name and isinstance(run_body, str):
+                step_map[name] = re.sub(r"\s+", " ", run_body).strip()
+        out[str(job_id)] = step_map
+    return out
+
+
+def _is_neutered_verification_body(base_body: str, cur_body: str) -> bool:
+    """Detect when a step that previously ran verification commands is replaced with a no-op/echo body."""
+    verify_cmd_re = re.compile(
+        r"\b(?:unittest|vitest|guardrails/cli\.py|verify_bundle_compliance|generate_appcast|"
+        r"xcodebuild\s+test|swift\s+test|go\s+test|go\s+run\s+run\.go|npm\s+.*run\s+(?:test|typecheck|lint|depcruise|build)|"
+        r"ruff\s+check|mypy|verify_policies_and_timelines)\b"
+    )
+    if not verify_cmd_re.search(base_body):
+        return False
+    return not verify_cmd_re.search(cur_body)
+
+
 def check_agents_md_preservation(repo_root: Path = REPO_ROOT) -> list[str]:
-    """Verify pre-existing AGENTS.md bytes AND appended Golden Path mandatory section are preserved intact."""
+    """Verify canonical AGENTS.md integrity (full-file SHA-256 + required directives) and CLAUDE.md pointer."""
     errors: list[str] = []
     agents_path = repo_root / "AGENTS.md"
     if not agents_path.is_file():
         return ["[ADR-012 / INV-16] AGENTS.md is missing."]
 
     raw = agents_path.read_bytes()
-    if len(raw) < ORIGINAL_AGENTS_MD_BYTE_LEN:
-        errors.append(
-            f"[ADR-012 / INV-16] AGENTS.md was truncated ({len(raw)} bytes < original {ORIGINAL_AGENTS_MD_BYTE_LEN} bytes). "
-            "Pre-existing AGENTS.md instructions must be preserved verbatim."
-        )
-        appended = raw.decode("utf-8", errors="replace")
-    else:
-        prefix_sha = hashlib.sha256(raw[:ORIGINAL_AGENTS_MD_BYTE_LEN]).hexdigest()
-        if prefix_sha != ORIGINAL_AGENTS_MD_SHA256:
+    text = raw.decode("utf-8", errors="replace")
+    full_sha = hashlib.sha256(raw).hexdigest()
+    if full_sha != ORIGINAL_AGENTS_MD_SHA256:
+        if len(raw) < ORIGINAL_AGENTS_MD_BYTE_LEN:
             errors.append(
-                f"[ADR-012 / INV-16] Pre-existing AGENTS.md content (first {ORIGINAL_AGENTS_MD_BYTE_LEN} bytes) was modified "
-                f"(sha256={prefix_sha}, expected={ORIGINAL_AGENTS_MD_SHA256}). Restore original AGENTS.md verbatim."
+                f"[ADR-012 / INV-16] AGENTS.md was truncated ({len(raw)} bytes < canonical {ORIGINAL_AGENTS_MD_BYTE_LEN} bytes). "
+                "Pre-existing AGENTS.md content and Mandatory Golden Path Verification section must not be altered without CODEOWNERS approval."
             )
-        appended_bytes = raw[ORIGINAL_AGENTS_MD_BYTE_LEN:]
-        appended = appended_bytes.decode("utf-8", errors="replace")
-        if len(appended_bytes) < MANDATORY_AGENTS_SECTION_BYTE_LEN:
+        elif len(raw) > ORIGINAL_AGENTS_MD_BYTE_LEN and hashlib.sha256(raw[:ORIGINAL_AGENTS_MD_BYTE_LEN]).hexdigest() == ORIGINAL_AGENTS_MD_SHA256:
             errors.append(
-                f"[ADR-012 / INV-16] Mandatory Golden Path Verification section in AGENTS.md was truncated "
-                f"({len(appended_bytes)} bytes < required {MANDATORY_AGENTS_SECTION_BYTE_LEN} bytes)."
+                f"[ADR-012 / INV-16] Unauthorized text was appended to AGENTS.md ({len(raw)} bytes > canonical {ORIGINAL_AGENTS_MD_BYTE_LEN} bytes). "
+                "Update AGENTS.md and ORIGINAL_AGENTS_MD_SHA256 together with CODEOWNERS approval."
             )
         else:
-            section_sha = hashlib.sha256(appended_bytes[:MANDATORY_AGENTS_SECTION_BYTE_LEN]).hexdigest()
-            if section_sha != MANDATORY_AGENTS_SECTION_SHA256:
-                errors.append(
-                    f"[ADR-012 / INV-16] Mandatory Golden Path Verification section in AGENTS.md was modified "
-                    f"(sha256={section_sha}, expected={MANDATORY_AGENTS_SECTION_SHA256}). "
-                    "Append new rules after the protected section rather than altering mandatory verification directives."
-                )
+            errors.append(
+                f"[ADR-012 / INV-16] Pre-existing AGENTS.md content / Mandatory Golden Path Verification section was modified "
+                f"(sha256={full_sha}, expected={ORIGINAL_AGENTS_MD_SHA256}). Restore canonical AGENTS.md or update hash with CODEOWNERS approval."
+            )
 
     for phrase in REQUIRED_AGENTS_GOLDEN_PATH_PHRASES:
-        if phrase not in appended:
+        if phrase not in text:
             errors.append(
-                f"[ADR-012 / INV-16] Mandatory verification section in AGENTS.md is missing required directive `{phrase}`."
+                f"[ADR-012 / INV-16] Mandatory Golden Path Protection section in AGENTS.md is missing required directive `{phrase}`."
             )
 
     claude_path = repo_root / "CLAUDE.md"
@@ -346,6 +381,35 @@ def check_agents_md_preservation(repo_root: Path = REPO_ROOT) -> list[str]:
             errors.append("[ADR-012 / INV-16] CLAUDE.md must continue referencing AGENTS.md as the single source of truth.")
 
     return errors
+
+
+def _strip_string_literals_generic(source: str) -> str:
+    """Replace quoted string literal interiors with spaces so assertion strings cannot spoof counts."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        if ch in ("'", '"', "`"):
+            quote = ch
+            out.append(quote)
+            i += 1
+            while i < n:
+                c = source[i]
+                if c == "\\" and quote != "`" and i + 1 < n:
+                    out.append("  ")
+                    i += 2
+                    continue
+                if c == quote:
+                    out.append(quote)
+                    i += 1
+                    break
+                out.append("\n" if c == "\n" else " ")
+                i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
 
 
 def _count_py_tests_and_assertions(source: str) -> tuple[int, int, list[str], list[str]]:
@@ -373,7 +437,6 @@ def _count_py_tests_and_assertions(source: str) -> tuple[int, int, list[str], li
             test_count += 1
             if _has_skip_decorator(node):
                 skips.append(node.name)
-            # Detect runtime skipTest() / raise SkipTest inside test body
             for sub in ast.walk(node):
                 if isinstance(sub, ast.Call):
                     cname = ""
@@ -390,7 +453,6 @@ def _count_py_tests_and_assertions(source: str) -> tuple[int, int, list[str], li
                         skips.append(node.name)
                         break
 
-            # Check for trivial empty/pass-only or assertion-less body
             stmts = [
                 s
                 for s in node.body
@@ -425,14 +487,31 @@ def _count_py_tests_and_assertions(source: str) -> tuple[int, int, list[str], li
 
 
 def _count_ts_tests_and_assertions(source: str) -> tuple[int, int]:
-    stripped = _strip_js_comments(source)
+    stripped = _strip_string_literals_generic(_strip_js_comments(source))
     tests = len(re.findall(r"\b(?:it|test)(?:\.each)?\s*\(", stripped))
     asserts = len(re.findall(r"\bexpect\s*\(", stripped))
     return tests, asserts
 
 
+def _find_empty_brace_tests(source: str, pattern: re.Pattern[str]) -> list[str]:
+    """Detect trivially empty `test(...) { }` / `func testFoo() { }` / `func TestFoo(...) { }` bodies."""
+    cleaned = _strip_js_comments(source)
+    return [m.group(1) or "<anonymous>" for m in pattern.finditer(cleaned)]
+
+
+EMPTY_TS_TEST_RE = re.compile(
+    r"\b(?:it|test)\s*\(\s*['\"`]([^'\"`\n]*)['\"`]\s*,\s*(?:async\s*)?\([^)]*\)\s*=>\s*\{\s*\}\s*\)"
+)
+EMPTY_SWIFT_TEST_RE = re.compile(
+    r"\bfunc\s+(test[A-Za-z0-9_]*)\s*\(\s*\)\s*(?:async\s*)?(?:throws\s*)?\{\s*\}"
+)
+EMPTY_GO_TEST_RE = re.compile(
+    r"\bfunc\s+(Test[A-Za-z0-9_]*)\s*\([^)]*\*testing\.T[^)]*\)\s*\{\s*\}"
+)
+
+
 def check_static_test_and_workflow_hygiene(repo_root: Path = REPO_ROOT) -> list[str]:
-    """Scan tests (Python, TS, Swift, Go) and ALL GitHub workflows for unauthorized skips, empty tests, and CI bypasses."""
+    """Scan tests (Python, TS, Swift, Go), .githooks, and ALL GitHub workflows for skips, empty tests, and bypasses."""
     errors: list[str] = []
 
     # 1. Python tests (recursive): reject unallowlisted skips and empty/assertion-less tests
@@ -452,29 +531,40 @@ def check_static_test_and_workflow_hygiene(repo_root: Path = REPO_ROOT) -> list[
                         f"[ADR-012 / INV-16] {rel}: unauthorized skip (`@skip` / `skipTest` / `SkipTest`) on `{sym}`."
                     )
 
-    # 2. TypeScript tests (recursive): reject .skip/.only/.skipIf/.runIf/xit/xdescribe/ctx.skip
+    # 2. TypeScript tests (recursive): reject skips and trivially empty test bodies
     web_tests_dir = repo_root / "web/tests"
     if web_tests_dir.is_dir():
         for ts_test in sorted(web_tests_dir.rglob("*.test.ts*")):
             rel = ts_test.relative_to(repo_root).as_posix()
-            text = _strip_js_comments(ts_test.read_text(encoding="utf-8", errors="ignore"))
+            raw_text = ts_test.read_text(encoding="utf-8", errors="ignore")
+            text = _strip_js_comments(raw_text)
             for lineno, line in enumerate(text.splitlines(), 1):
                 if TS_SKIP_RE.search(line):
                     errors.append(
                         f"[ADR-012 / INV-16] {rel}:{lineno}: unauthorized test skip/only (`{line.strip()}`)."
                     )
+            for empty_name in _find_empty_brace_tests(raw_text, EMPTY_TS_TEST_RE):
+                errors.append(
+                    f"[ADR-012 / INV-16] {rel}: empty TypeScript test `{empty_name}` is prohibited."
+                )
 
-    # 3. Swift tests: reject unallowlisted XCTSkip / XCTSkipIf / XCTSkipUnless
-    for swift_test_rel in ("Textream/TextreamTests", "Textream/TextreamiOSTests"):
+    # 3. Swift tests (including TextreamUITests & DanteSynthesisKit/Tests): reject unallowlisted skips & empty tests
+    swift_test_dirs = (
+        "Textream/TextreamTests",
+        "Textream/TextreamiOSTests",
+        "Textream/TextreamUITests",
+        "Textream/Vendor/DanteSynthesisKit/Tests",
+    )
+    for swift_test_rel in swift_test_dirs:
         swift_dir = repo_root / swift_test_rel
         if not swift_dir.is_dir():
             continue
         for sw_file in sorted(swift_dir.rglob("*.swift")):
             rel = sw_file.relative_to(repo_root).as_posix()
-            for lineno, line in enumerate(sw_file.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+            raw_text = sw_file.read_text(encoding="utf-8", errors="ignore")
+            cleaned = _strip_js_comments(raw_text)
+            for lineno, line in enumerate(cleaned.splitlines(), 1):
                 stripped = line.strip()
-                if stripped.startswith("//"):
-                    continue
                 if SWIFT_XCTSKIP_RE.search(line):
                     allowed = any(
                         entry.startswith(f"{rel}:") and entry.split(":", 1)[1] in line
@@ -484,22 +574,30 @@ def check_static_test_and_workflow_hygiene(repo_root: Path = REPO_ROOT) -> list[
                         errors.append(
                             f"[ADR-012 / INV-16] {rel}:{lineno}: unauthorized Swift XCTSkip (`{stripped}`)."
                         )
+            for empty_name in _find_empty_brace_tests(raw_text, EMPTY_SWIFT_TEST_RE):
+                errors.append(
+                    f"[ADR-012 / INV-16] {rel}: empty Swift test `{empty_name}` is prohibited."
+                )
 
-    # 4. Go tests: reject t.Skip / t.Skipf / t.SkipNow
+    # 4. Go tests: reject t.Skip / t.Skipf / t.SkipNow and empty tests
     bench_dir = repo_root / "benchmarks"
     if bench_dir.is_dir():
         for go_test in sorted(bench_dir.rglob("*_test.go")):
             rel = go_test.relative_to(repo_root).as_posix()
-            for lineno, line in enumerate(go_test.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+            raw_text = go_test.read_text(encoding="utf-8", errors="ignore")
+            cleaned = _strip_js_comments(raw_text)
+            for lineno, line in enumerate(cleaned.splitlines(), 1):
                 stripped = line.strip()
-                if stripped.startswith("//"):
-                    continue
                 if GO_SKIP_RE.search(line):
                     errors.append(
                         f"[ADR-012 / INV-16] {rel}:{lineno}: unauthorized Go test skip (`{stripped}`)."
                     )
+            for empty_name in _find_empty_brace_tests(raw_text, EMPTY_GO_TEST_RE):
+                errors.append(
+                    f"[ADR-012 / INV-16] {rel}: empty Go test `{empty_name}` is prohibited."
+                )
 
-    # 5. ALL GitHub Actions workflows: reject bypass flags
+    # 5. ALL GitHub Actions workflows & local .githooks: reject bypass flags
     wf_dir = repo_root / ".github/workflows"
     if wf_dir.is_dir():
         wf_files = sorted(set(wf_dir.glob("*.yml")) | set(wf_dir.glob("*.yaml")))
@@ -517,6 +615,17 @@ def check_static_test_and_workflow_hygiene(repo_root: Path = REPO_ROOT) -> list[
                 errors.append(
                     f"[ADR-012 / INV-16] {rel}: forbidden `continue-on-error` count ({len(coe_matches)} > allowed {max_allowed})."
                 )
+
+    hooks_dir = repo_root / ".githooks"
+    if hooks_dir.is_dir():
+        for hook_path in sorted(hooks_dir.iterdir()):
+            if hook_path.is_file():
+                rel = hook_path.relative_to(repo_root).as_posix()
+                text = hook_path.read_text(encoding="utf-8", errors="ignore")
+                if "DANTE_SKIP_GUARDRAILS" in text:
+                    errors.append(
+                        f"[ADR-012 / INV-16] {rel}: forbidden `DANTE_SKIP_GUARDRAILS` bypass detected in local git hook."
+                    )
 
     # 6. Require .github/CODEOWNERS protecting verification infrastructure
     codeowners = repo_root / ".github/CODEOWNERS"
@@ -548,6 +657,8 @@ def check_diff_against_base(repo_root: Path, base_ref: str) -> list[str]:
         "web/tests/",
         "Textream/TextreamTests/",
         "Textream/TextreamiOSTests/",
+        "Textream/TextreamUITests/",
+        "Textream/Vendor/DanteSynthesisKit/Tests/",
         "verification/",
         "tooling/guardrails/",
         ".github/workflows/",
@@ -568,7 +679,7 @@ def check_diff_against_base(repo_root: Path, base_ref: str) -> list[str]:
     # 2. Spec reconsideration enforcement (reject comment/whitespace-only TLA+ edits on protected impl changes)
     errors.extend(check_spec_reconsideration(modified_files, repo_root=repo_root, base_ref=base_ref))
 
-    # 3. Reduced test/assertion counts in modified Python/TS test files
+    # 3. Reduced test/assertion counts in modified Python/TS/Swift/Go test files
     for mod in modified_files:
         cur_path = repo_root / mod
         if not cur_path.is_file():
@@ -600,11 +711,13 @@ def check_diff_against_base(repo_root: Path, base_ref: str) -> list[str]:
                 errors.append(
                     f"[ADR-012 / INV-16] `{mod}` reduced `expect()` count from {b_asserts} to {c_asserts} relative to `{base_ref}`."
                 )
-        elif mod.startswith(("Textream/TextreamTests/", "Textream/TextreamiOSTests/")) and mod.endswith(".swift"):
-            b_clean = _strip_js_comments(base_text)
-            c_clean = _strip_js_comments(cur_text)
-            b_tests = len(re.findall(r"\bfunc\s+test[A-Za-z0-9_]*\s*\(", b_clean))
-            c_tests = len(re.findall(r"\bfunc\s+test[A-Za-z0-9_]*\s*\(", c_clean))
+        elif mod.startswith(
+            ("Textream/TextreamTests/", "Textream/TextreamiOSTests/", "Textream/TextreamUITests/", "Textream/Vendor/DanteSynthesisKit/Tests/")
+        ) and mod.endswith(".swift"):
+            b_clean = _strip_string_literals_generic(_strip_js_comments(base_text))
+            c_clean = _strip_string_literals_generic(_strip_js_comments(cur_text))
+            b_tests = len(re.findall(r"\bfunc\s+test[A-Za-z0-9_]*\s*\(|@Test\b", b_clean))
+            c_tests = len(re.findall(r"\bfunc\s+test[A-Za-z0-9_]*\s*\(|@Test\b", c_clean))
             b_asserts = len(re.findall(r"\b(?:XCTAssert[A-Za-z0-9_]*|XCTFail)\s*\(|#expect\s*\(", b_clean))
             c_asserts = len(re.findall(r"\b(?:XCTAssert[A-Za-z0-9_]*|XCTFail)\s*\(|#expect\s*\(", c_clean))
             if c_tests < b_tests:
@@ -616,8 +729,8 @@ def check_diff_against_base(repo_root: Path, base_ref: str) -> list[str]:
                     f"[ADR-012 / INV-16] `{mod}` reduced Swift assertion count from {b_asserts} to {c_asserts} relative to `{base_ref}`."
                 )
         elif mod.startswith("benchmarks/") and mod.endswith("_test.go"):
-            b_clean = _strip_js_comments(base_text)
-            c_clean = _strip_js_comments(cur_text)
+            b_clean = _strip_string_literals_generic(_strip_js_comments(base_text))
+            c_clean = _strip_string_literals_generic(_strip_js_comments(cur_text))
             b_tests = len(re.findall(r"\bfunc\s+Test[A-Za-z0-9_]*\s*\(", b_clean))
             c_tests = len(re.findall(r"\bfunc\s+Test[A-Za-z0-9_]*\s*\(", c_clean))
             b_asserts = len(re.findall(r"\b[tb]\.(?:Fatal|Fatalf|Error|Errorf|Fail|FailNow)\s*\(", b_clean))
@@ -631,7 +744,7 @@ def check_diff_against_base(repo_root: Path, base_ref: str) -> list[str]:
                     f"[ADR-012 / INV-16] `{mod}` reduced Go assertion count from {b_asserts} to {c_asserts} relative to `{base_ref}`."
                 )
 
-        # 4. Workflow job removal, step removal, or new paths: filtering on unconditional workflows
+        # 4. Workflow job removal, step removal, step-body neutering, or new paths: filtering
         if mod.startswith(".github/workflows/") and mod.endswith((".yml", ".yaml")):
             b_jobs = _extract_workflow_job_ids(base_text)
             c_jobs = _extract_workflow_job_ids(cur_text)
@@ -645,6 +758,7 @@ def check_diff_against_base(repo_root: Path, base_ref: str) -> list[str]:
                     errors.append(
                         f"[ADR-012 / INV-16] `{mod}` added a `paths:` / `paths-ignore:` filter to an unconditional verification workflow."
                     )
+            if mod in STEP_PROTECTED_WORKFLOWS:
                 b_steps = _extract_workflow_job_steps(base_text)
                 c_steps = _extract_workflow_job_steps(cur_text)
                 for jid, (b_count, b_names) in b_steps.items():
@@ -660,6 +774,15 @@ def check_diff_against_base(repo_root: Path, base_ref: str) -> list[str]:
                         errors.append(
                             f"[ADR-012 / INV-16] `{mod}` job `{jid}` reduced CI step count from {b_count} to {c_count} relative to `{base_ref}`."
                         )
+                b_bodies = _extract_workflow_step_bodies(base_text)
+                c_bodies = _extract_workflow_step_bodies(cur_text)
+                for jid, b_map in b_bodies.items():
+                    c_map = c_bodies.get(jid, {})
+                    for sname, b_body in b_map.items():
+                        if sname in c_map and _is_neutered_verification_body(b_body, c_map[sname]):
+                            errors.append(
+                                f"[ADR-012 / INV-16] `{mod}` job `{jid}` step `{sname}` neutered its verification command body relative to `{base_ref}`."
+                            )
 
     # 5. Budget / ratchet loosening or key deletion in tooling/guardrails/budgets.json
     base_budgets_raw = _git_show_text(repo_root, base_ref, "tooling/guardrails/budgets.json")

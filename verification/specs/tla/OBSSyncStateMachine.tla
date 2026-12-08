@@ -153,12 +153,25 @@ Next ==
     \/ OBSDisconnected
     \/ OBSReconnected
 
-Spec == Init /\ [][Next]_vars
+Fairness ==
+    /\ WF_vars(OBSStartedWhileAwaiting \/ StartWaitTimeoutOrError \/ OBSDisconnected)
+    /\ WF_vars(OBSStartedWhileCancelling \/ StartWaitTimeoutOrError \/ OBSDisconnected)
+    /\ WF_vars(OBSStopped \/ OBSDisconnected)
+
+Spec == Init /\ [][Next]_vars /\ Fairness
 
 \* ---- Safety Invariants ----
 NoDuplicateOBSStart == ~duplicateStartIssued
 StopOnlyOwnedRecording == ~unauthorizedStopIssued
 DisconnectClearsSyncedState == (~obsConnected) => (state = "idle" /\ ~initiatedByDante)
 FailClosedDesktopAudio == (~obsConnected) => (~desktopAudioSafe)
+
+\* ---- Temporal Liveness Properties ----
+AwaitingStartEventuallyResolves ==
+    (state = "awaitingOBSStart") ~> (state \in {"syncedRecording", "idle", "cancellingOBSStart"})
+CancellingEventuallyResolves ==
+    (state = "cancellingOBSStart") ~> (state \in {"awaitingOBSStop", "idle"})
+AwaitingStopEventuallyResolves ==
+    (state = "awaitingOBSStop") ~> (state = "idle")
 
 ====

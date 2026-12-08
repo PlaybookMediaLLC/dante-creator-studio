@@ -480,7 +480,7 @@ class SwiftPMResolutionTests(unittest.TestCase):
         for wf_path, expected_resolve_calls, expected_cloned_flags in workflows:
             with self.subTest(workflow=wf_path.name):
                 content = wf_path.read_text()
-                self.assertIn("uses: actions/cache@v4", content)
+                self.assertRegex(content, r"uses: actions/cache@[0-9a-f]{40}")
                 self.assertIn("path: ${{ runner.temp }}/spm-source-packages", content)
                 self.assertIn("key: spm-v1-", content)
                 self.assertIn("Textream/Vendor/**/Package.swift", content)

@@ -1,24 +1,31 @@
 import { createServerFn } from '@tanstack/react-start'
+import { z } from 'zod'
 import { FALLBACK_RELEASE, SITE, type ReleaseInfo } from '../data/site'
 import { parseAllowedGitHubDownloadUrl, readBoundedText } from './urlPolicy'
 
-interface GitHubAsset {
-  name?: string
-  browser_download_url?: string
-  size?: number
-}
+const SEMVER_TAG_RE = /^v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/
 
-interface GitHubReleaseResponse {
-  tag_name?: string
-  html_url?: string
-  assets?: GitHubAsset[]
-}
+const GitHubAssetSchema = z.object({
+  name: z.string().optional(),
+  browser_download_url: z.string().optional(),
+  size: z.number().finite().nonnegative().optional(),
+})
+
+const GitHubReleaseSchema = z.object({
+  tag_name: z
+    .string()
+    .transform((s) => s.trim())
+    .refine((s) => SEMVER_TAG_RE.test(s), 'Invalid semver tag_name'),
+  html_url: z.string().optional(),
+  assets: z.array(GitHubAssetSchema).optional(),
+})
+
+type GitHubReleaseResponse = z.infer<typeof GitHubReleaseSchema>
 
 const SUCCESS_CACHE_TTL_MS = 10 * 60 * 1000
 const FAILURE_BACKOFF_TTL_MS = 60 * 1000
 const FETCH_TIMEOUT_MS = 1500
 const MAX_RELEASE_JSON_BYTES = 512 * 1024
-const SEMVER_TAG_RE = /^v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/
 
 let cachedRelease: { value: ReleaseInfo; expiresAt: number } | null = null
 let inflightFetch: Promise<ReleaseInfo> | null = null
@@ -40,7 +47,7 @@ export function formatMegabytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB · Universal macOS`
 }
 
-export function mapGitHubRelease(payload: GitHubReleaseResponse): ReleaseInfo {
+export function mapGitHubRelease(payload: Partial<GitHubReleaseResponse>): ReleaseInfo {
   const rawTag = typeof payload.tag_name === 'string' ? payload.tag_name.trim() : undefined
   const safeTag = rawTag && SEMVER_TAG_RE.test(rawTag)
     ? rawTag
@@ -74,15 +81,7 @@ export function mapGitHubRelease(payload: GitHubReleaseResponse): ReleaseInfo {
 }
 
 function isValidReleasePayload(payload: unknown): payload is GitHubReleaseResponse {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    return false
-  }
-  const obj = payload as GitHubReleaseResponse
-  if (obj.assets !== undefined && !Array.isArray(obj.assets)) {
-    return false
-  }
-  const tag = obj.tag_name
-  return typeof tag === 'string' && SEMVER_TAG_RE.test(tag.trim())
+  return GitHubReleaseSchema.safeParse(payload).success
 }
 
 export async function fetchLatestRelease(

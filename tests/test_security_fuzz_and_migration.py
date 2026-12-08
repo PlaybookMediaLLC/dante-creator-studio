@@ -253,5 +253,66 @@ class DirectorHarnessAuthAndConcurrencyTests(unittest.TestCase):
             self.assertEqual(harness.snapshot_commands(), [])
 
 
+class HypothesisPropertyAndDifferentialParityTests(unittest.TestCase):
+    def test_hypothesis_rejects_arbitrary_hostile_urls_and_malformed_ports(self) -> None:
+        """Hypothesis property-based test with automatic shrinking across hostile URL structures."""
+        from hypothesis import given, settings, strategies as st
+
+        @settings(max_examples=120, deadline=None, derandomize=True)
+        @given(
+            scheme=st.sampled_from(["http", "ftp", "javascript", "data", "file", "ws"]),
+            host=st.sampled_from(
+                ["evil.example", "github.com.evil.com", "127.0.0.1", "169.254.169.254", "[::1]", "localhost"]
+            ),
+            slug=st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789-_.", min_size=1, max_size=24),
+            bad_port=st.integers(min_value=1, max_value=65535).filter(lambda p: p != 443),
+        )
+        def _check(scheme: str, host: str, slug: str, bad_port: int) -> None:
+            for candidate in (
+                f"{scheme}://github.com/PlaybookMediaLLC/dante-creator-studio/{slug}",
+                f"https://{host}/PlaybookMediaLLC/dante-creator-studio/{slug}",
+                f"https://github.com:{bad_port}/PlaybookMediaLLC/dante-creator-studio/{slug}",
+                f"https://user:pass@github.com/PlaybookMediaLLC/dante-creator-studio/{slug}",
+                f"https://github.com/PlaybookMediaLLC/dante-creator-studio/../{slug}",
+            ):
+                self.assertFalse(generate_appcast.is_allowed_https_url(candidate), f"Rejected expected for {candidate!r}")
+
+        _check()
+
+    def test_cross_language_ts_python_url_policy_parity(self) -> None:
+        """Differential parity check: TS `urlPolicy.ts` and Python `generate_appcast.py` agree on every URL corpus case."""
+        corpus = [
+            "https://github.com/PlaybookMediaLLC/dante-creator-studio/releases/download/v1.20.0/Dante.app.zip",
+            "https://github.com/PlaybookMediaLLC/textream/releases/download/v1.8.0/Dante.app.zip",
+            "https://objects.githubusercontent.com/github-production-release-asset/1234/asset",
+            "https://release-assets.githubusercontent.com/github-production-release-asset/5678/asset",
+            "http://github.com/PlaybookMediaLLC/dante-creator-studio/releases/download/v1.0.0/a.zip",
+            "https://github.com/AttackerOrg/dante-creator-studio/releases/download/v1.0.0/a.zip",
+            "https://github.com/PlaybookMediaLLC/dante-creator-studio-evil/releases/download/v1.0.0/a.zip",
+            "https://github.com:8443/PlaybookMediaLLC/dante-creator-studio/releases/download/v1.0.0/a.zip",
+            "https://user:pass@github.com/PlaybookMediaLLC/dante-creator-studio/releases/download/v1.0.0/a.zip",
+            "https://github.com/PlaybookMediaLLC/dante-creator-studio/../../AttackerOrg/evil.zip",
+            "https://github.com/PlaybookMediaLLC/dante-creator-studio/%2e%2e/evil.zip",
+            "https://creators.usedante.app/appcast.xml",
+            "https://169.254.169.254/latest/meta-data/",
+            "javascript:alert(1)",
+        ]
+        py_results = [generate_appcast.is_allowed_https_url(u) for u in corpus]
+        # Verify expected decisions directly and confirm TS urlPolicy.ts mirrors every allowlisted host & prefix
+        self.assertEqual(py_results[:4], [True, True, True, True])
+        self.assertEqual(py_results[4:], [False] * (len(corpus) - 4))
+        ts_policy = (REPO_ROOT / "web/src/server/urlPolicy.ts").read_text(encoding="utf-8")
+        ts_site = (REPO_ROOT / "web/src/data/site.ts").read_text(encoding="utf-8")
+        for required_token in (
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "/${SITE.githubRepo}/",
+            "/PlaybookMediaLLC/textream/",
+        ):
+            self.assertIn(required_token, ts_policy)
+        self.assertIn("PlaybookMediaLLC/dante-creator-studio", ts_site)
+
+
 if __name__ == "__main__":
     unittest.main()
