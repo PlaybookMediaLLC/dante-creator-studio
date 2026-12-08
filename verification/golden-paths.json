@@ -1045,6 +1045,9 @@
         "PublishPackAIService.generateDescriptionPack",
         "PublishPackAIService.generatePolishedOrLocalizedCaptions",
         "PublishPackAIService.generateSocialCaptions",
+        "StudioMediaConverter.convert",
+        "AuditAIService.runCopyrightPreflight",
+        "AuditAIService.runBrandConsistencyAudit",
         "handleGeminiProxyStatus",
         "handleGeminiProxyForward"
       ],
@@ -1060,6 +1063,10 @@
         "Textream/Shared/AI/ThumbnailCanvasDocument.swift",
         "Textream/Shared/AI/PackagingAIService.swift",
         "Textream/Shared/AI/PublishPackAIService.swift",
+        "Textream/Shared/AI/BrandKit.swift",
+        "Textream/Shared/AI/AuditAIService.swift",
+        "Textream/Shared/Media/PlatformMediaPreset.swift",
+        "Textream/Shared/Media/StudioMediaConverter.swift",
         "web/src/server/geminiProxy.ts",
         "web/src/routes/api.v1.ai.status.ts",
         "web/src/routes/api.v1.ai.generate.ts",
@@ -1077,6 +1084,10 @@
         "Textream/Shared/AI/ThumbnailCanvasDocument.swift",
         "Textream/Shared/AI/PackagingAIService.swift",
         "Textream/Shared/AI/PublishPackAIService.swift",
+        "Textream/Shared/AI/BrandKit.swift",
+        "Textream/Shared/AI/AuditAIService.swift",
+        "Textream/Shared/Media/PlatformMediaPreset.swift",
+        "Textream/Shared/Media/StudioMediaConverter.swift",
         "Textream/Textream/Studio/Views/GeminiSettingsView.swift",
         "Textream/Textream/Studio/Views/AIScriptCopilotSheet.swift",
         "Textream/Textream/Studio/Views/AIPronunciationSuggestionsSheet.swift",
@@ -1085,12 +1096,14 @@
         "Textream/Textream/Studio/Views/ThumbnailStudioSheet.swift",
         "Textream/Textream/Studio/Views/ThumbnailStudioInspectorPanel.swift",
         "Textream/Textream/Studio/Views/PublishPackSheet.swift",
+        "Textream/Textream/Studio/Views/FormatAndAuditSheet.swift",
         "Textream/TextreamiOS/Views/GeminiSettingsSectionIOS.swift",
         "Textream/TextreamiOS/Views/AIScriptCopilotSheetIOS.swift",
         "Textream/TextreamiOS/Views/AIPronunciationAndHooksSheetsIOS.swift",
         "Textream/TextreamiOS/Views/AITitleGeneratorSheetIOS.swift",
         "Textream/TextreamiOS/Views/ThumbnailStudioSheetIOS.swift",
         "Textream/TextreamiOS/Views/PublishPackSheetIOS.swift",
+        "Textream/TextreamiOS/Views/FormatAndAuditSheetIOS.swift",
         "web/src/server/geminiProxy.ts",
         "web/src/routes/api.v1.ai.status.ts",
         "web/src/routes/api.v1.ai.generate.ts",
@@ -1112,7 +1125,8 @@
         "Keychain(com.playbookinteractivemediallc.app.gemini-api)",
         "UserDefaults(dante.mac.gemini*, dante.ios.gemini*)",
         "Library/Publishing/<scriptID>.json",
-        "Library/ReferenceAssets.json"
+        "Library/ReferenceAssets.json",
+        "Library/BrandKits.json"
       ],
       "invariants": ["INV-14", "INV-17"],
       "specifications": [
@@ -1125,10 +1139,12 @@
           "Textream/TextreamTests/ScriptAIServiceTests.swift",
           "Textream/TextreamTests/PackagingAIServiceTests.swift",
           "Textream/TextreamTests/PublishPackAIServiceTests.swift",
+          "Textream/TextreamTests/Phase5FormatAndAuditTests.swift",
           "Textream/TextreamiOSTests/GeminiFoundationIOSTests.swift",
           "Textream/TextreamiOSTests/ScriptAIServiceIOSTests.swift",
           "Textream/TextreamiOSTests/PackagingAIServiceIOSTests.swift",
           "Textream/TextreamiOSTests/PublishPackAIServiceIOSTests.swift",
+          "Textream/TextreamiOSTests/Phase5FormatAndAuditIOSTests.swift",
           "web/tests/geminiProxy.test.ts"
         ],
         "integration": [
@@ -1140,7 +1156,8 @@
           "Textream/TextreamTests/GeminiFoundationTests.swift",
           "Textream/TextreamTests/ScriptAIServiceTests.swift",
           "Textream/TextreamTests/PackagingAIServiceTests.swift",
-          "Textream/TextreamTests/PublishPackAIServiceTests.swift"
+          "Textream/TextreamTests/PublishPackAIServiceTests.swift",
+          "Textream/TextreamTests/Phase5FormatAndAuditTests.swift"
         ],
         "e2e": [
           "web/tests/geminiProxy.test.ts"

@@ -94,6 +94,7 @@ struct ContentView: View {
     @State private var showAITitleGenerator = false
     @State private var showThumbnailStudio = false
     @State private var showPublishPack = false
+    @State private var showFormatsAndAudits = false
     @State private var urlImportInitialString = ""
     @State private var urlImportInitialFolderID: UUID? = nil
     @State private var urlImportSessionID = UUID()
@@ -224,6 +225,7 @@ struct ContentView: View {
             || showAITitleGenerator
             || showThumbnailStudio
             || showPublishPack
+            || showFormatsAndAudits
     }
 
     private var hasBlockingSheetPresented: Bool {
@@ -1401,6 +1403,20 @@ struct ContentView: View {
                 )
                 .preferredColorScheme(settings.appAppearance.colorScheme)
             }
+            .sheet(isPresented: $showFormatsAndAudits) {
+                let targetScriptID = library.selectedScriptID
+                let currentPackaging = library.activeScript?.packaging
+                FormatAndAuditSheet(
+                    scriptID: targetScriptID,
+                    scriptText: service.pages.joined(separator: "\n\n"),
+                    workingTitle: currentPackaging?.chosenWorkingTitle ?? activeEditorTitle,
+                    winningThumbnailAssetID: currentPackaging?.thumbnailAssetID,
+                    thumbnailStore: library.thumbnailStore,
+                    snapshot: settings.geminiSettingsSnapshot,
+                    palette: palette
+                )
+                .preferredColorScheme(settings.appAppearance.colorScheme)
+            }
     }
 
     private func applyAIScriptRewriteWithUndo(
@@ -2526,7 +2542,10 @@ struct ContentView: View {
                     onEditScript: { selectStudioStage(.write) },
                     onOpenPublishPack: settings.geminiSettingsSnapshot.isEnabled ? {
                         showPublishPack = true
-                    } : nil
+                    } : nil,
+                    onOpenFormatsAndAudits: {
+                        showFormatsAndAudits = true
+                    }
                 )
             }
         }
