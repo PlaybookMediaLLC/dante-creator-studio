@@ -211,28 +211,28 @@
     },
     {
       "id": "SPEC-SPEECH-ARBITER",
-      "name": "Speech Resource Arbiter Mutual Exclusion & Fail-Closed Route Loss",
+      "name": "Speech Resource Arbiter 5-Tier Priority Gating, Preemption & OS Watchdogs",
       "golden_paths": ["GP-08"],
       "invariants": ["INV-13", "INV-14"],
       "tla_file": "verification/specs/tla/SpeechResourceArbiter.tla",
       "cfg_file": "verification/specs/tla/SpeechResourceArbiter.cfg",
-      "min_distinct_states": 6,
+      "min_distinct_states": 400,
       "required_invariants": [
         "TypeOK",
-        "MutualExclusion",
-        "NoLeakedLease",
-        "FailClosedOnRouteLoss"
+        "NoUnpreemptedSynthesisDuringHighPriority",
+        "BatchBlockedUnderMemoryOrThermalWatchdog",
+        "ProactiveUnloadOnRecordingOrMemoryPressure"
       ],
       "required_properties": [
-        "LeaseEventuallyReleased",
-        "RouteEventuallyRestored"
+        "PreemptedBatchEventuallyReleases",
+        "PreemptedMidEventuallyReleases"
       ],
       "buggy_models": [
         {
           "tla_file": "verification/specs/tla/SpeechResourceArbiter_Buggy.tla",
           "cfg_file": "verification/specs/tla/SpeechResourceArbiter_Buggy.cfg",
-          "expected_violated_invariant": "MutualExclusion",
-          "expected_counterexample_summary": "AcquireWithoutMutexBuggy grants a second concurrent speech lease without evicting the active holder, violating MutualExclusion."
+          "expected_violated_invariant": "BatchBlockedUnderMemoryOrThermalWatchdog",
+          "expected_counterexample_summary": "AcquireBatchIgnoringWatchdogsBuggy admits .batchSynthesis while memoryPressure or serious/critical thermalState is active, violating BatchBlockedUnderMemoryOrThermalWatchdog."
         }
       ],
       "protected_implementation_files": [
@@ -242,10 +242,10 @@
         "Textream/Vendor/DanteSynthesisKit/Tests/DanteSynthesisKitTests/DanteSynthesisKitTests.swift"
       ],
       "bounds_and_assumptions": [
-        "Models the 4 speech subsystems {asr, tts, dictation, ramble} contending for exclusive audio hardware lease.",
-        "Assumes cancellation handlers always invoke release cleanly (enforced by Swift structured concurrency tests)."
+        "Models all 5 SpeechResourcePriority tiers (batchSynthesis=20, interactiveAudition=40, rehearsalTurn=60, liveASR=80, recording=100), concurrent liveASR+recording coexistence, proactiveUnloadHandlers, and OS memory-pressure/thermal watchdogs.",
+        "Assumes registered synthesis preemption handlers eventually invoke releaseLease (verified by DanteSynthesisKitTests)."
       ],
-      "last_reviewed_commit_note": "Added in mistake-proofing audit to enforce speech hardware mutual exclusion and fail-closed route loss."
+      "last_reviewed_commit_note": "Remodeled faithfully against SpeechResourceArbiter.swift multi-lease priority lattice and OS watchdogs."
     },
     {
       "id": "SPEC-MODEL-DOWNLOAD",

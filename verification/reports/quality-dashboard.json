@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "generated_at_utc": "2026-12-08T14:56:47.043785+00:00",
-  "total_generation_duration_s": 40.82,
+  "generated_at_utc": "2026-12-08T15:34:51.495781+00:00",
+  "total_generation_duration_s": 51.12,
   "posture_summary": {
     "registered_golden_paths": 12,
     "protected_golden_paths": 12,
@@ -23,7 +23,7 @@
   "measured_guarantees": {
     "static_guardrails": {
       "passed": true,
-      "duration_s": 12.7,
+      "duration_s": 12.99,
       "errors": 0
     },
     "golden_path_registry": {
@@ -33,18 +33,18 @@
     },
     "architecture_rules": {
       "passed": true,
-      "duration_s": 0.32,
+      "duration_s": 0.33,
       "errors": 0
     },
     "verification_integrity": {
       "passed": true,
-      "duration_s": 1.43,
+      "duration_s": 1.45,
       "errors": 0
     },
     "formal_tlc_verification": {
       "executed": true,
       "passed": true,
-      "duration_s": 23.36,
+      "duration_s": 33.32,
       "spec_count": 8,
       "specs": [
         {
@@ -156,19 +156,19 @@
           "id": "SPEC-SPEECH-ARBITER",
           "tla_file": "verification/specs/tla/SpeechResourceArbiter.tla",
           "passed": true,
-          "states_generated": 541,
-          "distinct_states": 120,
-          "min_distinct_states": 6,
-          "normalized_hash": "e55fe2b5655e96f4701db2354b360af4edfdbc5f7144e9be046d26ac62c72c4e",
+          "states_generated": 777,
+          "distinct_states": 456,
+          "min_distinct_states": 400,
+          "normalized_hash": "56630cbd632dfdb1722d7f1ff548431f674fbf693453338d4c9c464375ee711a",
           "buggy_models": [
             {
               "tla_file": "verification/specs/tla/SpeechResourceArbiter_Buggy.tla",
-              "expected_violated_invariant": "MutualExclusion",
+              "expected_violated_invariant": "BatchBlockedUnderMemoryOrThermalWatchdog",
               "counterexample_detected": true,
               "returncode": 12,
-              "distinct_states": 11,
+              "distinct_states": 47,
               "violated_invariants": [
-                "MutualExclusion"
+                "BatchBlockedUnderMemoryOrThermalWatchdog"
               ]
             }
           ]
