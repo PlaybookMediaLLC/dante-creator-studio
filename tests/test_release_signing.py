@@ -83,6 +83,17 @@ elif name == "xcrun":
         print(json.dumps({"status": status}))
     elif args[:2] == ["stapler", "staple"] and args[-1].endswith(".app"):
         (pathlib.Path(args[-1]) / "Contents/.stapled").touch()
+elif name == "codesign":
+    ent_store = pathlib.Path(os.environ["RUNNER_TEMP"]) / ".mock-entitlements.plist"
+    if "-d" in args and "--entitlements" in args:
+        if ent_store.exists():
+            sys.stdout.write(ent_store.read_text(encoding="utf-8"))
+        else:
+            sys.exit(1)
+    elif "--entitlements" in args:
+        ent_src = pathlib.Path(args[args.index("--entitlements") + 1])
+        if ent_src.exists():
+            shutil.copyfile(ent_src, ent_store)
 elif name == "security" and args[0] == "find-identity":
     if not os.environ.get("NO_IDENTITY"):
         print('  1) ABCDEF "Developer ID Application: Test (T44K9669GA)"')
