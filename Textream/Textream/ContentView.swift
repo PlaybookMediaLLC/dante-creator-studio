@@ -93,6 +93,7 @@ struct ContentView: View {
     @State private var showAIPacingCritique = false
     @State private var showAITitleGenerator = false
     @State private var showThumbnailStudio = false
+    @State private var showPublishPack = false
     @State private var urlImportInitialString = ""
     @State private var urlImportInitialFolderID: UUID? = nil
     @State private var urlImportSessionID = UUID()
@@ -222,6 +223,7 @@ struct ContentView: View {
             || showAIPacingCritique
             || showAITitleGenerator
             || showThumbnailStudio
+            || showPublishPack
     }
 
     private var hasBlockingSheetPresented: Bool {
@@ -1371,6 +1373,34 @@ struct ContentView: View {
                 )
                 .preferredColorScheme(settings.appAppearance.colorScheme)
             }
+            .sheet(isPresented: $showPublishPack) {
+                let targetScriptID = library.selectedScriptID
+                let currentPackaging = library.activeScript?.packaging
+                let liveTake = (service.lastTakeRecord?.scriptID == targetScriptID) ? service.lastTakeRecord : nil
+                let fallbackEntryID = takeHistoryStore.entries.first(where: { $0.scriptID == targetScriptID })?.id
+                let historyStore = takeHistoryStore
+                let scopedTerms = library.pronunciationDictionary.activeEntries
+                    .filter { $0.scope == .personal || $0.scope == .project(targetScriptID) }
+                    .map(\.term)
+                PublishPackSheet(
+                    scriptID: targetScriptID,
+                    scriptText: service.pages.joined(separator: "\n\n"),
+                    workingTitle: currentPackaging?.chosenWorkingTitle ?? activeEditorTitle,
+                    viewerPromise: currentPackaging?.viewerPromise ?? "",
+                    resolveLatestTakeRecord: {
+                        if let liveTake { return liveTake }
+                        guard let fallbackEntryID else { return nil }
+                        return await historyStore.loadRecordOffMainActor(for: fallbackEntryID)
+                    },
+                    targetWPM: activeTargetWPM,
+                    sourceLocaleIdentifier: effectiveSpeechLocaleIdentifier,
+                    pronunciationTerms: scopedTerms,
+                    thumbnailStore: library.thumbnailStore,
+                    snapshot: settings.geminiSettingsSnapshot,
+                    palette: palette
+                )
+                .preferredColorScheme(settings.appAppearance.colorScheme)
+            }
     }
 
     private func applyAIScriptRewriteWithUndo(
@@ -2493,7 +2523,10 @@ struct ContentView: View {
                         }
                     },
                     onFilmAnotherTake: { selectStudioStage(.film) },
-                    onEditScript: { selectStudioStage(.write) }
+                    onEditScript: { selectStudioStage(.write) },
+                    onOpenPublishPack: settings.geminiSettingsSnapshot.isEnabled ? {
+                        showPublishPack = true
+                    } : nil
                 )
             }
         }

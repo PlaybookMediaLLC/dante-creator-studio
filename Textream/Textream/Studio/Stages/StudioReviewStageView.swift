@@ -19,6 +19,7 @@ struct StudioReviewStageView: View {
     let onRequestExport: (TakeTranscriptRecord, TakeExportFormat, Int, String, Int) -> Void
     let onFilmAnotherTake: () -> Void
     let onEditScript: () -> Void
+    var onOpenPublishPack: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -33,6 +34,16 @@ struct StudioReviewStageView: View {
                         .lineLimit(3)
                 }
                 Spacer()
+                if let onOpenPublishPack {
+                    Button {
+                        onOpenPublishPack()
+                    } label: {
+                        Label("AI Publish Pack", systemImage: "sparkles.rectangle.stack")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("macReviewOpenPublishPackButton")
+                }
                 Button("Edit Script") { onEditScript() }
                     .buttonStyle(.bordered)
                     .controlSize(.small)

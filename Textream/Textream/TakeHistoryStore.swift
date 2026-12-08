@@ -114,6 +114,20 @@ final class TakeHistoryStore {
         return record
     }
 
+    func loadRecordOffMainActor(for id: UUID) async -> TakeTranscriptRecord? {
+        let sidecarPersistence = persistence.sidecarPersistence
+        let key = PersistedTakeEntry.canonicalSidecarKey(for: id)
+        let obsFilename = entries.first(where: { $0.id == id })?.obsOutputFilename
+        let record = await Task.detached(priority: .userInitiated) {
+            sidecarPersistence.load(for: key)
+        }.value
+        guard let record else { return nil }
+        if let obsFilename, !obsFilename.isEmpty, record.obsOutputFilename != obsFilename {
+            return record.withOBSOutputFilename(obsFilename)
+        }
+        return record
+    }
+
     func latestExportableRecord() -> TakeTranscriptRecord? {
         for entry in entries where !missingSidecarIDs.contains(entry.id) {
             if let record = loadRecord(for: entry.id) {

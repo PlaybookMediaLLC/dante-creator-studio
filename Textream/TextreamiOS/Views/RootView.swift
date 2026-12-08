@@ -77,6 +77,7 @@ struct RootView: View {
     @State private var isShowingAIPacingCritique = false
     @State private var isShowingAITitleGenerator = false
     @State private var isShowingThumbnailStudio = false
+    @State private var isShowingPublishPack = false
     @State private var openSettingsAfterSpeakabilityDismiss = false
     @State private var pendingAICopilotAfterSpeakabilityDismiss: AIScriptActionKind? = nil
     @State private var openAIPronunciationsAfterSpeakabilityDismiss = false
@@ -355,15 +356,43 @@ struct RootView: View {
                     case .film:
                         filmPreflightStageView
                     case .review:
-                        SavedRecordingsGallery(
-                            store: reviewRecordingsStore,
-                            roughCutOptions: model.roughCutOptions,
-                            fallbackLocaleIdentifier: model.speechLocaleIdentifier,
-                            pronunciationDictionaryProvider: { [model] in
-                                await MainActor.run { model.pronunciationDictionary }
-                            },
-                            presentationMode: .tab
-                        )
+                        VStack(spacing: 0) {
+                            if model.geminiEnabled {
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Post-Shoot Publish Pack")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(palette.textPrimary)
+                                        Text("Chapters, description & timecode-locked captions")
+                                            .font(.caption2)
+                                            .foregroundStyle(palette.textSecondary)
+                                    }
+                                    Spacer()
+                                    Button {
+                                        isShowingPublishPack = true
+                                    } label: {
+                                        Label("AI Publish Pack", systemImage: "sparkles.rectangle.stack")
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                    .accessibilityIdentifier("iosReviewOpenPublishPackButton")
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .background(palette.surface)
+                                Divider().overlay(palette.borderSubtle)
+                            }
+                            SavedRecordingsGallery(
+                                store: reviewRecordingsStore,
+                                roughCutOptions: model.roughCutOptions,
+                                fallbackLocaleIdentifier: model.speechLocaleIdentifier,
+                                pronunciationDictionaryProvider: { [model] in
+                                    await MainActor.run { model.pronunciationDictionary }
+                                },
+                                presentationMode: .tab
+                            )
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1147,6 +1176,38 @@ struct RootView: View {
                 )
                 .preferredColorScheme(model.appAppearance.colorScheme)
             }
+            .sheet(isPresented: $isShowingPublishPack) {
+                let targetScriptID = model.selectedScriptID
+                let currentPackaging = model.activeScript?.packaging
+                let candidateAssetIDs = reviewRecordingsStore.recordings.prefix(12).map(\.assetIdentifier)
+                let sidecarPersistence = reviewRecordingsStore.sidecarPersistence
+                let scopedTerms = model.pronunciationDictionary.activeEntries
+                    .filter { $0.scope == .personal || $0.scope == .project(targetScriptID) }
+                    .map(\.term)
+                PublishPackSheetIOS(
+                    scriptID: targetScriptID,
+                    scriptText: model.activePages.joined(separator: "\n\n"),
+                    workingTitle: currentPackaging?.chosenWorkingTitle ?? (model.activeScript?.displayTitle ?? "Current Script"),
+                    viewerPromise: currentPackaging?.viewerPromise ?? "",
+                    resolveLatestTakeRecord: {
+                        await Task.detached(priority: .userInitiated) {
+                            for assetID in candidateAssetIDs {
+                                if let record = sidecarPersistence.load(for: assetID),
+                                   record.scriptID == targetScriptID {
+                                    return record
+                                }
+                            }
+                            return nil
+                        }.value
+                    },
+                    targetWPM: model.activeTargetWPM,
+                    sourceLocaleIdentifier: model.effectiveSpeechLocaleIdentifier,
+                    pronunciationTerms: scopedTerms,
+                    thumbnailStore: model.thumbnailStore,
+                    snapshot: model.geminiSettingsSnapshot
+                )
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
             .onChange(of: model.script, initial: true) { _, script in
                 if tableRead.lifecycle.isSessionVisible {
                     tableRead.pauseForUserEdit(
@@ -1231,6 +1292,7 @@ struct RootView: View {
                     isShowingAIPacingCritique = false
                     isShowingAITitleGenerator = false
                     isShowingThumbnailStudio = false
+                    isShowingPublishPack = false
                     inspectedDiagnostic = nil
                     model.isShowingURLImporter = false
                 }
@@ -2353,6 +2415,7 @@ struct RootView: View {
             || isShowingAIPacingCritique
             || isShowingAITitleGenerator
             || isShowingThumbnailStudio
+            || isShowingPublishPack
     }
 
     private var canPresentAudioTools: Bool {
@@ -2384,6 +2447,7 @@ struct RootView: View {
         isShowingAIPacingCritique = false
         isShowingAITitleGenerator = false
         isShowingThumbnailStudio = false
+        isShowingPublishPack = false
         inspectedDiagnostic = nil
         dismissFormatUndoBanner()
         speakabilityFormatRequest = nil
