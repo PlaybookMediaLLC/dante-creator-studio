@@ -20,6 +20,7 @@ struct HookVariantsStripView: View {
     let onUpdateVariant: (Int, String) -> Void
     let onRemoveVariant: (Int) -> Void
     var showEmptyPrompt: Bool = true
+    var onSuggestHooksWithAI: (() -> Void)? = nil
 
     @State private var isEditorExpanded = true
     @State private var pendingDeleteIndex: Int?
@@ -88,6 +89,31 @@ struct HookVariantsStripView: View {
         } else {
             HStack(spacing: 8) {
                 addHookEmptyButton
+                if let onSuggestHooksWithAI {
+                    Button {
+                        isEditorExpanded = true
+                        onSuggestHooksWithAI()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "sparkles")
+                                .font(.caption.weight(.semibold))
+                            Text("Suggest Hooks")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(palette.accentText)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(palette.accentSubtle, in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(palette.accent.opacity(0.32), lineWidth: 1)
+                        )
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Suggest Hook Variants with Gemini AI")
+                }
                 Text("Test Hook A / B / C")
                     .font(.caption)
                     .foregroundStyle(palette.textTertiary)
@@ -158,6 +184,28 @@ struct HookVariantsStripView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel("Add Hook Variant")
                         .accessibilityIdentifier("addHookVariantButton")
+                    }
+
+                    if let onSuggestHooksWithAI, variants.count < DanteScript.maxHookVariantsCount {
+                        Button {
+                            isEditorExpanded = true
+                            onSuggestHooksWithAI()
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "sparkles")
+                                    .font(.caption2.weight(.semibold))
+                                Text("Suggest")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .foregroundStyle(palette.accentText)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(palette.accentSubtle, in: Capsule())
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Suggest Hook Variants with Gemini AI")
                     }
                 }
             }

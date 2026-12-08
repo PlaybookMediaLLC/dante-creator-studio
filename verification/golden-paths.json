@@ -1030,6 +1030,11 @@
         "GeminiAPIClient.generateStructured",
         "GeminiAPIClient.generateImages",
         "RambleRefinementService.tightenWithGemini",
+        "ScriptAIService.draftFromBrief",
+        "ScriptAIService.transformScript",
+        "ScriptAIService.suggestHooks",
+        "ScriptAIService.extractPronunciations",
+        "ScriptAIService.critiquePacing",
         "handleGeminiProxyStatus",
         "handleGeminiProxyForward"
       ],
@@ -1039,6 +1044,7 @@
         "Textream/Shared/AI/GeminiSchemas.swift",
         "Textream/Shared/AI/GeminiTransport.swift",
         "Textream/Shared/AI/GeminiAPIClient.swift",
+        "Textream/Shared/AI/ScriptAIService.swift",
         "web/src/server/geminiProxy.ts",
         "web/src/routes/api.v1.ai.status.ts",
         "web/src/routes/api.v1.ai.generate.ts",
@@ -1050,8 +1056,14 @@
         "Textream/Shared/AI/GeminiSchemas.swift",
         "Textream/Shared/AI/GeminiTransport.swift",
         "Textream/Shared/AI/GeminiAPIClient.swift",
+        "Textream/Shared/AI/ScriptAIService.swift",
         "Textream/Textream/Studio/Views/GeminiSettingsView.swift",
+        "Textream/Textream/Studio/Views/AIScriptCopilotSheet.swift",
+        "Textream/Textream/Studio/Views/AIPronunciationSuggestionsSheet.swift",
+        "Textream/Textream/Studio/Views/AIHookSuggestionsSheet.swift",
         "Textream/TextreamiOS/Views/GeminiSettingsSectionIOS.swift",
+        "Textream/TextreamiOS/Views/AIScriptCopilotSheetIOS.swift",
+        "Textream/TextreamiOS/Views/AIPronunciationAndHooksSheetsIOS.swift",
         "web/src/server/geminiProxy.ts",
         "web/src/routes/api.v1.ai.status.ts",
         "web/src/routes/api.v1.ai.generate.ts",
@@ -1060,6 +1072,8 @@
       "transitive_dependencies": [
         "Textream/Shared/RambleRefinementService.swift",
         "Textream/Shared/StageCueMetadata.swift",
+        "Textream/Shared/SpeakabilityAnalyzer.swift",
+        "Textream/Shared/PronunciationDictionary.swift",
         "Textream/Textream/NotchSettings.swift",
         "Textream/TextreamiOS/Models/AppModel.swift"
       ],
@@ -1075,7 +1089,9 @@
       "tests": {
         "unit": [
           "Textream/TextreamTests/GeminiFoundationTests.swift",
+          "Textream/TextreamTests/ScriptAIServiceTests.swift",
           "Textream/TextreamiOSTests/GeminiFoundationIOSTests.swift",
+          "Textream/TextreamiOSTests/ScriptAIServiceIOSTests.swift",
           "web/tests/geminiProxy.test.ts"
         ],
         "integration": [
@@ -1084,7 +1100,8 @@
         ],
         "contract": [
           "web/tests/geminiProxy.test.ts",
-          "Textream/TextreamTests/GeminiFoundationTests.swift"
+          "Textream/TextreamTests/GeminiFoundationTests.swift",
+          "Textream/TextreamTests/ScriptAIServiceTests.swift"
         ],
         "e2e": [
           "web/tests/geminiProxy.test.ts"
