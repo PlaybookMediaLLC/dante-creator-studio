@@ -847,7 +847,7 @@ struct StudioRemoteView: View {
             guard !isPreviewMode else { return }
             client.stopSession()
         } label: {
-            Label("Stop Mac Session", systemImage: "stop.fill")
+            Label("Stop Prompter", systemImage: "stop.fill")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(palette.statusDanger)
                 .frame(maxWidth: .infinity, minHeight: 46)

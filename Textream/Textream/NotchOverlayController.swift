@@ -5081,18 +5081,32 @@ struct FloatingOverlayView: View {
                             .opacity(content.isPreRollActive ? 0.28 : 1.0)
                             .allowsHitTesting(!content.isPreRollActive && !content.isInlineEditing)
 
-                            if let fitResult {
-                                scrollView
-                                    .frame(
-                                        width: fitResult.safeZoneRect.width,
-                                        height: fitResult.safeZoneRect.height
+                            Group {
+                                if let fitResult {
+                                    scrollView
+                                        .frame(
+                                            width: fitResult.safeZoneRect.width,
+                                            height: fitResult.safeZoneRect.height
+                                        )
+                                        .clipped()
+                                        .offset(x: fitResult.safeZoneRect.minX, y: fitResult.safeZoneRect.minY)
+                                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: fitResult)
+                                } else {
+                                    scrollView
+                                        .padding(.top, 10)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .mask {
+                                VStack(spacing: 0) {
+                                    Color.white
+                                    LinearGradient(
+                                        colors: [.white, .clear],
+                                        startPoint: .top,
+                                        endPoint: .bottom
                                     )
-                                    .clipped()
-                                    .offset(x: fitResult.safeZoneRect.minX, y: fitResult.safeZoneRect.minY)
-                                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: fitResult)
-                            } else {
-                                scrollView
-                                    .padding(.top, 10)
+                                    .frame(height: 24)
+                                }
                             }
 
                             if let fitResult, settings.smartTextFitShowGuide, !content.isPreRollActive {

@@ -257,7 +257,7 @@ extension SettingsView {
             SettingsSection(title: "Engine & hardware", palette: palette) {
                 SettingsRow(
                     title: "Speech engine",
-                    subtitle: "Switch Word Tracking to Local Model so audio never leaves this Mac.",
+                    subtitle: "Switch Smart Follow to Local Model so audio never leaves this Mac.",
                     icon: "lock.shield",
                     iconColor: settings.speechEngine == .local ? palette.accent : palette.textSecondary,
                     palette: palette
@@ -335,7 +335,7 @@ extension SettingsView {
 
                     SettingsRow(
                         title: "Selected model",
-                        subtitle: "Active model loaded when Word Tracking starts in Local Model mode.",
+                        subtitle: "Active model loaded when Smart Follow starts in Local Model mode.",
                         palette: palette
                     ) {
                         SettingsStringMenuPicker(
@@ -610,7 +610,7 @@ extension SettingsView {
 
             SettingsSection(title: "LAN browser server", palette: palette) {
                 SettingsRow(
-                    title: "Enable remote connection",
+                    title: "Enable Browser Monitor",
                     subtitle: "Serve a live web teleprompter to any iPhone, Android, tablet, or TV browser on the same Wi-Fi.",
                     icon: "antenna.radiowaves.left.and.right",
                     iconColor: settings.browserServerEnabled ? palette.accent : palette.textSecondary,
@@ -629,7 +629,7 @@ extension SettingsView {
                         Toggle("", isOn: $settings.browserServerEnabled)
                             .labelsHidden()
                             .toggleStyle(SettingsSwitchToggleStyle(palette: palette))
-                            .accessibilityLabel("Enable remote connection")
+                            .accessibilityLabel("Enable Browser Monitor")
                     }
                 }
 
@@ -637,7 +637,7 @@ extension SettingsView {
                     SettingsRowDivider(palette: palette)
 
                     SettingsRow(
-                        title: "Remote URL",
+                        title: "Browser Monitor URL",
                         subtitle: "Open this address on any device connected to your local Wi-Fi network.",
                         icon: "link",
                         palette: palette
@@ -645,7 +645,7 @@ extension SettingsView {
                         SettingsCopyablePill(
                             value: remoteURL,
                             accentValue: true,
-                            accessibilityContext: "Remote URL",
+                            accessibilityContext: "Browser Monitor URL",
                             palette: palette
                         )
                     }
@@ -654,7 +654,7 @@ extension SettingsView {
 
                     qrCodeSectionRow(
                         title: "Quick scan QR code",
-                        subtitle: "Point your phone or tablet camera at the QR code to launch the remote prompt instantly.",
+                        subtitle: "Point your phone or tablet camera at the QR code to launch Browser Monitor instantly.",
                         url: remoteURL
                     )
                 }
@@ -674,12 +674,15 @@ extension SettingsView {
                         palette: palette
                     ) {
                         HStack(spacing: 8) {
-                            TextField("7373", text: $browserPortDraft)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 12.5, design: .monospaced))
-                                .frame(width: 82)
-                                .accessibilityLabel("Remote server port")
-                                .onSubmit { commitBrowserPortAndRestart() }
+                            DanteStudioInputField(
+                                placeholder: "7373",
+                                text: $browserPortDraft,
+                                isMonospaced: true,
+                                accessibilityLabel: "Browser Monitor server port",
+                                palette: palette
+                            )
+                            .frame(width: 82)
+                            .onSubmit { commitBrowserPortAndRestart() }
 
                             SettingsActionButton(
                                 "Restart",
@@ -713,7 +716,7 @@ extension SettingsView {
                 return "Enter a port between 1024 and 65534."
             }
             if hasCollision {
-                return "Port collides with Remote (\(settings.browserServerPort)–\(settings.browserServerPort + 1))."
+                return "Port collides with Browser Monitor (\(settings.browserServerPort)–\(settings.browserServerPort + 1))."
             }
             return nil
         }()
@@ -727,7 +730,7 @@ extension SettingsView {
 
             SettingsSection(title: "Director server", palette: palette) {
                 SettingsRow(
-                    title: "Enable Director Mode",
+                    title: "Enable Director Console",
                     subtitle: "Locks the local script editor so a remote director or iOS Studio Remote can drive live reads.",
                     icon: "megaphone",
                     iconColor: settings.directorModeEnabled ? palette.accent : palette.textSecondary,
@@ -746,7 +749,7 @@ extension SettingsView {
                         Toggle("", isOn: $settings.directorModeEnabled)
                             .labelsHidden()
                             .toggleStyle(SettingsSwitchToggleStyle(palette: palette))
-                            .accessibilityLabel("Enable Director Mode")
+                            .accessibilityLabel("Enable Director Console")
                     }
                 }
 
@@ -798,7 +801,7 @@ extension SettingsView {
 
                     SettingsRow(
                         title: "Director web URL",
-                        subtitle: "Word Tracking is automatically enabled whenever a remote director starts reading.",
+                        subtitle: "Smart Follow is automatically enabled whenever a remote director starts reading.",
                         icon: "globe",
                         palette: palette
                     ) {

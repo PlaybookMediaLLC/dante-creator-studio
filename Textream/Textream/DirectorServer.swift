@@ -1537,20 +1537,26 @@ class DirectorServer {
         <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
         <title>Dante Director Console</title>
         <style>
+        :root{
+          --chrome:#09090A;--canvas:#121213;--surface:#1A1A1B;--elevated:#222223;
+          --border:rgba(255,255,255,0.09);--border-strong:rgba(255,255,255,0.16);
+          --accent:#456AF6;--accent-text:#7B98FF;--accent-soft:rgba(69,106,246,0.22);
+          --success:#22c55e;--danger:#ef4444;--text:#F4F4F5;--muted:rgba(255,255,255,0.62);
+        }
         *{margin:0;padding:0;box-sizing:border-box}
-        html,body{height:100%;overflow:hidden;background:#0a0a0a;color:#fff;
+        html,body{height:100%;overflow:hidden;background:var(--canvas);color:var(--text);
           font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Helvetica Neue',system-ui,sans-serif}
         body{display:flex;flex-direction:column}
 
         /* Status bar */
         #status-bar{flex-shrink:0;padding:12px 20px;display:flex;align-items:center;gap:12px;
-          border-bottom:1px solid rgba(255,255,255,0.08);background:rgba(0,0,0,0.4)}
-        #status-dot{width:8px;height:8px;border-radius:50%;background:#ef4444;flex-shrink:0}
-        #status-dot.connected{background:#22c55e}
-        #status-dot.active{background:#facc15;animation:pulse-dot 1.5s ease-in-out infinite}
-        @keyframes pulse-dot{0%,100%{opacity:1}50%{opacity:0.4}}
-        #status-text{font-size:13px;color:rgba(255,255,255,0.72);flex:1}
-        #progress-text{font-size:13px;font-weight:600;color:rgba(255,255,255,0.62);
+          border-bottom:1px solid var(--border);background:var(--chrome)}
+        #status-dot{width:8px;height:8px;border-radius:50%;background:var(--danger);flex-shrink:0}
+        #status-dot.connected{background:var(--success)}
+        #status-dot.active{background:var(--accent-text);box-shadow:0 0 8px rgba(69,106,246,0.65);animation:pulse-dot 1.5s ease-in-out infinite}
+        @keyframes pulse-dot{0%,100%{opacity:1}50%{opacity:0.45}}
+        #status-text{font-size:13px;color:rgba(255,255,255,0.78);flex:1}
+        #progress-text{font-size:13px;font-weight:600;color:var(--muted);
           font-variant-numeric:tabular-nums}
 
         /* Auth / disconnect banner */
@@ -1559,76 +1565,77 @@ class DirectorServer {
         #auth-banner.show{display:block}
 
         /* Editor area */
-        #editor-wrap{flex:1;overflow:hidden;position:relative}
-        #editor-container{height:100%;overflow-y:auto;padding:20px;
+        #editor-wrap{flex:1;overflow:hidden;position:relative;background:var(--canvas)}
+        #editor-container{height:100%;overflow-y:auto;padding:24px 28px;
           -webkit-overflow-scrolling:touch}
         #editor-container::-webkit-scrollbar{display:none}
 
         /* Read portion (locked) */
-        #read-text{color:rgba(255,255,255,0.45);font-size:18px;line-height:1.7;
+        #read-text{color:rgba(255,255,255,0.42);font-size:18px;line-height:1.7;
           font-weight:500;white-space:pre-wrap;word-wrap:break-word;
           pointer-events:none;user-select:none}
         #read-text:empty{display:none}
 
         /* Editable portion */
-        #edit-text{color:#fff;font-size:18px;line-height:1.7;font-weight:500;
+        #edit-text{color:var(--text);font-size:18px;line-height:1.7;font-weight:500;
           white-space:pre-wrap;word-wrap:break-word;outline:none;
-          min-height:60vh;caret-color:#facc15}
+          min-height:60vh;caret-color:var(--accent-text)}
         #edit-text:empty::before{content:attr(data-placeholder);color:rgba(255,255,255,0.34)}
 
         /* Divider between read and edit */
-        #read-divider{height:2px;background:linear-gradient(to right,#facc15,transparent);
+        #read-divider{height:2px;background:linear-gradient(to right,var(--accent),transparent);
           margin:8px 0;border-radius:1px;display:none}
         #read-divider.visible{display:block}
 
         /* Transport strip (8 pre-rendered static SVG buttons) */
         #transport-bar{flex-shrink:0;padding:10px 20px;display:flex;align-items:center;
-          flex-wrap:wrap;gap:8px;border-top:1px solid rgba(255,255,255,0.08);background:rgba(14,14,18,0.92)}
-        .t-btn{border:1px solid rgba(255,255,255,0.14);border-radius:8px;padding:7px 10px;
-          background:rgba(255,255,255,0.06);color:#f4f4f5;font-size:12px;font-weight:600;
-          cursor:pointer;display:inline-flex;align-items:center;gap:5px;transition:background .12s ease}
-        .t-btn:hover:not(:disabled){background:rgba(255,255,255,0.14)}
+          flex-wrap:wrap;gap:8px;border-top:1px solid var(--border);background:var(--surface)}
+        .t-btn{border:1px solid var(--border);border-radius:8px;padding:7px 11px;
+          background:var(--elevated);color:var(--text);font-size:12px;font-weight:600;
+          cursor:pointer;display:inline-flex;align-items:center;gap:5px;transition:background .12s ease,border-color .12s ease}
+        .t-btn:hover:not(:disabled){background:#2A2A2D;border-color:var(--border-strong)}
         .t-btn:disabled{opacity:0.4;cursor:not-allowed}
         .t-btn svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 
         /* Bottom controls */
         #controls{flex-shrink:0;padding:14px 20px;
-          border-top:1px solid rgba(255,255,255,0.08);
-          display:flex;align-items:center;gap:12px;background:rgba(0,0,0,0.45)}
-        .ctrl-btn{border:none;border-radius:12px;padding:11px 22px;font-size:14px;
+          border-top:1px solid var(--border);
+          display:flex;align-items:center;gap:12px;background:var(--chrome)}
+        .ctrl-btn{border:none;border-radius:9px;padding:10px 20px;font-size:13.5px;
           font-weight:600;cursor:pointer;transition:all .15s ease;
           display:inline-flex;align-items:center;gap:8px}
         .ctrl-btn svg{width:14px;height:14px;fill:currentColor}
-        #go-btn{background:#456AF6;color:#fff}
+        #go-btn{background:var(--accent);color:#fff;box-shadow:0 2px 10px rgba(69,106,246,0.35)}
         #go-btn:hover{background:#3B5FEF}
-        #go-btn:active{transform:scale(0.97)}
-        #go-btn.running{background:#dc2626}
+        #go-btn:active{transform:scale(0.98)}
+        #go-btn.running{background:#dc2626;box-shadow:0 2px 10px rgba(220,38,38,0.3)}
         #go-btn.running:hover{background:#b91c1c}
         #go-btn:disabled{opacity:0.4;cursor:not-allowed}
 
         /* Waveform */
         #waveform{display:flex;align-items:center;gap:1.5px;height:28px;flex:1;
           justify-content:flex-end}
-        .wf{width:2.5px;background:rgba(255,255,255,.1);border-radius:1.5px;
+        .wf{width:2.5px;background:rgba(255,255,255,.12);border-radius:1.5px;
           min-height:2px;transition:height .08s ease,background .12s ease;align-self:center}
 
         /* Mic indicator */
-        #mic-indicator{width:32px;height:32px;border-radius:50%;
-          background:rgba(255,255,255,0.08);display:flex;align-items:center;
-          justify-content:center;flex-shrink:0;font-size:14px}
-        #mic-indicator.on{background:rgba(250,204,21,0.2)}
+        #mic-indicator{width:34px;height:34px;border-radius:50%;border:1px solid var(--border);
+          background:var(--surface);color:var(--muted);display:flex;align-items:center;
+          justify-content:center;flex-shrink:0;transition:background .15s ease,border-color .15s ease,color .15s ease}
+        #mic-indicator svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+        #mic-indicator.on{background:var(--accent-soft);border-color:rgba(123,152,255,0.45);color:var(--accent-text)}
 
         /* Done overlay */
-        #done-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,0.85);
+        #done-overlay{display:none;position:fixed;inset:0;background:rgba(9,9,10,0.88);
           flex-direction:column;align-items:center;justify-content:center;gap:16px;z-index:100}
         #done-overlay.show{display:flex}
-        #done-overlay .check{width:64px;height:64px;border-radius:50%;background:#22c55e;
+        #done-overlay .check{width:64px;height:64px;border-radius:50%;background:var(--success);
           display:flex;align-items:center;justify-content:center;
           font-size:32px;color:#fff;animation:pop .4s ease}
-        #done-overlay .label{font-size:28px;font-weight:700;animation:fadeUp .4s ease .1s both}
-        #done-overlay .reset-btn{margin-top:12px;background:rgba(255,255,255,0.12);
-          color:#fff;border:none;border-radius:10px;padding:10px 24px;
-          font-size:14px;font-weight:600;cursor:pointer}
+        #done-overlay .label{font-size:26px;font-weight:700;animation:fadeUp .4s ease .1s both}
+        #done-overlay .reset-btn{margin-top:12px;background:var(--elevated);border:1px solid var(--border-strong);
+          color:#fff;border-radius:9px;padding:10px 22px;
+          font-size:13.5px;font-weight:600;cursor:pointer}
         @keyframes pop{0%{transform:scale(0);opacity:0}
           60%{transform:scale(1.15)}100%{transform:scale(1);opacity:1}}
         @keyframes fadeUp{0%{opacity:0;transform:translateY(8px)}
@@ -1689,7 +1696,7 @@ class DirectorServer {
         <div id="controls">
           <button id="go-btn" class="ctrl-btn" type="button" onclick="toggleGo()">▶ Start Prompter</button>
           <div id="waveform"></div>
-          <div id="mic-indicator" aria-label="Microphone status">🎤</div>
+          <div id="mic-indicator" aria-label="Microphone status"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg></div>
         </div>
 
         <div id="done-overlay">

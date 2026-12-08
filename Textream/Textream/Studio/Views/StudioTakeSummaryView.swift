@@ -160,18 +160,19 @@ struct StudioTakeSummaryView: View {
                                 }
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 3)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .fill(palette.surface)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                                )
+                                .contentShape(Rectangle())
                             }
                             .menuStyle(.borderlessButton)
                             .menuIndicator(.hidden)
                             .fixedSize()
+                            .background(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(palette.surface)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                            )
                             .accessibilityLabel("Export Word-Aligned Transcript JSON")
                             .accessibilityHint("Choose Clean Pass JSON, Full Take JSON, or Premiere Pro Static Transcript JSON")
                             .help("Export exact-spelling word-aligned transcript (.json)")
@@ -199,18 +200,19 @@ struct StudioTakeSummaryView: View {
                                 }
                                 .padding(.horizontal, compact ? 5.5 : 7)
                                 .padding(.vertical, 3)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .fill(palette.surface)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                                )
+                                .contentShape(Rectangle())
                             }
                             .menuStyle(.borderlessButton)
                             .menuIndicator(.hidden)
                             .fixedSize()
+                            .background(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(palette.surface)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                            )
                             .accessibilityLabel("Export Rough Cut timeline")
                             .accessibilityHint("Choose Final Cut Pro XML, Final Cut Pro XML with disabled retakes, or CMX 3600 EDL")
                             .help("Export pre-cut Rough Cut timeline (.fcpxml or .edl)")

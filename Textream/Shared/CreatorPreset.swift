@@ -76,7 +76,7 @@ nonisolated struct CreatorPreset: Identifiable, Hashable, Sendable {
             id: .podcastInterview,
             name: "Podcast / Interview",
             shortName: "Podcast",
-            tagline: "Ad-lib resilient Smart Follow with paragraph dividers and elapsed session timer.",
+            tagline: "Ad-lib resilient Smart Follow with paragraph dividers and elapsed take timer.",
             systemImage: "mic.fill",
             targetWPM: 140,
             targetDurationSeconds: nil,

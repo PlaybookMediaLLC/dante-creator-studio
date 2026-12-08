@@ -58,14 +58,15 @@ struct StudioRehearseStageView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
-                    Button {
+                    DanteStudioButton(
+                        "Ready to Film →",
+                        icon: "play.fill",
+                        style: .primary,
+                        isDisabled: !hasPlayableContent,
+                        palette: palette
+                    ) {
                         onAdvanceToFilm()
-                    } label: {
-                        Label("Ready to Film →", systemImage: "play.fill")
-                            .font(.callout.weight(.semibold))
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!hasPlayableContent)
                     .accessibilityIdentifier("macRehearseAdvanceToFilmButton")
                     .help("Go to Film stage (⌘3)")
                 }
@@ -104,62 +105,20 @@ struct StudioRehearseStageView: View {
 
                 // Plain-English Speakability card (`D29`)
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 10) {
-                        Image(systemName: hardLineCount == 0 ? "checkmark.seal.fill" : "text.badge.checkmark")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(hardLineCount == 0 ? palette.statusSuccess : palette.statusWarningText)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(speakabilitySummary)
-                                .font(.headline)
-                                .foregroundStyle(palette.textPrimary)
-                            Text("Speakability checks long sentences, dense clauses, and unconfigured terms before you film.")
-                                .font(.caption)
-                                .foregroundStyle(palette.textSecondary)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) {
+                            speakabilityHeaderSummary
+                            Spacer(minLength: 8)
+                            speakabilityActionButtons
                         }
-                        Spacer()
-                        if let onRewriteHardLinesWithAI {
-                            Button {
-                                onRewriteHardLinesWithAI()
-                            } label: {
-                                Label("Rewrite Hard Lines", systemImage: "sparkles")
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            speakabilityHeaderSummary
+                            HStack(spacing: 8) {
+                                speakabilityActionButtons
+                                Spacer(minLength: 0)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(!hasPlayableContent)
-                            .accessibilityIdentifier("macRehearseAIRewriteButton")
-                            .help("Use Gemini AI to rewrite hard-to-say lines with a diff preview")
                         }
-                        if let onExtractPronunciationsWithAI {
-                            Button {
-                                onExtractPronunciationsWithAI()
-                            } label: {
-                                Label("Extract Pronunciations", systemImage: "character.phonetic")
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(!hasPlayableContent)
-                            .accessibilityIdentifier("macRehearseAIExtractPronunciationsButton")
-                            .help("Extract tricky brand names and jargon into your Pronunciation Dictionary")
-                        }
-                        if let onCritiquePacingWithAI {
-                            Button {
-                                onCritiquePacingWithAI()
-                            } label: {
-                                Label("Pacing Critique", systemImage: "metronome")
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(!hasPlayableContent)
-                            .accessibilityIdentifier("macRehearseAIPacingCritiqueButton")
-                            .help("Get Gemini pre-shoot pacing and breath rhythm coaching notes")
-                        }
-                        Button("Format for Teleprompter") {
-                            onFormatForTeleprompter()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(!hasPlayableContent)
-                        .help("Format for Teleprompter (⇧⌘F)")
                     }
                 }
                 .padding(14)
@@ -222,7 +181,7 @@ struct StudioRehearseStageView: View {
                         title: "Back to Script Editor",
                         shortcut: "⌘1",
                         detail: isExternalFile
-                            ? "Return to your external .dante document to revise wording or split pages."
+                            ? "Return to your external .dante script to revise wording or split pages."
                             : "Return to Write to tighten phrasing, adjust stage cues, or add opening hooks.",
                         buttonTitle: "Edit Script",
                         isDisabled: false,
@@ -275,11 +234,15 @@ struct StudioRehearseStageView: View {
 
             Spacer(minLength: 4)
 
-            Button(buttonTitle, action: action)
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(isDisabled)
-                .accessibilityIdentifier(accessibilityID)
+            DanteStudioButton(
+                buttonTitle,
+                style: .secondary,
+                compact: true,
+                isDisabled: isDisabled,
+                palette: palette,
+                action: action
+            )
+            .accessibilityIdentifier(accessibilityID)
         }
         .padding(14)
         .frame(maxWidth: .infinity, minHeight: 132, alignment: .topLeading)
@@ -288,5 +251,77 @@ struct StudioRehearseStageView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(palette.borderSubtle, lineWidth: 1)
         )
+    }
+
+    private var speakabilityHeaderSummary: some View {
+        HStack(spacing: 10) {
+            Image(systemName: hardLineCount == 0 ? "checkmark.seal.fill" : "text.badge.checkmark")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(hardLineCount == 0 ? palette.statusSuccess : palette.statusWarningText)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(speakabilitySummary)
+                    .font(.headline)
+                    .foregroundStyle(palette.textPrimary)
+                Text("Speakability checks long sentences, dense clauses, and unconfigured terms before you film.")
+                    .font(.caption)
+                    .foregroundStyle(palette.textSecondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var speakabilityActionButtons: some View {
+        if let onRewriteHardLinesWithAI {
+            DanteStudioButton(
+                "Rewrite Hard Lines",
+                icon: "sparkles",
+                style: .secondary,
+                compact: true,
+                isDisabled: !hasPlayableContent,
+                palette: palette
+            ) {
+                onRewriteHardLinesWithAI()
+            }
+            .accessibilityIdentifier("macRehearseAIRewriteButton")
+            .help("Use Gemini AI to rewrite hard-to-say lines with a diff preview")
+        }
+        if let onExtractPronunciationsWithAI {
+            DanteStudioButton(
+                "Extract Pronunciations",
+                icon: "character.phonetic",
+                style: .secondary,
+                compact: true,
+                isDisabled: !hasPlayableContent,
+                palette: palette
+            ) {
+                onExtractPronunciationsWithAI()
+            }
+            .accessibilityIdentifier("macRehearseAIExtractPronunciationsButton")
+            .help("Extract tricky brand names and jargon into your Pronunciation Dictionary")
+        }
+        if let onCritiquePacingWithAI {
+            DanteStudioButton(
+                "Pacing Critique",
+                icon: "metronome",
+                style: .secondary,
+                compact: true,
+                isDisabled: !hasPlayableContent,
+                palette: palette
+            ) {
+                onCritiquePacingWithAI()
+            }
+            .accessibilityIdentifier("macRehearseAIPacingCritiqueButton")
+            .help("Get Gemini pre-shoot pacing and breath rhythm coaching notes")
+        }
+        DanteStudioButton(
+            "Format for Teleprompter",
+            style: .secondary,
+            compact: true,
+            isDisabled: !hasPlayableContent,
+            palette: palette
+        ) {
+            onFormatForTeleprompter()
+        }
+        .help("Format for Teleprompter (⇧⌘F)")
     }
 }

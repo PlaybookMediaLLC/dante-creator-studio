@@ -246,13 +246,15 @@ struct AIScriptCopilotSheet: View {
                         .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
                     } else if action == .translateSpoken {
-                        Picker("Target Language", selection: $targetLanguage) {
-                            ForEach(Self.supportedLanguages, id: \.self) { lang in
-                                Text(lang).tag(lang)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: 200)
+                        DanteStudioMenuPill(
+                            icon: "globe",
+                            options: Self.supportedLanguages,
+                            selection: $targetLanguage,
+                            palette: palette,
+                            compact: true,
+                            maxLabelWidth: 180
+                        ) { $0 }
+                        .accessibilityLabel("Target translation language")
                     }
 
                     if result != nil {

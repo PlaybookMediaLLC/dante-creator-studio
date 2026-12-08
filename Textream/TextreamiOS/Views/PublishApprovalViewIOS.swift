@@ -156,19 +156,24 @@ struct PublishApprovalViewIOS: View {
                     HStack {
                         Text("Reviewer Notes")
                             .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.textSecondary)
                         Spacer()
-                        Button("Save Notes") { saveReviewerNotes() }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                        DanteIOSButton("Save Notes", icon: "checkmark", style: .secondary, compact: true, palette: palette) {
+                            saveReviewerNotes()
+                        }
                     }
                     TextEditor(text: $reviewerNotesDraft)
                         .font(.caption)
+                        .scrollContentBackground(.hidden)
+                        .foregroundStyle(palette.textPrimary)
                         .frame(minHeight: 72)
                         .padding(6)
-                        .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 8))
+                        .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
                 }
                 .padding(12)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
             }
             .padding(16)
         }
@@ -184,73 +189,118 @@ struct PublishApprovalViewIOS: View {
     }
 
     private var headerCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let allApproved = bundle.approvalState.approvedCount == bundle.approvalState.totalGates
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text("Publish Readiness: \(bundle.approvalState.approvedCount)/\(bundle.approvalState.totalGates)")
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(palette.textPrimary)
-                    Text(lockStatus.displayLabel)
-                        .font(.caption)
-                        .foregroundStyle(lockStatus.isStale ? palette.statusWarning : (lockStatus.isLockedValid ? palette.statusSuccess : palette.textSecondary))
+                    DanteIOSStatusPill(
+                        label: lockStatus.displayLabel,
+                        color: lockStatus.isStale ? palette.statusWarningText : (lockStatus.isLockedValid ? palette.statusSuccess : palette.textSecondary)
+                    )
                 }
                 Spacer()
-                Button {
+                DanteIOSButton(
+                    lockStatus.isLockedValid ? "Unlock" : (lockStatus.isStale ? "Re-Lock" : "Lock"),
+                    icon: lockStatus.isLockedValid ? "lock.open" : "lock.fill",
+                    style: .primary,
+                    compact: true,
+                    palette: palette
+                ) {
                     toggleRevisionLock()
-                } label: {
-                    Label(lockStatus.isLockedValid ? "Unlock" : (lockStatus.isStale ? "Re-Lock" : "Lock"), systemImage: lockStatus.isLockedValid ? "lock.open" : "lock.fill")
-                        .font(.caption.weight(.semibold))
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
                 .accessibilityIdentifier("iosApprovalRevisionLockButton")
             }
 
             if lockStatus.isStale {
                 Text("Script or publishing selections changed since the last lock — re-review and re-lock before upload.")
                     .font(.caption2)
-                    .foregroundStyle(palette.statusWarning)
+                    .foregroundStyle(palette.statusWarningText)
             }
 
-            ProgressView(value: Double(bundle.approvalState.approvedCount), total: Double(bundle.approvalState.totalGates))
+            DanteIOSThinProgressBar(
+                progress: bundle.approvalState.totalGates > 0
+                    ? Double(bundle.approvalState.approvedCount) / Double(bundle.approvalState.totalGates)
+                    : 0,
+                tint: allApproved ? palette.statusSuccess : palette.accent,
+                palette: palette,
+                height: 5
+            )
+            .accessibilityLabel("Publish readiness")
 
-            HStack(spacing: 8) {
-                ShareLink(item: markdownSummary) {
-                    Label("Share Summary", systemImage: "square.and.arrow.up")
-                        .font(.caption.weight(.semibold))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                if let onOpenPublishPack {
-                    Button("Publish Pack", action: onOpenPublishPack)
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                }
-
-                if let onOpenFormatsAndAudits {
-                    Button("Audits", action: onOpenFormatsAndAudits)
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                }
-
-                #if canImport(CloudKit)
-                if CloudKitScriptSyncTransport.hasCloudKitEntitlement() {
-                    Button {
-                        syncApprovalToICloud()
-                    } label: {
-                        Image(systemName: isSyncingCloud ? "arrow.triangle.2.circlepath.icloud" : "icloud.and.arrow.up")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    shareSummaryButton
+                    if let onOpenPublishPack {
+                        DanteIOSButton("Publish Pack", style: .secondary, compact: true, palette: palette, action: onOpenPublishPack)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(isSyncingCloud)
-                    .accessibilityLabel("Sync approval state to iCloud")
+                    if let onOpenFormatsAndAudits {
+                        DanteIOSButton("Audits", style: .secondary, compact: true, palette: palette, action: onOpenFormatsAndAudits)
+                    }
+                    cloudSyncApprovalButton
                 }
-                #endif
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        shareSummaryButton
+                        if let onOpenPublishPack {
+                            DanteIOSButton("Publish Pack", style: .secondary, compact: true, palette: palette, action: onOpenPublishPack)
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        if let onOpenFormatsAndAudits {
+                            DanteIOSButton("Audits", style: .secondary, compact: true, palette: palette, action: onOpenFormatsAndAudits)
+                        }
+                        cloudSyncApprovalButton
+                    }
+                }
             }
         }
         .padding(12)
-        .background(palette.surface, in: RoundedRectangle(cornerRadius: 12))
+        .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
+    }
+
+    private var shareSummaryButton: some View {
+        ShareLink(item: markdownSummary) {
+            HStack(spacing: 5) {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.footnote.weight(.semibold))
+                    .accessibilityHidden(true)
+                Text("Share")
+                    .font(.footnote.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(palette.textPrimary)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 38)
+            .background(palette.isDark ? palette.elevatedSurface : palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var cloudSyncApprovalButton: some View {
+        #if canImport(CloudKit)
+        if CloudKitScriptSyncTransport.hasCloudKitEntitlement() {
+            DanteIOSButton(
+                "",
+                icon: isSyncingCloud ? "arrow.triangle.2.circlepath.icloud" : "icloud.and.arrow.up",
+                style: .secondary,
+                compact: true,
+                isDisabled: isSyncingCloud,
+                accessibilityLabel: "Sync approval state to iCloud",
+                palette: palette
+            ) {
+                syncApprovalToICloud()
+            }
+        }
+        #endif
     }
 
     private func gateRow(
@@ -266,7 +316,7 @@ struct PublishApprovalViewIOS: View {
                         .resizable()
                         .aspectRatio(16 / 9, contentMode: .fill)
                         .frame(width: 72, height: 40)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
@@ -286,7 +336,11 @@ struct PublishApprovalViewIOS: View {
             .pickerStyle(.segmented)
         }
         .padding(10)
-        .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
+        .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(status.wrappedValue == .approved ? palette.statusSuccess.opacity(0.32) : palette.borderSubtle, lineWidth: 1)
+        )
     }
 
     private func binding(_ keyPath: WritableKeyPath<PublishingApprovalState, PublishingAssetApprovalStatus>) -> Binding<PublishingAssetApprovalStatus> {

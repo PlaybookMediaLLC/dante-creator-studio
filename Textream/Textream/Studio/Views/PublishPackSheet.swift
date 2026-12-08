@@ -388,9 +388,15 @@ struct PublishPackSheet: View {
                                     .foregroundStyle(palette.textPrimary)
                             }
                             Spacer()
-                            Button("Copy") { copyToPasteboard(pack.pinnedComment, label: "Pinned Comment") }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
+                            DanteStudioButton(
+                                "Copy",
+                                icon: "doc.on.doc",
+                                style: .secondary,
+                                compact: true,
+                                palette: palette
+                            ) {
+                                copyToPasteboard(pack.pinnedComment, label: "Pinned Comment")
+                            }
                         }
                         .padding(10)
                         .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -441,21 +447,27 @@ struct PublishPackSheet: View {
                     .foregroundStyle(palette.textPrimary)
 
                 HStack(spacing: 10) {
-                    Picker("Target Language", selection: $selectedTargetLocale) {
-                        ForEach(Self.captionLocaleChoices, id: \.code) { choice in
-                            Text(choice.label).tag(choice.code)
-                        }
+                    DanteStudioMenuPill(
+                        icon: "globe",
+                        options: Self.captionLocaleChoices.map(\.code),
+                        selection: $selectedTargetLocale,
+                        palette: palette,
+                        compact: false,
+                        maxLabelWidth: 210
+                    ) { code in
+                        Self.captionLocaleChoices.first(where: { $0.code == code })?.label ?? code
                     }
-                    .frame(width: 240)
+                    .accessibilityLabel("Target caption language")
 
-                    Button {
+                    DanteStudioButton(
+                        "Generate SRT / VTT Pack",
+                        icon: "captions.bubble",
+                        style: .primary,
+                        isDisabled: isBusy || resolvedTakeRecord == nil || (resolvedTakeRecord?.wordTimings.isEmpty ?? true),
+                        palette: palette
+                    ) {
                         runGenerateCaptionPack()
-                    } label: {
-                        Label("Generate SRT / VTT Pack", systemImage: "captions.bubble")
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(palette.accent)
-                    .disabled(isBusy || resolvedTakeRecord == nil || (resolvedTakeRecord?.wordTimings.isEmpty ?? true))
                     .accessibilityIdentifier("macPublishPackGenerateCaptionsButton")
                 }
 
@@ -479,15 +491,15 @@ struct PublishPackSheet: View {
                                 .foregroundStyle(palette.textSecondary)
                         }
                         Spacer()
-                        Button("Save .SRT") { saveCaptionFile(content: pack.srtContent, ext: "srt", locale: pack.localeIdentifier) }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        Button("Save .VTT") { saveCaptionFile(content: pack.vttContent, ext: "vtt", locale: pack.localeIdentifier) }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        Button("Copy SRT") { copyToPasteboard(pack.srtContent, label: "\(pack.localeIdentifier) SRT") }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                        DanteStudioButton("Save .SRT", style: .secondary, compact: true, palette: palette) {
+                            saveCaptionFile(content: pack.srtContent, ext: "srt", locale: pack.localeIdentifier)
+                        }
+                        DanteStudioButton("Save .VTT", style: .secondary, compact: true, palette: palette) {
+                            saveCaptionFile(content: pack.vttContent, ext: "vtt", locale: pack.localeIdentifier)
+                        }
+                        DanteStudioButton("Copy SRT", style: .secondary, compact: true, palette: palette) {
+                            copyToPasteboard(pack.srtContent, label: "\(pack.localeIdentifier) SRT")
+                        }
                     }
                     .padding(10)
                     .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -502,13 +514,16 @@ struct PublishPackSheet: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(palette.textPrimary)
                     Spacer()
-                    Button {
+                    DanteStudioButton(
+                        "Generate Social Captions",
+                        icon: "text.bubble",
+                        style: .secondary,
+                        compact: true,
+                        isDisabled: isBusy,
+                        palette: palette
+                    ) {
                         runGenerateSocialCaptions()
-                    } label: {
-                        Label("Generate Social Captions", systemImage: "text.bubble")
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(isBusy)
                 }
 
                 ForEach(socialCaptions) { post in
@@ -518,14 +533,12 @@ struct PublishPackSheet: View {
                                 .font(.caption.weight(.bold))
                                 .foregroundStyle(palette.accentText)
                             Spacer()
-                            Button("Copy") {
+                            DanteStudioButton("Copy", icon: "doc.on.doc", style: .secondary, compact: true, palette: palette) {
                                 let full = [post.caption, post.callToAction, post.hashtags.joined(separator: " ")]
                                     .filter { !$0.isEmpty }
                                     .joined(separator: "\n\n")
                                 copyToPasteboard(full, label: post.platform.displayName)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
                         }
                         Text(post.caption)
                             .font(.callout)

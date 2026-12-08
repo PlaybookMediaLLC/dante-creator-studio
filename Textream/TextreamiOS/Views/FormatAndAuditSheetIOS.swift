@@ -194,23 +194,40 @@ struct FormatAndAuditSheetIOS: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(palette.statusWarningText.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
 
-            VStack(alignment: .leading, spacing: 8) {
-                TextField("Asset name (music, stock clip, image)", text: $newAssetName)
-                    .textFieldStyle(.roundedBorder)
+            VStack(alignment: .leading, spacing: 10) {
+                DanteIOSInputField(
+                    label: "Asset Name",
+                    placeholder: "Asset name (music, stock clip, image)",
+                    text: $newAssetName,
+                    palette: palette
+                )
                 Picker("Kind", selection: $newAssetKind) {
                     ForEach(MediaAssetKind.allCases) { Text($0.displayName).tag($0) }
                 }
                 Picker("License", selection: $newAssetStatus) {
                     ForEach(AssetLicenseStatus.allCases) { Text($0.displayName).tag($0) }
                 }
-                TextField("License ID / Receipt Reference", text: $newAssetLicenseRef)
-                    .textFieldStyle(.roundedBorder)
-                Button("Add to Provenance Ledger") { addAsset() }
-                    .buttonStyle(.bordered)
-                    .disabled(newAssetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                DanteIOSInputField(
+                    label: "License Reference",
+                    placeholder: "License ID / Receipt Reference",
+                    text: $newAssetLicenseRef,
+                    isMonospaced: true,
+                    palette: palette
+                )
+                DanteIOSButton(
+                    "Add to Provenance Ledger",
+                    icon: "plus",
+                    style: .secondary,
+                    fullWidth: true,
+                    isDisabled: newAssetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    palette: palette
+                ) {
+                    addAsset()
+                }
             }
-            .padding(10)
-            .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
+            .padding(12)
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
 
             ForEach(assetLedger) { entry in
                 HStack {
@@ -228,23 +245,28 @@ struct FormatAndAuditSheetIOS: View {
                         Image(systemName: "trash")
                     }
                 }
-                .padding(8)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 8))
+                .padding(10)
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
             }
 
-            Button {
+            DanteIOSButton(
+                "Run Copyright Preflight",
+                icon: "checkmark.shield",
+                style: .primary,
+                fullWidth: true,
+                isDisabled: isBusy,
+                palette: palette
+            ) {
                 runCopyrightAudit()
-            } label: {
-                Label("Run Copyright Preflight", systemImage: "checkmark.shield")
-                    .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(isBusy)
             .accessibilityIdentifier("iosCopyrightPreflightButton")
 
             if let report = copyrightAudit {
-                Text("Result: \(report.overallSeverity.displayLabel) (\(report.unverifiedAssetCount) unverified)")
-                    .font(.subheadline.weight(.bold))
+                DanteIOSStatusPill(
+                    label: "Result: \(report.overallSeverity.displayLabel) · \(report.unverifiedAssetCount) unverified",
+                    color: report.overallSeverity == .pass ? palette.statusSuccess : (report.overallSeverity == .warning ? palette.statusWarningText : palette.statusDanger)
+                )
                 ForEach(report.findings) { f in
                     VStack(alignment: .leading, spacing: 3) {
                         Text("[\(f.severity.displayLabel.uppercased())] \(f.category)")
@@ -254,7 +276,8 @@ struct FormatAndAuditSheetIOS: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
                 }
             }
         }
@@ -262,34 +285,93 @@ struct FormatAndAuditSheetIOS: View {
 
     private var brandSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 8) {
-                TextField("Brand Kit Name", text: $brandKit.name).textFieldStyle(.roundedBorder)
-                HStack {
-                    TextField("Primary #HEX", text: $brandKit.primaryHex).textFieldStyle(.roundedBorder)
-                    TextField("Accent #HEX", text: $brandKit.accentHex).textFieldStyle(.roundedBorder)
-                    TextField("Bg #HEX", text: $brandKit.backgroundHex).textFieldStyle(.roundedBorder)
+            VStack(alignment: .leading, spacing: 10) {
+                DanteIOSInputField(
+                    label: "Brand Kit Name",
+                    placeholder: "Brand Kit Name",
+                    text: $brandKit.name,
+                    palette: palette
+                )
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        brandHexField(
+                            label: "Primary",
+                            accessibilityLabel: "Primary color hex",
+                            placeholder: "#FFFFFF",
+                            text: $brandKit.primaryHex
+                        )
+                        .frame(minWidth: 116)
+                        brandHexField(
+                            label: "Accent",
+                            accessibilityLabel: "Accent color hex",
+                            placeholder: "#38BDF8",
+                            text: $brandKit.accentHex
+                        )
+                        .frame(minWidth: 116)
+                        brandHexField(
+                            label: "Background",
+                            accessibilityLabel: "Background color hex",
+                            placeholder: "#0B1120",
+                            text: $brandKit.backgroundHex
+                        )
+                        .frame(minWidth: 116)
+                    }
+
+                    VStack(spacing: 8) {
+                        HStack(spacing: 8) {
+                            brandHexField(
+                                label: "Primary",
+                                accessibilityLabel: "Primary color hex",
+                                placeholder: "#FFFFFF",
+                                text: $brandKit.primaryHex
+                            )
+                            brandHexField(
+                                label: "Accent",
+                                accessibilityLabel: "Accent color hex",
+                                placeholder: "#38BDF8",
+                                text: $brandKit.accentHex
+                            )
+                        }
+                        brandHexField(
+                            label: "Background",
+                            accessibilityLabel: "Background color hex",
+                            placeholder: "#0B1120",
+                            text: $brandKit.backgroundHex
+                        )
+                    }
                 }
-                TextField("Forbidden terms (comma-separated)", text: $forbiddenTermsText).textFieldStyle(.roundedBorder)
-                TextField("Required disclaimers (comma-separated)", text: $requiredDisclaimersText).textFieldStyle(.roundedBorder)
+                DanteIOSInputField(
+                    label: "Forbidden Terms",
+                    placeholder: "Comma-separated",
+                    text: $forbiddenTermsText,
+                    palette: palette
+                )
+                DanteIOSInputField(
+                    label: "Required Disclaimers",
+                    placeholder: "Comma-separated",
+                    text: $requiredDisclaimersText,
+                    palette: palette
+                )
             }
-            .padding(10)
-            .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
+            .padding(12)
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
 
             HStack(spacing: 10) {
-                Button("Save Kit") {
+                DanteIOSButton("Save Kit", icon: "square.and.arrow.down", style: .secondary, isDisabled: isBusy, palette: palette) {
                     saveBrandKit()
                 }
-                .buttonStyle(.bordered)
-                .disabled(isBusy)
 
-                Button {
+                DanteIOSButton(
+                    "Run 4-Pillar Brand Audit",
+                    icon: "paintpalette",
+                    style: .primary,
+                    fullWidth: true,
+                    isDisabled: isBusy,
+                    palette: palette
+                ) {
                     runBrandAudit()
-                } label: {
-                    Label("Run 4-Pillar Brand Audit", systemImage: "paintpalette")
-                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(isBusy)
                 .accessibilityIdentifier("iosBrandAuditRunButton")
             }
 
@@ -308,6 +390,23 @@ struct FormatAndAuditSheetIOS: View {
                 }
             }
         }
+    }
+
+    private func brandHexField(
+        label: String,
+        accessibilityLabel: String,
+        placeholder: String,
+        text: Binding<String>
+    ) -> some View {
+        DanteIOSInputField(
+            label: label,
+            placeholder: placeholder,
+            text: text,
+            colorSwatchHex: text.wrappedValue,
+            isMonospaced: true,
+            accessibilityLabel: accessibilityLabel,
+            palette: palette
+        )
     }
 
     // MARK: - Actions

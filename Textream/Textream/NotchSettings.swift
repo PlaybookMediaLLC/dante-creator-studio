@@ -322,17 +322,17 @@ enum ListeningMode: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .classic:        return "Classic"
+        case .classic:        return "Classic Auto-Scroll"
         case .silencePaused:  return "Voice-Activated"
-        case .wordTracking:   return "Word Tracking"
+        case .wordTracking:   return "Smart Follow"
         }
     }
 
     var description: String {
         switch self {
-        case .classic:        return "Auto-scrolls at a constant speed. No microphone needed."
+        case .classic:        return "Fixed-pace scrolling without microphone."
         case .silencePaused:  return "Scrolls while you speak, pauses when you're silent."
-        case .wordTracking:   return "Tracks each word you say and highlights it in real time."
+        case .wordTracking:   return "Voice-synced scrolling that tracks each word you say in real time."
         }
     }
 

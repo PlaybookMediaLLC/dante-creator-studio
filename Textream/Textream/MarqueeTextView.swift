@@ -1521,9 +1521,14 @@ struct WordFlowLayout: View {
             let annotationColor: Color = !highlightWords
                 ? cueColor.opacity(cueUnreadOpacity)
                 : (isFullyLit ? cueColor.opacity(cueReadOpacity) : cueColor.opacity(cueUnreadOpacity))
-            return Text(display)
+            let annotationText = Text(item.word)
                 .font(Font(font).italic())
                 .foregroundStyle(annotationColor)
+            if item.hasTrailingSpace {
+                let trailingGap = item.word.hasSuffix("]") ? "\u{200A} " : " "
+                return Text("\(annotationText)\(Text(trailingGap).font(Font(font)))")
+            }
+            return annotationText
         }
 
         // Fast path: non-emphasized spoken word
@@ -1679,12 +1684,15 @@ struct WordFlowLayout: View {
                     wordWidth = measured + trailing
                 }
             } else {
+                let italicOverhang: CGFloat = (item.isAnnotation && item.word.hasSuffix("]"))
+                    ? ceil(font.pointSize * 0.14)
+                    : 0
                 if let cached = widths[item.word] {
-                    wordWidth = cached + trailing
+                    wordWidth = cached + italicOverhang + trailing
                 } else {
                     let measured = (item.word as NSString).size(withAttributes: [.font: font]).width
                     widths[item.word] = measured
-                    wordWidth = measured + trailing
+                    wordWidth = measured + italicOverhang + trailing
                 }
             }
 

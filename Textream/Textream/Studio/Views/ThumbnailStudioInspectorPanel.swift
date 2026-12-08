@@ -69,23 +69,15 @@ struct ThumbnailStudioInspectorPanel: View {
     @ViewBuilder
     private var layersSection: some View {
         HStack(spacing: 6) {
-            Button {
+            DanteStudioButton("Headline", icon: "textformat", style: .secondary, compact: true, palette: palette) {
                 document.layers.append(.defaultHeadlineLayer(text: "NEW HOOK"))
-            } label: {
-                Label("Headline", systemImage: "textformat")
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
 
-            Button {
+            DanteStudioButton("Badge", icon: "tag", style: .secondary, compact: true, palette: palette) {
                 document.layers.append(.defaultBadgeLayer(text: "2026"))
-            } label: {
-                Label("Badge", systemImage: "tag")
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
 
-            Button {
+            DanteStudioButton("Ring", icon: "circle.dashed", style: .secondary, compact: true, palette: palette) {
                 document.layers.append(
                     ThumbnailLayer(
                         id: UUID(),
@@ -99,11 +91,7 @@ struct ThumbnailStudioInspectorPanel: View {
                         accentHex: "#FACC15"
                     )
                 )
-            } label: {
-                Label("Ring", systemImage: "circle.dashed")
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
         }
 
         if document.layers.isEmpty {
@@ -133,9 +121,12 @@ struct ThumbnailStudioInspectorPanel: View {
                     }
 
                     if layer.kind == .text {
-                        TextField("Overlay Headline", text: $layer.text)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.caption)
+                        DanteStudioInputField(
+                            placeholder: "Overlay Headline",
+                            text: $layer.text,
+                            accessibilityLabel: "Overlay Headline",
+                            palette: palette
+                        )
 
                         Toggle("Behind Subject Cutout", isOn: $layer.textStyle.behindSubjectDepthMask)
                             .toggleStyle(.checkbox)
@@ -149,9 +140,12 @@ struct ThumbnailStudioInspectorPanel: View {
                         labeledSlider("Size", value: $layer.textStyle.fontSizeRatio, range: 0.07...0.26)
                         labeledSlider("Stroke", value: $layer.textStyle.strokeWidth, range: 0...14)
                     } else if layer.kind == .callout && layer.calloutKind == .badgePill {
-                        TextField("Badge Text", text: $layer.text)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.caption)
+                        DanteStudioInputField(
+                            placeholder: "Badge Text",
+                            text: $layer.text,
+                            accessibilityLabel: "Badge Text",
+                            palette: palette
+                        )
                     }
 
                     labeledSlider("X Pos", value: $layer.normalizedX, range: 0.1...0.9)
@@ -178,19 +172,19 @@ struct ThumbnailStudioInspectorPanel: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.textSecondary)
                 Spacer()
-                Button("Reset") {
+                DanteStudioButton("Reset", style: .ghost, compact: true, palette: palette) {
                     document.colorGrade = .neutral
                 }
-                .buttonStyle(.borderless)
-                .font(.caption2)
             }
 
-            Picker("LUT", selection: $document.colorGrade.lutPreset) {
-                ForEach(ThumbnailColorLUTPreset.allCases) { lut in
-                    Text(lut.displayName).tag(lut)
-                }
-            }
-            .labelsHidden()
+            DanteStudioMenuPill(
+                icon: "camera.filters",
+                options: ThumbnailColorLUTPreset.allCases,
+                selection: $document.colorGrade.lutPreset,
+                palette: palette,
+                compact: true,
+                maxLabelWidth: 210
+            ) { $0.displayName }
 
             Divider().overlay(palette.borderSubtle)
 
@@ -225,16 +219,43 @@ struct ThumbnailStudioInspectorPanel: View {
                 .font(.caption2)
                 .foregroundStyle(palette.textSecondary)
 
-            Picker("Camera Lens", selection: $document.promptRecipe.cameraLens) {
-                ForEach(ThumbnailPromptRecipe.cameraLenses, id: \.self) { Text($0).tag($0) }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Camera Lens").font(.system(size: 10.5, weight: .medium)).foregroundStyle(palette.textTertiary)
+                DanteStudioMenuPill(
+                    icon: "camera.aperture",
+                    options: ThumbnailPromptRecipe.cameraLenses,
+                    selection: $document.promptRecipe.cameraLens,
+                    palette: palette,
+                    compact: true,
+                    maxLabelWidth: 205
+                ) { $0 }
+                .accessibilityLabel("Camera lens")
             }
 
-            Picker("Lighting Rig", selection: $document.promptRecipe.lightingRig) {
-                ForEach(ThumbnailPromptRecipe.lightingRigs, id: \.self) { Text($0).tag($0) }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Lighting Rig").font(.system(size: 10.5, weight: .medium)).foregroundStyle(palette.textTertiary)
+                DanteStudioMenuPill(
+                    icon: "light.max",
+                    options: ThumbnailPromptRecipe.lightingRigs,
+                    selection: $document.promptRecipe.lightingRig,
+                    palette: palette,
+                    compact: true,
+                    maxLabelWidth: 205
+                ) { $0 }
+                .accessibilityLabel("Lighting rig")
             }
 
-            Picker("Art Style", selection: $document.promptRecipe.artStyle) {
-                ForEach(ThumbnailPromptRecipe.artStyles, id: \.self) { Text($0).tag($0) }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Art Style").font(.system(size: 10.5, weight: .medium)).foregroundStyle(palette.textTertiary)
+                DanteStudioMenuPill(
+                    icon: "paintbrush",
+                    options: ThumbnailPromptRecipe.artStyles,
+                    selection: $document.promptRecipe.artStyle,
+                    palette: palette,
+                    compact: true,
+                    maxLabelWidth: 205
+                ) { $0 }
+                .accessibilityLabel("Art style")
             }
 
             Text("Negative Prompt / Avoid")

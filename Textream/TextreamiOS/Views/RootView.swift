@@ -98,6 +98,7 @@ struct RootView: View {
     @AppStorage("dante.packagingHeaderExpanded") private var isPackagingHeaderExpanded = false
     @State private var isShowingPackagingSheet = false
     @State private var packagingErrorMessage: String? = nil
+    @State private var iPadColumnVisibility: NavigationSplitViewVisibility = .automatic
 
     init(model: AppModel, initialShowSpeakabilitySheet: Bool = false) {
         self.model = model
@@ -259,7 +260,7 @@ struct RootView: View {
     }
 
     private func iPadSplitWorkspace(geometry: GeometryProxy) -> some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $iPadColumnVisibility) {
             List {
                 Section("Stages") {
                     ForEach(IOSStudioStage.allCases) { stage in
@@ -370,24 +371,26 @@ struct RootView: View {
                                 .frame(maxWidth: 180)
                                 .accessibilityIdentifier("iosReviewSubmodePicker")
                                 Spacer()
-                                Button {
+                                DanteIOSButton(
+                                    "Audits",
+                                    icon: "slider.horizontal.below.rectangle",
+                                    style: .secondary,
+                                    compact: true,
+                                    palette: palette
+                                ) {
                                     isShowingFormatsAndAudits = true
-                                } label: {
-                                    Label("Audits", systemImage: "slider.horizontal.below.rectangle")
-                                        .font(.caption.weight(.semibold))
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
                                 .accessibilityIdentifier("iosReviewOpenFormatsAndAuditsButton")
                                 if model.geminiEnabled {
-                                    Button {
+                                    DanteIOSButton(
+                                        "Publish Pack",
+                                        icon: "sparkles.rectangle.stack",
+                                        style: .primary,
+                                        compact: true,
+                                        palette: palette
+                                    ) {
                                         isShowingPublishPack = true
-                                    } label: {
-                                        Label("Publish Pack", systemImage: "sparkles.rectangle.stack")
-                                            .font(.caption.weight(.semibold))
                                     }
-                                    .buttonStyle(.borderedProminent)
-                                    .controlSize(.small)
                                     .accessibilityIdentifier("iosReviewOpenPublishPackButton")
                                 }
                             }
@@ -2960,13 +2963,14 @@ struct RootView: View {
     }
 
     private func speakabilityPillButton(compact: Bool, allowWrapping: Bool = false) -> some View {
-        let score = speakabilityReport.metrics.speakabilityScore
         let issueCount = speakabilityReport.diagnostics.count
         let labelText: String
-        if compact {
-            labelText = issueCount == 0 ? "\(score)" : "\(score) · \(issueCount)"
+        if issueCount == 0 {
+            labelText = compact ? "Ready" : "Reads smoothly"
+        } else if compact {
+            labelText = "\(issueCount) hard \(issueCount == 1 ? "line" : "lines")"
         } else {
-            labelText = issueCount == 0 ? "Score \(score)" : "Score \(score) · \(issueCount)"
+            labelText = "\(issueCount) \(issueCount == 1 ? "line is" : "lines are") hard to say"
         }
         return Button {
             inspectedDiagnostic = nil
@@ -2978,7 +2982,7 @@ struct RootView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(speakabilityScoreTint)
                 Text(labelText)
-                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(issueCount == 0 ? palette.textPrimary : speakabilityScoreTint)
                     .lineLimit(allowWrapping ? nil : 1)
                     .fixedSize(horizontal: !allowWrapping, vertical: allowWrapping)
@@ -3227,7 +3231,7 @@ struct RootView: View {
         )
         UIAccessibility.post(
             notification: .announcement,
-            argument: "Switched to \(fullName). Word Tracking set to \(fullName)."
+            argument: "Switched to \(fullName). Smart Follow set to \(fullName)."
         )
     }
 
@@ -3243,7 +3247,7 @@ struct RootView: View {
             )
             UIAccessibility.post(
                 notification: .announcement,
-                argument: "Created \(fullName) variant. Word Tracking set to \(fullName)."
+                argument: "Created \(fullName) variant. Smart Follow set to \(fullName)."
             )
         case .existing(let existing):
             let fullName = ScriptLanguageVariants.localizedDisplayName(
@@ -3252,7 +3256,7 @@ struct RootView: View {
             )
             UIAccessibility.post(
                 notification: .announcement,
-                argument: "Switched to \(fullName). Word Tracking set to \(fullName)."
+                argument: "Switched to \(fullName). Smart Follow set to \(fullName)."
             )
         case .groupLimitReached, .invalidLocale, .sourceNotFound:
             break
@@ -3753,7 +3757,6 @@ private struct ExpandedScriptEditor: View {
     @ViewBuilder
     private var expandedUtilityButtons: some View {
         if model.speakabilityLinterEnabled && canFormatDraft {
-            let score = speakabilityReport.metrics.speakabilityScore
             let issueCount = speakabilityReport.diagnostics.count
             Button {
                 inspectedDiagnostic = nil
@@ -3764,8 +3767,12 @@ private struct ExpandedScriptEditor: View {
                     Image(systemName: issueCount == 0 ? "checkmark.circle.fill" : "waveform.and.magnifyingglass")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(scoreTint)
-                    Text(issueCount == 0 ? "Score \(score)" : "Score \(score) · \(issueCount)")
-                        .font(.caption.weight(.semibold).monospacedDigit())
+                    Text(
+                        issueCount == 0
+                            ? "Reads smoothly"
+                            : "\(issueCount) \(issueCount == 1 ? "line is" : "lines are") hard to say"
+                    )
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(issueCount == 0 ? palette.textPrimary : scoreTint)
                         .lineLimit(1)
                 }
@@ -4629,7 +4636,7 @@ private struct ExpandedScriptEditor: View {
             )
             UIAccessibility.post(
                 notification: .announcement,
-                argument: "Switched to \(fullName). Word Tracking set to \(fullName)."
+                argument: "Switched to \(fullName). Smart Follow set to \(fullName)."
             )
             return
         }
@@ -4643,7 +4650,7 @@ private struct ExpandedScriptEditor: View {
             )
             UIAccessibility.post(
                 notification: .announcement,
-                argument: "Switched to \(fullName). Word Tracking set to \(fullName)."
+                argument: "Switched to \(fullName). Smart Follow set to \(fullName)."
             )
         }
     }
