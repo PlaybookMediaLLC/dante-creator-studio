@@ -39,8 +39,12 @@ struct StudioInspectorView: View {
     var onRequestHydrateThumbnail: (@MainActor (String) -> Void)? = nil
     var onPackagingError: (@MainActor (String) -> Void)? = nil
     var onPreviewPackagingThumbnail: (@MainActor () -> Void)? = nil
+    var onOpenApprovalDashboard: (@MainActor () -> Void)? = nil
 
     @State private var newTagDraft = ""
+    @State private var readinessApprovedCount: Int = 0
+    @State private var readinessTotalGates: Int = 8
+    @State private var readinessLockStatus: RevisionLockStatus = .unlocked
 
     var body: some View {
         VStack(spacing: 0) {
@@ -97,6 +101,44 @@ struct StudioInspectorView: View {
                             onErrorMessage: onPackagingError,
                             onPreviewThumbnail: onPreviewPackagingThumbnail
                         )
+                    }
+
+                    if !isExternalFile, activeScript != nil, thumbnailStore != nil {
+                        inspectorCard(title: "Publish Readiness") {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 6) {
+                                    let icon: String = readinessLockStatus.isLockedValid
+                                        ? "checkmark.shield.fill"
+                                        : (readinessLockStatus.isStale ? "exclamationmark.shield.fill" : "checklist")
+                                    let tint: Color = readinessLockStatus.isLockedValid
+                                        ? palette.statusSuccess
+                                        : (readinessLockStatus.isStale ? palette.statusWarning : palette.accentText)
+                                    Image(systemName: icon)
+                                        .foregroundStyle(tint)
+                                    Text("\(readinessApprovedCount)/\(readinessTotalGates) Approved")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(palette.textPrimary)
+                                    Spacer()
+                                    if let onOpenApprovalDashboard {
+                                        Button("Review") {
+                                            onOpenApprovalDashboard()
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                        .accessibilityIdentifier("macInspectorOpenApprovalButton")
+                                    }
+                                }
+                                if readinessLockStatus.isLockedValid {
+                                    Text("Revision locked (SHA-256 verified).")
+                                        .font(.caption2)
+                                        .foregroundStyle(palette.statusSuccess)
+                                } else if readinessLockStatus.isStale {
+                                    Text("Script or assets changed since last lock — re-review in Approval Dashboard.")
+                                        .font(.caption2)
+                                        .foregroundStyle(palette.statusWarning)
+                                }
+                            }
+                        }
                     }
 
                     // Format Preset & Pacing
@@ -309,6 +351,28 @@ struct StudioInspectorView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Script Inspector")
         .accessibilityIdentifier("macStudioInspectorLandmark")
+        .task(id: "\(activeScript?.id.uuidString ?? "none")-\(activeScript?.updatedAt.timeIntervalSince1970 ?? 0)-\(packagingSnapshot?.chosenWorkingTitle ?? "")") {
+            guard !isExternalFile,
+                  let script = activeScript,
+                  let store = thumbnailStore else {
+                readinessApprovedCount = 0
+                readinessTotalGates = 8
+                readinessLockStatus = .unlocked
+                return
+            }
+            let bundleStore = PublishingBundleStore(
+                directoryURL: PublishingBundleStore.directoryURL(alongsideThumbnailStore: store)
+            )
+            let bundle = await bundleStore.load(scriptID: script.id)
+            let scriptBody = script.pages.joined(separator: "\n\n")
+            let winning = packagingSnapshot?.chosenWorkingTitle ?? script.displayTitle
+            let lock = bundle.verifyRevisionLock(scriptText: scriptBody, winningTitle: winning)
+            await MainActor.run {
+                readinessApprovedCount = bundle.approvalState.approvedCount
+                readinessTotalGates = bundle.approvalState.totalGates
+                readinessLockStatus = lock
+            }
+        }
     }
 
     private func submitNewTag() {

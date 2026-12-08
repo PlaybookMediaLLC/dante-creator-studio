@@ -9,6 +9,13 @@
 
 import SwiftUI
 
+enum StudioReviewSubmode: String, CaseIterable, Identifiable {
+    case takes = "Takes & Exports"
+    case approval = "Approval Dashboard"
+
+    var id: String { rawValue }
+}
+
 struct StudioReviewStageView: View {
     let takeHistoryStore: TakeHistoryStore
     @Bindable var settings: NotchSettings
@@ -19,8 +26,16 @@ struct StudioReviewStageView: View {
     let onRequestExport: (TakeTranscriptRecord, TakeExportFormat, Int, String, Int) -> Void
     let onFilmAnotherTake: () -> Void
     let onEditScript: () -> Void
+    var scriptText: String = ""
+    var workingTitle: String = ""
+    var winningThumbnailAssetID: String? = nil
+    var thumbnailStore: ScriptThumbnailStore? = nil
+    var onOpenThumbnailStudio: (() -> Void)? = nil
+    var onOpenTitleGenerator: (() -> Void)? = nil
     var onOpenPublishPack: (() -> Void)? = nil
     var onOpenFormatsAndAudits: (() -> Void)? = nil
+
+    @State private var reviewSubmode: StudioReviewSubmode = .takes
 
     var body: some View {
         VStack(spacing: 0) {
@@ -29,12 +44,23 @@ struct StudioReviewStageView: View {
                     Text("Review & Export")
                         .font(.title2.weight(.bold))
                         .foregroundStyle(palette.textPrimary)
-                    Text("Inspect recent takes for \"\(scriptTitle)\", copy pacing summaries, and export SRT/VTT captions, word-aligned JSON transcripts, or FCPXML/EDL/Premiere timelines.")
+                    Text("Inspect recent takes for \"\(scriptTitle)\", approve all 8 publishing assets, and export captions, transcripts, timelines, or a Publish Bundle.")
                         .font(.callout)
                         .foregroundStyle(palette.textSecondary)
-                        .lineLimit(3)
+                        .lineLimit(2)
                 }
                 Spacer()
+                if scriptID != nil && thumbnailStore != nil {
+                    Picker("Review Mode", selection: $reviewSubmode) {
+                        ForEach(StudioReviewSubmode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 270)
+                    .accessibilityIdentifier("macReviewSubmodePicker")
+                }
                 if let onOpenPublishPack {
                     Button {
                         onOpenPublishPack()
@@ -69,47 +95,63 @@ struct StudioReviewStageView: View {
 
             Rectangle().fill(palette.borderSubtle).frame(height: 1)
 
-            if let record = latestTakeRecord,
-               (scriptID == nil || record.scriptID == scriptID),
-               let entry = takeHistoryStore.entries.first(where: { $0.id == record.id }) {
-                let matchingEntries = takeHistoryStore.entries.filter { scriptID == nil || $0.scriptID == scriptID }
-                let takeNumber = max(1, matchingEntries.count)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Latest Take")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.textSecondary)
-                    StudioTakeSummaryView(
-                        summary: entry.summary,
-                        takeRecord: record,
-                        palette: palette,
-                        isSavedToHistory: true,
-                        onRequestExport: { format, rec in
-                            onRequestExport(rec, format, settings.takeExportFrameRate, scriptTitle, takeNumber)
-                        },
-                        compact: false,
-                        interactive: true
-                    )
-                    .frame(maxWidth: .infinity)
-                    .padding(12)
-                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                    )
+            if reviewSubmode == .approval, let activeScriptID = scriptID, let store = thumbnailStore {
+                ApprovalDashboardView(
+                    scriptID: activeScriptID,
+                    scriptTitle: scriptTitle,
+                    scriptText: scriptText,
+                    workingTitle: workingTitle,
+                    winningThumbnailAssetID: winningThumbnailAssetID,
+                    thumbnailStore: store,
+                    palette: palette,
+                    onOpenThumbnailStudio: onOpenThumbnailStudio,
+                    onOpenTitleGenerator: onOpenTitleGenerator,
+                    onOpenPublishPack: onOpenPublishPack,
+                    onOpenFormatsAndAudits: onOpenFormatsAndAudits
+                )
+            } else {
+                if let record = latestTakeRecord,
+                   (scriptID == nil || record.scriptID == scriptID),
+                   let entry = takeHistoryStore.entries.first(where: { $0.id == record.id }) {
+                    let matchingEntries = takeHistoryStore.entries.filter { scriptID == nil || $0.scriptID == scriptID }
+                    let takeNumber = max(1, matchingEntries.count)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Latest Take")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(palette.textSecondary)
+                        StudioTakeSummaryView(
+                            summary: entry.summary,
+                            takeRecord: record,
+                            palette: palette,
+                            isSavedToHistory: true,
+                            onRequestExport: { format, rec in
+                                onRequestExport(rec, format, settings.takeExportFrameRate, scriptTitle, takeNumber)
+                            },
+                            compact: false,
+                            interactive: true
+                        )
+                        .frame(maxWidth: .infinity)
+                        .padding(12)
+                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 14)
+                    .padding(.bottom, 6)
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 14)
-                .padding(.bottom, 6)
-            }
 
-            TakesHistoryView(
-                store: takeHistoryStore,
-                settings: settings,
-                scriptID: scriptID,
-                scriptTitle: scriptTitle,
-                presentationStyle: .embedded,
-                onRequestExport: onRequestExport
-            )
+                TakesHistoryView(
+                    store: takeHistoryStore,
+                    settings: settings,
+                    scriptID: scriptID,
+                    scriptTitle: scriptTitle,
+                    presentationStyle: .embedded,
+                    onRequestExport: onRequestExport
+                )
+            }
         }
         .background(palette.canvasBackground)
         .accessibilityElement(children: .contain)

@@ -2540,6 +2540,16 @@ struct ContentView: View {
                     },
                     onFilmAnotherTake: { selectStudioStage(.film) },
                     onEditScript: { selectStudioStage(.write) },
+                    scriptText: service.pages.joined(separator: "\n\n"),
+                    workingTitle: library.activeScript?.normalizedPackaging.chosenWorkingTitle ?? activeEditorTitle,
+                    winningThumbnailAssetID: library.activeScript?.normalizedPackaging.thumbnailAssetID,
+                    thumbnailStore: library.thumbnailStore,
+                    onOpenThumbnailStudio: settings.geminiSettingsSnapshot.isEnabled ? {
+                        showThumbnailStudio = true
+                    } : nil,
+                    onOpenTitleGenerator: settings.geminiSettingsSnapshot.isEnabled ? {
+                        showAITitleGenerator = true
+                    } : nil,
                     onOpenPublishPack: settings.geminiSettingsSnapshot.isEnabled ? {
                         showPublishPack = true
                     } : nil,
