@@ -201,7 +201,7 @@ jobs:
         working-directory: web
         run: |
           npm ci
-          if [ ! -d dist/server ] || [ ! -d dist/client ]; then npm run build; fi
+          if [ ! -d dist/server ] || [ ! -d dist/client ] || [ ! -f .wrangler/deploy/config.json ]; then npm run build; fi
 
       - name: Run live Playwright SmartTextFit E2E suite (closes non-Playwright skip gap)
         run: python3 -B -m unittest tests/test_smart_text_fit.py -v
