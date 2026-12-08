@@ -2963,6 +2963,7 @@ struct RootView: View {
     }
 
     private func speakabilityPillButton(compact: Bool, allowWrapping: Bool = false) -> some View {
+        let score = speakabilityReport.metrics.speakabilityScore
         let issueCount = speakabilityReport.diagnostics.count
         let labelText: String
         if issueCount == 0 {
@@ -3757,6 +3758,7 @@ private struct ExpandedScriptEditor: View {
     @ViewBuilder
     private var expandedUtilityButtons: some View {
         if model.speakabilityLinterEnabled && canFormatDraft {
+            let score = speakabilityReport.metrics.speakabilityScore
             let issueCount = speakabilityReport.diagnostics.count
             Button {
                 inspectedDiagnostic = nil
