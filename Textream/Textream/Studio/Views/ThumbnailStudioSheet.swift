@@ -607,7 +607,14 @@ struct ThumbnailStudioSheet: View {
         subjectCutoutPNGData = nil
         standaloneEvaluation = nil
         cutoutGeneration &+= 1
-        cutoutTask?.cancel()
+        if cutoutTask != nil {
+            cutoutTask?.cancel()
+            cutoutTask = nil
+            if activeTask == nil && commitTask == nil {
+                isBusy = false
+                statusMessage = nil
+            }
+        }
         selectTask?.cancel()
 
         let expectedID = candidate.id
@@ -908,6 +915,7 @@ struct ThumbnailStudioSheet: View {
                     try? await bundleStore.save(bundle)
                 }
                 try await onAttachWinningThumbnailData(finalJPEG)
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     isBusy = false
                     statusMessage = nil

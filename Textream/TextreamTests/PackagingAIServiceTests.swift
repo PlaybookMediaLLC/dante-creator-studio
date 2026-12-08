@@ -419,7 +419,7 @@ final class PackagingAIServiceTests: XCTestCase {
         let refAsset = try await refStore.ingestReferenceImage(data: baseJPEG, label: "Host Portrait", role: .faceHeadshot)
 
         // Running orphan GC with an empty keep set on scriptThumbStore must NOT touch isolatedStudioStore.
-        await scriptThumbStore.pruneUnreferencedAssets(keeping: [], gracePeriod: 0)
+        _ = await scriptThumbStore.pruneUnreferencedAssets(keeping: [], gracePeriodSeconds: 0)
 
         let survivingData = await isolatedStudioStore.storedData(forAssetID: refAsset.thumbnailAssetID)
         XCTAssertNotNil(survivingData)
@@ -461,12 +461,23 @@ final class PackagingAIServiceTests: XCTestCase {
         let decoy = tempRoot.appendingPathComponent("decoy.json")
         try Data("{}".utf8).write(to: decoy)
         let scriptID = UUID()
-        let symlinkFile = pubDir.appendingPathComponent("\(scriptID.uuidString).json")
+        let bundleStore = PublishingBundleStore(directoryURL: pubDir)
+        let symlinkFile = bundleStore.fileURL(for: scriptID)
         try FileManager.default.createSymbolicLink(at: symlinkFile, withDestinationURL: decoy)
 
-        let bundleStore = PublishingBundleStore(directoryURL: pubDir)
         let loaded = await bundleStore.load(scriptID: scriptID)
         XCTAssertTrue(loaded.thumbnailCandidates.isEmpty)
+
+        do {
+            var updated = ScriptPublishingBundle(scriptID: scriptID)
+            updated.referenceAssetIDs = [String(repeating: "b", count: 64)]
+            try await bundleStore.save(updated)
+            XCTFail("Expected save through symlink to fail")
+        } catch {
+            // Expected O_NOFOLLOW rejection
+        }
+        let decoyAfter = try Data(contentsOf: decoy)
+        XCTAssertEqual(decoyAfter, Data("{}".utf8))
     }
 
     func testCanvasRendererRendersBadgeTextClarityAndDiagnostics() throws {
@@ -496,7 +507,7 @@ final class PackagingAIServiceTests: XCTestCase {
                 instruction: "Swap expression to excited",
                 baseImage: nil,
                 thumbnailStore: thumbStore,
-                snapshot: disabledSnapshot
+                snapshot: .disabledDefault
             )
             XCTFail("Expected disabled error")
         } catch let error as GeminiAPIError {

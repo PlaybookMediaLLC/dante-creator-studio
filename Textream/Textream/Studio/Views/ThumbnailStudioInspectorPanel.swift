@@ -390,8 +390,9 @@ struct ThumbnailStudioPreviewStage: View {
                 .padding(12)
                 .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
-        case .youtubeLightFeed, .youtubeDarkFeed, .youtubeHomeDesktop:
-            let isLight = previewSurface == .youtubeLightFeed
+        case .youtubeDesktopHome, .youtubeSearch, .livingRoomTV:
+            let isSearch = previewSurface == .youtubeSearch
+            let isTV = previewSurface == .livingRoomTV
             VStack(alignment: .leading, spacing: 8) {
                 Image(nsImage: image)
                     .resizable()
@@ -407,17 +408,17 @@ struct ThumbnailStudioPreviewStage: View {
                             .padding(6)
                     }
                 Text(workingTitle.isEmpty ? "Your Working Video Title" : workingTitle)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(isLight ? Color.black : Color.white)
+                    .font(.system(size: isTV ? 15 : 13, weight: .semibold))
+                    .foregroundStyle(isSearch ? Color.black : Color.white)
                     .lineLimit(2)
-                Text("Dante Creator Channel · 24K views · 3 hours ago")
+                Text(isTV ? "Living Room 10-ft TV Preview" : "Dante Creator Channel · 24K views · 3 hours ago")
                     .font(.caption2)
-                    .foregroundStyle(isLight ? Color.black.opacity(0.6) : Color.white.opacity(0.65))
+                    .foregroundStyle(isSearch ? Color.black.opacity(0.6) : Color.white.opacity(0.65))
             }
-            .frame(maxWidth: previewSurface == .youtubeHomeDesktop ? 360 : 310)
+            .frame(maxWidth: isTV ? 420 : (isSearch ? 310 : 360))
             .padding(14)
-            .background(isLight ? Color.white : Color(white: 0.11), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        case .shortsVertical:
+            .background(isSearch ? Color.white : Color(white: 0.11), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        case .shortsShelf:
             ZStack(alignment: .bottomLeading) {
                 Image(nsImage: image)
                     .resizable()
@@ -432,7 +433,7 @@ struct ThumbnailStudioPreviewStage: View {
                     .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
                     .padding(8)
             }
-        case .sideBySideAB, .studioCanvas:
+        case .beforeAfterSplit, .studioCanvas:
             Image(nsImage: image)
                 .resizable()
                 .aspectRatio(contentMode: .fit)
