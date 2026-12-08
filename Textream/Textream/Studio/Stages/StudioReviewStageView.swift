@@ -30,6 +30,7 @@ struct StudioReviewStageView: View {
     var workingTitle: String = ""
     var winningThumbnailAssetID: String? = nil
     var thumbnailStore: ScriptThumbnailStore? = nil
+    var refreshRevision: Int = 0
     var onOpenThumbnailStudio: (() -> Void)? = nil
     var onOpenTitleGenerator: (() -> Void)? = nil
     var onOpenPublishPack: (() -> Void)? = nil
@@ -104,6 +105,7 @@ struct StudioReviewStageView: View {
                     winningThumbnailAssetID: winningThumbnailAssetID,
                     thumbnailStore: store,
                     palette: palette,
+                    refreshRevision: refreshRevision,
                     onOpenThumbnailStudio: onOpenThumbnailStudio,
                     onOpenTitleGenerator: onOpenTitleGenerator,
                     onOpenPublishPack: onOpenPublishPack,

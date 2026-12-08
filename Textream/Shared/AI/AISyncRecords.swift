@@ -236,7 +236,24 @@ nonisolated enum AISyncCloudKitCodec {
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(PublishingApprovalSyncPayload.self, from: data)
+        guard var decoded = try? decoder.decode(PublishingApprovalSyncPayload.self, from: data) else {
+            return nil
+        }
+        // Defense-in-depth sanitization of remote CloudKit approval fields.
+        decoded.approvalState.reviewerNotes = String(decoded.approvalState.reviewerNotes.prefix(4_000))
+        if let rawHash = decoded.approvalState.lockedSnapshotHash {
+            let trimmed = rawHash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let isHex = !trimmed.isEmpty && (trimmed.count == 64 || trimmed.count == 16) && trimmed.unicodeScalars.allSatisfy {
+                ($0.value >= 48 && $0.value <= 57) || ($0.value >= 97 && $0.value <= 102)
+            }
+            if isHex {
+                decoded.approvalState.lockedSnapshotHash = trimmed
+            } else {
+                decoded.approvalState.lockedSnapshotHash = nil
+                decoded.approvalState.lockedAt = nil
+            }
+        }
+        return decoded
     }
 }
 
@@ -248,12 +265,23 @@ actor AISyncCloudKitService {
         zoneName: AISyncSchema.scriptsZoneName,
         ownerName: CKCurrentUserDefaultName
     )
+    private var didEnsureZone = false
 
     private func privateDatabaseIfEntitled() async -> CKDatabase? {
         guard CloudKitScriptSyncTransport.hasCloudKitEntitlement() else { return nil }
         let container = CKContainer(identifier: CloudKitScriptSyncTransport.containerIdentifier)
         guard (try? await container.accountStatus()) == .available else { return nil }
-        return container.privateCloudDatabase
+        let db = container.privateCloudDatabase
+        await ensureZoneExistsIfNeeded(in: db)
+        return db
+    }
+
+    private func ensureZoneExistsIfNeeded(in db: CKDatabase) async {
+        guard !didEnsureZone else { return }
+        let zone = CKRecordZone(zoneID: zoneID)
+        if (try? await db.modifyRecordZones(saving: [zone], deleting: [])) != nil {
+            didEnsureZone = true
+        }
     }
 
     /// Pushes local Brand Kits to the private `DanteScriptsZone` when iCloud is entitled and signed in.

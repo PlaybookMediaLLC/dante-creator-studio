@@ -21,6 +21,7 @@ struct PublishApprovalViewIOS: View {
     let workingTitle: String
     let winningThumbnailAssetID: String?
     let thumbnailStore: ScriptThumbnailStore
+    var refreshRevision: Int = 0
     var onOpenPublishPack: (() -> Void)? = nil
     var onOpenFormatsAndAudits: (() -> Void)? = nil
 
@@ -30,8 +31,10 @@ struct PublishApprovalViewIOS: View {
     @State private var statusBanner: String?
     @State private var isSyncingCloud = false
     @State private var persistTask: Task<Void, Never>?
+    @State private var syncTask: Task<Void, Never>?
 
     private let bundleStore: PublishingBundleStore
+    private let studioAssetStore: ScriptThumbnailStore
     #if canImport(CloudKit)
     private let cloudSyncService = AISyncCloudKitService()
     #endif
@@ -43,6 +46,7 @@ struct PublishApprovalViewIOS: View {
         workingTitle: String,
         winningThumbnailAssetID: String?,
         thumbnailStore: ScriptThumbnailStore,
+        refreshRevision: Int = 0,
         onOpenPublishPack: (() -> Void)? = nil,
         onOpenFormatsAndAudits: (() -> Void)? = nil
     ) {
@@ -52,15 +56,19 @@ struct PublishApprovalViewIOS: View {
         self.workingTitle = workingTitle
         self.winningThumbnailAssetID = winningThumbnailAssetID
         self.thumbnailStore = thumbnailStore
+        self.refreshRevision = refreshRevision
         self.onOpenPublishPack = onOpenPublishPack
         self.onOpenFormatsAndAudits = onOpenFormatsAndAudits
         self._bundle = State(initialValue: ScriptPublishingBundle(scriptID: scriptID))
         self.bundleStore = PublishingBundleStore(
             directoryURL: PublishingBundleStore.directoryURL(alongsideThumbnailStore: thumbnailStore)
         )
+        self.studioAssetStore = CreatorReferenceAssetStore.makeIsolatedStudioAssetStore(
+            alongsideThumbnailStore: thumbnailStore
+        )
     }
 
-    private var palette: DantePalette { DantePalette.resolve(for: colorScheme) }
+    private var palette: DantePalette { DantePalette(colorScheme: colorScheme) }
 
     private var lockStatus: RevisionLockStatus {
         bundle.verifyRevisionLock(scriptText: scriptText, winningTitle: workingTitle)
@@ -165,8 +173,12 @@ struct PublishApprovalViewIOS: View {
             .padding(16)
         }
         .background(palette.canvasBackground)
-        .task(id: "\(scriptID.uuidString)-\(winningThumbnailAssetID ?? "none")") {
+        .task(id: "\(scriptID.uuidString)-\(winningThumbnailAssetID ?? "none")-\(refreshRevision)") {
             await loadState()
+        }
+        .onDisappear {
+            syncTask?.cancel()
+            syncTask = nil
         }
         .accessibilityIdentifier("iosPublishApprovalView")
     }
@@ -288,13 +300,19 @@ struct PublishApprovalViewIOS: View {
     }
 
     private func loadState() async {
-        let loaded = await bundleStore.load(scriptID: scriptID)
-        let thumbData: Data? = if let assetID = winningThumbnailAssetID ?? loaded.selectedCandidate?.assetID {
-            await thumbnailStore.storedData(forAssetID: assetID)
-        } else {
-            nil
+        let sID = scriptID
+        let loaded = await bundleStore.load(scriptID: sID, forceDiskRead: true)
+        var thumbData: Data? = nil
+        if let winningID = winningThumbnailAssetID {
+            thumbData = await thumbnailStore.storedData(forAssetID: winningID)
         }
+        if thumbData == nil, let candID = loaded.selectedCandidate?.assetID {
+            thumbData = await studioAssetStore.storedData(forAssetID: candID)
+                ?? thumbnailStore.storedData(forAssetID: candID)
+        }
+        guard !Task.isCancelled else { return }
         await MainActor.run {
+            guard scriptID == sID else { return }
             bundle = loaded
             reviewerNotesDraft = loaded.approvalState.reviewerNotes
             thumbnailImage = thumbData.flatMap { UIImage(data: $0) }
@@ -303,11 +321,19 @@ struct PublishApprovalViewIOS: View {
 
     private func persistApprovalState(_ newState: PublishingApprovalState) {
         let sID = scriptID
+        let now = Date()
+        bundle.updatedAt = now
         persistTask?.cancel()
         persistTask = Task {
             guard !Task.isCancelled else { return }
-            _ = try? await bundleStore.update(scriptID: sID) { b in
+            let saved = try? await bundleStore.update(scriptID: sID) { b in
                 b.approvalState = newState
+            }
+            if let saved {
+                await MainActor.run {
+                    guard scriptID == sID else { return }
+                    bundle.updatedAt = saved.updatedAt
+                }
             }
         }
     }
@@ -331,27 +357,36 @@ struct PublishApprovalViewIOS: View {
 
     #if canImport(CloudKit)
     private func syncApprovalToICloud() {
-        let payload = PublishingApprovalSyncPayload(from: bundle)
+        guard !isSyncingCloud else { return }
+        let localPayload = PublishingApprovalSyncPayload(from: bundle)
         let sID = scriptID
         isSyncingCloud = true
-        Task {
-            let pushed = await cloudSyncService.pushApproval(payload)
-            let merged = await cloudSyncService.pullAndMergeApproval(local: payload)
-            if merged.updatedAt > payload.updatedAt {
+        syncTask?.cancel()
+        syncTask = Task {
+            // Pull & merge FIRST so stale local drafts never overwrite newer remote approvals!
+            let merged = await cloudSyncService.pullAndMergeApproval(local: localPayload)
+            guard !Task.isCancelled else { return }
+            if merged != localPayload {
                 let updated = try? await bundleStore.update(scriptID: sID) { b in
                     merged.apply(to: &b)
                 }
                 await MainActor.run {
+                    guard scriptID == sID else { return }
                     if let updated {
                         bundle = updated
                         reviewerNotesDraft = updated.approvalState.reviewerNotes
                     }
                     isSyncingCloud = false
+                    syncTask = nil
                     statusBanner = "Merged newer iCloud approval state."
                 }
             } else {
+                let pushed = await cloudSyncService.pushApproval(localPayload)
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
+                    guard scriptID == sID else { return }
                     isSyncingCloud = false
+                    syncTask = nil
                     statusBanner = pushed ? "Approval synced to iCloud." : "Saved locally (iCloud unavailable)."
                 }
             }

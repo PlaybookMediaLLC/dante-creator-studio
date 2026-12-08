@@ -694,13 +694,15 @@ actor PublishingBundleStore {
         directoryURL.appendingPathComponent("\(scriptID.uuidString.lowercased()).json", isDirectory: false)
     }
 
-    func load(scriptID: UUID) -> ScriptPublishingBundle {
-        if let cached = cache[scriptID] {
+    func load(scriptID: UUID, forceDiskRead: Bool = false) -> ScriptPublishingBundle {
+        if !forceDiskRead, let cached = cache[scriptID] {
             return cached
         }
         let url = fileURL(for: scriptID)
         guard let data = try? HardenedAIPersistenceIO.readRegularFileNoFollow(at: url, maxBytes: Self.maxBundleReadBytes) else {
-            return ScriptPublishingBundle(scriptID: scriptID)
+            let empty = ScriptPublishingBundle(scriptID: scriptID)
+            cache[scriptID] = empty
+            return empty
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -737,14 +739,14 @@ actor PublishingBundleStore {
         cache[updated.scriptID] = updated
     }
 
-    /// Atomically loads, mutates, and persists a script's publishing bundle inside actor isolation
-    /// with zero suspension points between read and write, preventing lost updates across concurrent UI actions.
+    /// Atomically reloads the latest on-disk bundle, mutates it, and persists inside actor isolation
+    /// with zero suspension points, preventing stale per-view caches from clobbering sibling sheet writes.
     @discardableResult
     func update(
         scriptID: UUID,
         _ mutate: @Sendable (inout ScriptPublishingBundle) -> Void
     ) throws -> ScriptPublishingBundle {
-        var bundle = load(scriptID: scriptID)
+        var bundle = load(scriptID: scriptID, forceDiskRead: true)
         mutate(&bundle)
         try save(bundle)
         return cache[scriptID] ?? bundle

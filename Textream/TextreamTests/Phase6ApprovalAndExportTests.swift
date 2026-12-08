@@ -242,6 +242,104 @@ final class Phase6ApprovalAndExportTests: XCTestCase {
         let decodedApproval = AISyncCloudKitCodec.approvalPayload(from: approvalRecord)
         XCTAssertEqual(decodedApproval?.scriptID, scriptID)
         XCTAssertEqual(decodedApproval?.approvalState.approvedCount, 2)
+
+        // Malformed lockedSnapshotHash & oversized reviewerNotes from remote CloudKit MUST be sanitized
+        var untrustedState = PublishingApprovalState()
+        untrustedState.reviewerNotes = String(repeating: "x", count: 5_000)
+        untrustedState.lockedSnapshotHash = "not-valid-hex!!!"
+        untrustedState.lockedAt = newer
+        let untrustedPayload = PublishingApprovalSyncPayload(scriptID: scriptID, approvalState: untrustedState, updatedAt: newer)
+        let untrustedRecord = try AISyncCloudKitCodec.ckRecord(for: untrustedPayload, in: zoneID)
+        let sanitized = AISyncCloudKitCodec.approvalPayload(from: untrustedRecord)
+        XCTAssertEqual(sanitized?.approvalState.reviewerNotes.count, 4_000)
+        XCTAssertNil(sanitized?.approvalState.lockedSnapshotHash)
+        XCTAssertNil(sanitized?.approvalState.lockedAt)
         #endif
+    }
+
+    func testSymlinkedParentDirectoryInvalidJPEGCrossStoreFreshnessAndMergeTieBreakers() async throws {
+        // 1. Symlinked parent directory refusal even when leaf folder does not exist yet
+        let baseDir = FileManager.default.temporaryDirectory.appendingPathComponent("dante-p6-parent-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: baseDir) }
+        try FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
+        let realParent = baseDir.appendingPathComponent("real-parent")
+        try FileManager.default.createDirectory(at: realParent, withIntermediateDirectories: true)
+        let symParent = baseDir.appendingPathComponent("sym-parent")
+        try FileManager.default.createSymbolicLink(at: symParent, withDestinationURL: realParent)
+        let leafUnderSymParent = symParent.appendingPathComponent("Dante-Publish-Leaf")
+
+        let bundle = ScriptPublishingBundle(scriptID: UUID())
+        XCTAssertThrowsError(
+            try PublishBundleExporter.exportBundleFolder(
+                bundle: bundle,
+                scriptTitle: "Test",
+                scriptText: "Body",
+                winningTitle: "Title",
+                destinationFolderURL: leafUnderSymParent
+            )
+        ) { err in
+            XCTAssertEqual(err as? PublishBundleExportError, .symlinkRejected)
+        }
+
+        // 2. Invalid non-JPEG bytes MUST NOT be written to winning-thumbnail.jpg
+        let validOutDir = baseDir.appendingPathComponent("valid-out")
+        let manifest = try PublishBundleExporter.exportBundleFolder(
+            bundle: bundle,
+            scriptTitle: "Test",
+            scriptText: "Body",
+            winningTitle: "Title",
+            thumbnailJPEGData: Data("NOT_A_JPEG_HEADER".utf8),
+            destinationFolderURL: validOutDir
+        )
+        XCTAssertFalse(manifest.filesWritten.contains("winning-thumbnail.jpg"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: validOutDir.appendingPathComponent("winning-thumbnail.jpg").path))
+
+        // 3. Cross-instance PublishingBundleStore.update MUST read fresh from disk and preserve sibling sheet writes
+        let storeDir = baseDir.appendingPathComponent("Publishing")
+        let scriptID = UUID()
+        let dashboardStore = PublishingBundleStore(directoryURL: storeDir)
+        let sheetStore = PublishingBundleStore(directoryURL: storeDir)
+
+        _ = await dashboardStore.load(scriptID: scriptID) // prime cache in dashboardStore
+        _ = try await sheetStore.update(scriptID: scriptID) { b in
+            b.chapterPack = YouTubeChapterPack(
+                chapters: [YouTubeChapter(startSeconds: 0, title: "Intro")],
+                groundedInWordTimings: true,
+                meetsYouTubeRules: true,
+                formattedCopyBlock: "00:00 Intro"
+            )
+        }
+        let afterDashboardToggle = try await dashboardStore.update(scriptID: scriptID) { b in
+            b.approvalState.chaptersStatus = .approved
+        }
+        XCTAssertEqual(afterDashboardToggle.approvalState.chaptersStatus, .approved)
+        XCTAssertEqual(afterDashboardToggle.chapterPack?.chapters.count, 1)
+
+        // 4. Equal-timestamp LWW merge tie-breaker prefers locked/higher approvedCount & apply(to:) rejects stale remote
+        let sameTime = Date(timeIntervalSince1970: 1_760_001_000)
+        let olderTime = Date(timeIntervalSince1970: 1_760_000_000)
+        var unlockedState = PublishingApprovalState()
+        unlockedState.titleStatus = .approved
+        var lockedState = PublishingApprovalState()
+        lockedState.titleStatus = .approved
+        lockedState.lockedSnapshotHash = String(repeating: "a", count: 64)
+        lockedState.lockedAt = sameTime
+
+        let a = PublishingApprovalSyncPayload(scriptID: scriptID, approvalState: unlockedState, updatedAt: sameTime)
+        let b = PublishingApprovalSyncPayload(scriptID: scriptID, approvalState: lockedState, updatedAt: sameTime)
+        let tied = PublishingApprovalSyncPayload.merge(local: [a], remote: [b])
+        XCTAssertNotNil(tied.first?.approvalState.lockedSnapshotHash)
+
+        var localBundle = ScriptPublishingBundle(scriptID: scriptID, updatedAt: sameTime)
+        localBundle.approvalState.titleStatus = .approved
+        let staleRemote = PublishingApprovalSyncPayload(
+            scriptID: scriptID,
+            approvalState: PublishingApprovalState(),
+            selectedThumbnailCandidateID: UUID(),
+            updatedAt: olderTime
+        )
+        staleRemote.apply(to: &localBundle)
+        XCTAssertEqual(localBundle.approvalState.titleStatus, .approved)
+        XCTAssertNil(localBundle.selectedThumbnailCandidateID)
     }
 }

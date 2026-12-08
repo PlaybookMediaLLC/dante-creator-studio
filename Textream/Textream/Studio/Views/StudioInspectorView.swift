@@ -40,6 +40,7 @@ struct StudioInspectorView: View {
     var onPackagingError: (@MainActor (String) -> Void)? = nil
     var onPreviewPackagingThumbnail: (@MainActor () -> Void)? = nil
     var onOpenApprovalDashboard: (@MainActor () -> Void)? = nil
+    var refreshRevision: Int = 0
 
     @State private var newTagDraft = ""
     @State private var readinessApprovedCount: Int = 0
@@ -351,7 +352,7 @@ struct StudioInspectorView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Script Inspector")
         .accessibilityIdentifier("macStudioInspectorLandmark")
-        .task(id: "\(activeScript?.id.uuidString ?? "none")-\(activeScript?.updatedAt.timeIntervalSince1970 ?? 0)-\(packagingSnapshot?.chosenWorkingTitle ?? "")") {
+        .task(id: "\(activeScript?.id.uuidString ?? "none")-\(activeScript?.updatedAt.timeIntervalSince1970 ?? 0)-\(packagingSnapshot?.chosenWorkingTitle ?? "")-\(refreshRevision)") {
             guard !isExternalFile,
                   let script = activeScript,
                   let store = thumbnailStore else {
@@ -363,7 +364,7 @@ struct StudioInspectorView: View {
             let bundleStore = PublishingBundleStore(
                 directoryURL: PublishingBundleStore.directoryURL(alongsideThumbnailStore: store)
             )
-            let bundle = await bundleStore.load(scriptID: script.id)
+            let bundle = await bundleStore.load(scriptID: script.id, forceDiskRead: true)
             let scriptBody = script.pages.joined(separator: "\n\n")
             let winning = packagingSnapshot?.chosenWorkingTitle ?? script.displayTitle
             let lock = bundle.verifyRevisionLock(scriptText: scriptBody, winningTitle: winning)

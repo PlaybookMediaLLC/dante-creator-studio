@@ -80,6 +80,7 @@ struct RootView: View {
     @State private var isShowingPublishPack = false
     @State private var isShowingFormatsAndAudits = false
     @State private var iosReviewShowsApproval = false
+    @State private var publishingBundleRefreshRevision = 0
     @State private var openSettingsAfterSpeakabilityDismiss = false
     @State private var pendingAICopilotAfterSpeakabilityDismiss: AIScriptActionKind? = nil
     @State private var openAIPronunciationsAfterSpeakabilityDismiss = false
@@ -403,6 +404,7 @@ struct RootView: View {
                                     workingTitle: currentPackaging?.chosenWorkingTitle ?? (model.activeScript?.displayTitle ?? "Current Script"),
                                     winningThumbnailAssetID: currentPackaging?.thumbnailAssetID,
                                     thumbnailStore: model.thumbnailStore,
+                                    refreshRevision: publishingBundleRefreshRevision,
                                     onOpenPublishPack: model.geminiEnabled ? {
                                         isShowingPublishPack = true
                                     } : nil,
@@ -420,6 +422,11 @@ struct RootView: View {
                                     },
                                     presentationMode: .tab
                                 )
+                            }
+                        }
+                        .onChange(of: hasActiveAISheet) { _, isActive in
+                            if !isActive {
+                                publishingBundleRefreshRevision &+= 1
                             }
                         }
                     }

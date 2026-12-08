@@ -408,6 +408,7 @@ nonisolated enum PublishBundleExporter {
             throw PublishBundleExportError.invalidDestinationDirectory
         }
         try assertNotSymlink(destinationFolderURL)
+        try assertNoSymlinkAncestors(for: destinationFolderURL)
 
         let fm = FileManager.default
         do {
@@ -443,8 +444,8 @@ nonisolated enum PublishBundleExporter {
         )
         try writeFile(named: "approval-summary.html", data: Data(html.utf8))
 
-        // 2. Winning Thumbnail
-        if let thumbData = thumbnailJPEGData, !thumbData.isEmpty {
+        // 2. Winning Thumbnail (validated JPEG <= 2 MiB only)
+        if let thumbData = thumbnailJPEGData, isValidJPEG(thumbData) {
             try writeFile(named: "winning-thumbnail.jpg", data: thumbData)
         }
 
@@ -478,14 +479,18 @@ nonisolated enum PublishBundleExporter {
             try writeFile(named: "description.txt", data: Data((blocks.joined(separator: "\n") + "\n").utf8))
         }
 
-        // 6. Localized Captions (.srt & .vtt)
+        // 6. Localized Captions (.srt & .vtt) with deduplicated locale slugs
+        var usedLocaleSlugs: [String: Int] = [:]
         for pack in bundle.captionPacks {
-            let localeSlug = sanitizedFilenameComponent(pack.localeIdentifier, fallback: "en")
+            let baseSlug = sanitizedFilenameComponent(pack.localeIdentifier, fallback: "en")
+            let count = (usedLocaleSlugs[baseSlug] ?? 0) + 1
+            usedLocaleSlugs[baseSlug] = count
+            let uniqueSlug = count == 1 ? baseSlug : "\(baseSlug)-\(count)"
             if !pack.srtContent.isEmpty {
-                try writeFile(named: "captions-\(localeSlug).srt", data: Data(pack.srtContent.utf8))
+                try writeFile(named: "captions-\(uniqueSlug).srt", data: Data(pack.srtContent.utf8))
             }
             if !pack.vttContent.isEmpty {
-                try writeFile(named: "captions-\(localeSlug).vtt", data: Data(pack.vttContent.utf8))
+                try writeFile(named: "captions-\(uniqueSlug).vtt", data: Data(pack.vttContent.utf8))
             }
         }
 
@@ -544,5 +549,16 @@ nonisolated enum PublishBundleExporter {
             throw PublishBundleExportError.symlinkRejected
         }
         #endif
+    }
+
+    /// Walks up to the immediate parent and existing user-path ancestors so `createDirectory`
+    /// cannot traverse a symlinked destination parent directory (while respecting OS system aliases like `/var -> /private/var`).
+    nonisolated static func assertNoSymlinkAncestors(for destinationFolderURL: URL) throws {
+        let parent = destinationFolderURL.deletingLastPathComponent()
+        try assertNotSymlink(parent)
+        let grandParent = parent.deletingLastPathComponent()
+        if grandParent.path != "/" && grandParent.path != "/var" && grandParent.path != "/tmp" {
+            try assertNotSymlink(grandParent)
+        }
     }
 }
