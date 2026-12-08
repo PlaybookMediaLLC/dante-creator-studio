@@ -522,11 +522,13 @@ nonisolated struct PublishingApprovalState: Codable, Equatable, Hashable, Sendab
 }
 
 nonisolated struct ScriptPublishingBundle: Identifiable, Codable, Equatable, Sendable {
-    static let currentSchemaVersion = 2
+    static let currentSchemaVersion = 3
     static let maxThumbnailCandidates = 24
     static let maxPlatformTitles = 24
     static let maxCaptionPacks = 12
     static let maxSocialCaptions = 12
+    static let maxFormatOutputs = 24
+    static let maxAssetLicenseEntries = 64
 
     var schemaVersion: Int = ScriptPublishingBundle.currentSchemaVersion
     var scriptID: UUID
@@ -542,6 +544,10 @@ nonisolated struct ScriptPublishingBundle: Identifiable, Codable, Equatable, Sen
     var descriptionPack: ScriptDescriptionPack? = nil
     var captionPacks: [LocalizedCaptionPack] = []
     var socialCaptions: [SocialPostCaption] = []
+    var formatOutputs: [FormatConversionOutput] = []
+    var assetLicenseLedger: [MediaAssetLicenseEntry] = []
+    var copyrightAudit: CopyrightAuditReport? = nil
+    var brandAudit: BrandConsistencyReport? = nil
     var approvalState: PublishingApprovalState = PublishingApprovalState()
 
     nonisolated var id: UUID { scriptID }
@@ -549,7 +555,8 @@ nonisolated struct ScriptPublishingBundle: Identifiable, Codable, Equatable, Sen
     private nonisolated enum CodingKeys: String, CodingKey {
         case schemaVersion, scriptID, sourceTakeID, brandKitID, updatedAt
         case referenceAssetIDs, thumbnailCandidates, selectedThumbnailCandidateID, platformTitles
-        case chapterPack, descriptionPack, captionPacks, socialCaptions, approvalState
+        case chapterPack, descriptionPack, captionPacks, socialCaptions
+        case formatOutputs, assetLicenseLedger, copyrightAudit, brandAudit, approvalState
     }
 
     nonisolated init(
@@ -565,6 +572,10 @@ nonisolated struct ScriptPublishingBundle: Identifiable, Codable, Equatable, Sen
         descriptionPack: ScriptDescriptionPack? = nil,
         captionPacks: [LocalizedCaptionPack] = [],
         socialCaptions: [SocialPostCaption] = [],
+        formatOutputs: [FormatConversionOutput] = [],
+        assetLicenseLedger: [MediaAssetLicenseEntry] = [],
+        copyrightAudit: CopyrightAuditReport? = nil,
+        brandAudit: BrandConsistencyReport? = nil,
         approvalState: PublishingApprovalState = PublishingApprovalState()
     ) {
         self.scriptID = scriptID
@@ -579,6 +590,10 @@ nonisolated struct ScriptPublishingBundle: Identifiable, Codable, Equatable, Sen
         self.descriptionPack = descriptionPack
         self.captionPacks = Array(captionPacks.prefix(Self.maxCaptionPacks))
         self.socialCaptions = Array(socialCaptions.prefix(Self.maxSocialCaptions))
+        self.formatOutputs = Array(formatOutputs.prefix(Self.maxFormatOutputs))
+        self.assetLicenseLedger = Array(assetLicenseLedger.prefix(Self.maxAssetLicenseEntries))
+        self.copyrightAudit = copyrightAudit
+        self.brandAudit = brandAudit
         self.approvalState = approvalState
     }
 
@@ -597,6 +612,10 @@ nonisolated struct ScriptPublishingBundle: Identifiable, Codable, Equatable, Sen
         self.descriptionPack = try c.decodeIfPresent(ScriptDescriptionPack.self, forKey: .descriptionPack)
         self.captionPacks = Array((try c.decodeIfPresent([LocalizedCaptionPack].self, forKey: .captionPacks) ?? []).prefix(Self.maxCaptionPacks))
         self.socialCaptions = Array((try c.decodeIfPresent([SocialPostCaption].self, forKey: .socialCaptions) ?? []).prefix(Self.maxSocialCaptions))
+        self.formatOutputs = Array((try c.decodeIfPresent([FormatConversionOutput].self, forKey: .formatOutputs) ?? []).prefix(Self.maxFormatOutputs))
+        self.assetLicenseLedger = Array((try c.decodeIfPresent([MediaAssetLicenseEntry].self, forKey: .assetLicenseLedger) ?? []).prefix(Self.maxAssetLicenseEntries))
+        self.copyrightAudit = try c.decodeIfPresent(CopyrightAuditReport.self, forKey: .copyrightAudit)
+        self.brandAudit = try c.decodeIfPresent(BrandConsistencyReport.self, forKey: .brandAudit)
         self.approvalState = try c.decodeIfPresent(PublishingApprovalState.self, forKey: .approvalState) ?? PublishingApprovalState()
     }
 
@@ -619,7 +638,10 @@ nonisolated struct ScriptPublishingBundle: Identifiable, Codable, Equatable, Sen
             chapterPack?.formattedCopyBlock ?? "",
             descriptionPack?.fullDescription ?? "",
             captionPacks.map { "\($0.localeIdentifier):\($0.cueCount):\($0.srtContent)" }.joined(separator: "|"),
-            socialCaptions.map { "\($0.platform.rawValue):\($0.caption)" }.joined(separator: "|")
+            socialCaptions.map { "\($0.platform.rawValue):\($0.caption)" }.joined(separator: "|"),
+            formatOutputs.map { "\($0.presetID):\($0.outputFilename):\($0.fileSizeBytes)" }.joined(separator: "|"),
+            copyrightAudit?.overallSeverity.rawValue ?? "",
+            brandAudit.map { "\($0.brandKitName):\($0.scores.overallScore):\($0.deterministicChecksPassed)" } ?? ""
         ].joined(separator: "\u{1F}")
         let data = Data(joined.utf8)
         #if canImport(CryptoKit)
@@ -699,6 +721,8 @@ actor PublishingBundleStore {
         updated.platformTitles = Array(updated.platformTitles.prefix(ScriptPublishingBundle.maxPlatformTitles))
         updated.captionPacks = Array(updated.captionPacks.prefix(ScriptPublishingBundle.maxCaptionPacks))
         updated.socialCaptions = Array(updated.socialCaptions.prefix(ScriptPublishingBundle.maxSocialCaptions))
+        updated.formatOutputs = Array(updated.formatOutputs.prefix(ScriptPublishingBundle.maxFormatOutputs))
+        updated.assetLicenseLedger = Array(updated.assetLicenseLedger.prefix(ScriptPublishingBundle.maxAssetLicenseEntries))
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

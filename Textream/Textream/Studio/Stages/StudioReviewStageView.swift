@@ -20,6 +20,7 @@ struct StudioReviewStageView: View {
     let onFilmAnotherTake: () -> Void
     let onEditScript: () -> Void
     var onOpenPublishPack: (() -> Void)? = nil
+    var onOpenFormatsAndAudits: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -43,6 +44,16 @@ struct StudioReviewStageView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .accessibilityIdentifier("macReviewOpenPublishPackButton")
+                }
+                if let onOpenFormatsAndAudits {
+                    Button {
+                        onOpenFormatsAndAudits()
+                    } label: {
+                        Label("Formats & Audits", systemImage: "slider.horizontal.below.rectangle")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("macReviewOpenFormatsAndAuditsButton")
                 }
                 Button("Edit Script") { onEditScript() }
                     .buttonStyle(.bordered)

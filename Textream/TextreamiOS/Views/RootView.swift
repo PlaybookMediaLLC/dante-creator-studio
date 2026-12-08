@@ -78,6 +78,7 @@ struct RootView: View {
     @State private var isShowingAITitleGenerator = false
     @State private var isShowingThumbnailStudio = false
     @State private var isShowingPublishPack = false
+    @State private var isShowingFormatsAndAudits = false
     @State private var openSettingsAfterSpeakabilityDismiss = false
     @State private var pendingAICopilotAfterSpeakabilityDismiss: AIScriptActionKind? = nil
     @State private var openAIPronunciationsAfterSpeakabilityDismiss = false
@@ -357,17 +358,21 @@ struct RootView: View {
                         filmPreflightStageView
                     case .review:
                         VStack(spacing: 0) {
-                            if model.geminiEnabled {
-                                HStack(spacing: 10) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("Post-Shoot Publish Pack")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(palette.textPrimary)
-                                        Text("Chapters, description & timecode-locked captions")
-                                            .font(.caption2)
-                                            .foregroundStyle(palette.textSecondary)
-                                    }
-                                    Spacer()
+                            HStack(spacing: 8) {
+                                Text("Review & Publish")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.textSecondary)
+                                Spacer()
+                                Button {
+                                    isShowingFormatsAndAudits = true
+                                } label: {
+                                    Label("Formats & Audits", systemImage: "slider.horizontal.below.rectangle")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .accessibilityIdentifier("iosReviewOpenFormatsAndAuditsButton")
+                                if model.geminiEnabled {
                                     Button {
                                         isShowingPublishPack = true
                                     } label: {
@@ -378,11 +383,11 @@ struct RootView: View {
                                     .controlSize(.small)
                                     .accessibilityIdentifier("iosReviewOpenPublishPackButton")
                                 }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 10)
-                                .background(palette.surface)
-                                Divider().overlay(palette.borderSubtle)
                             }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background(palette.surface)
+                            Divider().overlay(palette.borderSubtle)
                             SavedRecordingsGallery(
                                 store: reviewRecordingsStore,
                                 roughCutOptions: model.roughCutOptions,
@@ -1208,6 +1213,23 @@ struct RootView: View {
                 )
                 .preferredColorScheme(model.appAppearance.colorScheme)
             }
+            .sheet(isPresented: $isShowingFormatsAndAudits) {
+                let targetScriptID = model.selectedScriptID
+                let currentPackaging = model.activeScript?.packaging
+                let fullScript = model.activePages.joined(separator: "\n\n")
+                let wordCount = fullScript.split(whereSeparator: \.isWhitespace).count
+                let estSeconds = Double(wordCount) / (Double(max(80, model.activeTargetWPM)) / 60.0)
+                FormatAndAuditSheetIOS(
+                    scriptID: targetScriptID,
+                    scriptText: fullScript,
+                    workingTitle: currentPackaging?.chosenWorkingTitle ?? (model.activeScript?.displayTitle ?? "Current Script"),
+                    estimatedDurationSeconds: estSeconds,
+                    winningThumbnailAssetID: currentPackaging?.thumbnailAssetID,
+                    thumbnailStore: model.thumbnailStore,
+                    snapshot: model.geminiSettingsSnapshot
+                )
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
             .onChange(of: model.script, initial: true) { _, script in
                 if tableRead.lifecycle.isSessionVisible {
                     tableRead.pauseForUserEdit(
@@ -1293,6 +1315,7 @@ struct RootView: View {
                     isShowingAITitleGenerator = false
                     isShowingThumbnailStudio = false
                     isShowingPublishPack = false
+                    isShowingFormatsAndAudits = false
                     inspectedDiagnostic = nil
                     model.isShowingURLImporter = false
                 }
@@ -2416,6 +2439,7 @@ struct RootView: View {
             || isShowingAITitleGenerator
             || isShowingThumbnailStudio
             || isShowingPublishPack
+            || isShowingFormatsAndAudits
     }
 
     private var canPresentAudioTools: Bool {
@@ -2448,6 +2472,7 @@ struct RootView: View {
         isShowingAITitleGenerator = false
         isShowingThumbnailStudio = false
         isShowingPublishPack = false
+        isShowingFormatsAndAudits = false
         inspectedDiagnostic = nil
         dismissFormatUndoBanner()
         speakabilityFormatRequest = nil
