@@ -24,6 +24,8 @@ ignore = [
 
 [tool.mypy]
 python_version = "3.12"
+explicit_package_bases = true
+exclude = ["^tooling/pr-video-evidence/"]
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = true

@@ -14,6 +14,7 @@
     "web:lint": "npm --prefix web run lint",
     "web:depcruise": "npm --prefix web run depcruise",
     "web:test": "npm --prefix web run test",
+    "web:mutate": "npm --prefix web run mutate",
     "web:deploy": "npm --prefix web run deploy",
     "guardrails": "python3 -B tooling/guardrails/cli.py all",
     "guardrails:fast": "python3 -B tooling/guardrails/cli.py all --fast",

@@ -175,8 +175,8 @@
     {
       "id": "SPEC-LOCAL-FILE-SYNC",
       "name": "Local Markdown File Sync Watcher, S-6 No Remote Write-Back & Conflict Preservation",
-      "golden_paths": ["GP-02"],
-      "invariants": ["INV-08"],
+      "golden_paths": ["GP-03"],
+      "invariants": ["INV-09"],
       "tla_file": "verification/specs/tla/LocalFileSync.tla",
       "cfg_file": "verification/specs/tla/LocalFileSync.cfg",
       "min_distinct_states": 50,
@@ -212,8 +212,8 @@
     {
       "id": "SPEC-SPEECH-ARBITER",
       "name": "Speech Resource Arbiter Mutual Exclusion & Fail-Closed Route Loss",
-      "golden_paths": ["GP-07"],
-      "invariants": ["INV-09"],
+      "golden_paths": ["GP-08"],
+      "invariants": ["INV-13", "INV-14"],
       "tla_file": "verification/specs/tla/SpeechResourceArbiter.tla",
       "cfg_file": "verification/specs/tla/SpeechResourceArbiter.cfg",
       "min_distinct_states": 6,
@@ -250,8 +250,8 @@
     {
       "id": "SPEC-MODEL-DOWNLOAD",
       "name": "Speech Model Download Atomic SHA-256 Install & Single-Resume Continuation",
-      "golden_paths": ["GP-01"],
-      "invariants": ["INV-11"],
+      "golden_paths": ["GP-08"],
+      "invariants": ["INV-13"],
       "tla_file": "verification/specs/tla/ModelDownloadLifecycle.tla",
       "cfg_file": "verification/specs/tla/ModelDownloadLifecycle.cfg",
       "min_distinct_states": 5,
@@ -287,8 +287,8 @@
     {
       "id": "SPEC-TAKE-PERSISTENCE",
       "name": "Take History Sidecar-Before-Index Crash-Safe Persistence",
-      "golden_paths": ["GP-06"],
-      "invariants": ["INV-08"],
+      "golden_paths": ["GP-07"],
+      "invariants": ["INV-11"],
       "tla_file": "verification/specs/tla/TakePersistenceCrashSafety.tla",
       "cfg_file": "verification/specs/tla/TakePersistenceCrashSafety.cfg",
       "min_distinct_states": 15,

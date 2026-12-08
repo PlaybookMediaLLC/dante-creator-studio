@@ -8,7 +8,8 @@ AcquireWithoutMutexBuggy(c) ==
     /\ c \notin activeLeases
     \* DEFECT: inserts c alongside an existing active holder
     /\ activeLeases' = activeLeases \cup {c}
-    /\ UNCHANGED <<routeAvailable, leakedLease>>
+    /\ cancelledClients' = cancelledClients \ {c}
+    /\ UNCHANGED <<routeAvailable, preemptChain>>
 
 BuggyNext ==
     \/ Next

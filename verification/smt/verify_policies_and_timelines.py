@@ -11,40 +11,45 @@ Proves mathematical invariants across infinite domains (not bounded finite-state
 from __future__ import annotations
 
 import json
-import sys
 from typing import Any
 
 import z3  # type: ignore[import-untyped]
 
 
 def prove_rough_cut_intervals() -> dict[str, Any]:
-    """Prove sorted/merged RoughCutBuilder intervals are strictly non-overlapping and FCPXML durations > 0."""
+    """Prove frame-quantized RoughCutBuilder intervals are strictly non-overlapping and FCPXML rational durations > 0."""
     s = z3.Solver()
-    source_duration = z3.Real("source_duration")
+    source_frames = z3.Int("source_frames")
     fps_num = z3.Int("fps_num")
     fps_den = z3.Int("fps_den")
-    # Model 3 consecutive kept intervals after RoughCutBuilder merge/clamp
-    starts = [z3.Real(f"start_{i}") for i in range(3)]
-    ends = [z3.Real(f"end_{i}") for i in range(3)]
+    # Model 3 consecutive kept intervals quantized to integer frame indices (exact FCPXML k*fps_den/fps_num)
+    start_frames = [z3.Int(f"start_frame_{i}") for i in range(3)]
+    end_frames = [z3.Int(f"end_frame_{i}") for i in range(3)]
 
-    s.add(source_duration > 0)
+    s.add(source_frames >= 3)
     s.add(fps_num > 0, fps_den > 0)
-    # Valid rational frame duration (e.g. 1001/30000s or 1/60s)
     frame_dur = z3.ToReal(fps_den) / z3.ToReal(fps_num)
+    source_duration = z3.ToReal(source_frames) * frame_dur
 
-    # Preconditions enforced by RoughCutBuilder.build()
+    # Preconditions enforced by RoughCutBuilder.build() after clamping & frame quantization
     for i in range(3):
-        s.add(starts[i] >= 0)
-        s.add(ends[i] <= source_duration)
-        s.add(ends[i] - starts[i] >= frame_dur)  # minimum 1 frame kept segment
+        s.add(start_frames[i] >= 0)
+        s.add(end_frames[i] <= source_frames)
+        s.add(end_frames[i] - start_frames[i] >= 1)  # minimum 1 quantized frame per kept clip
     for i in range(2):
-        s.add(ends[i] <= starts[i + 1])  # sorted & non-overlapping
+        s.add(end_frames[i] <= start_frames[i + 1])  # sorted & non-overlapping
 
+    starts = [z3.ToReal(sf) * frame_dur for sf in start_frames]
+    ends = [z3.ToReal(ef) * frame_dur for ef in end_frames]
     total_kept = z3.Sum([ends[i] - starts[i] for i in range(3)])
-    # Negate safety property: seek counterexample where overlap, non-positive duration, or total > source
+    total_kept_frames = z3.Sum([end_frames[i] - start_frames[i] for i in range(3)])
+
+    # Negate safety property: seek counterexample where overlap, non-positive rational duration, or total > source
     violation = z3.Or(
         *[ends[i] <= starts[i] for i in range(3)],
         *[starts[i + 1] < ends[i] for i in range(2)],
+        total_kept_frames <= 0,
+        total_kept_frames > source_frames,
         total_kept <= 0,
         total_kept > source_duration,
     )

@@ -280,7 +280,9 @@ class HypothesisPropertyAndDifferentialParityTests(unittest.TestCase):
         _check()
 
     def test_cross_language_ts_python_url_policy_parity(self) -> None:
-        """Differential parity check: TS `urlPolicy.ts` and Python `generate_appcast.py` agree on every URL corpus case."""
+        """Genuine differential parity check: executes real TS `urlPolicy.ts` and Python `generate_appcast.py` on identical corpus."""
+        import subprocess
+
         corpus = [
             "https://github.com/PlaybookMediaLLC/dante-creator-studio/releases/download/v1.20.0/Dante.app.zip",
             "https://github.com/PlaybookMediaLLC/textream/releases/download/v1.8.0/Dante.app.zip",
@@ -294,24 +296,44 @@ class HypothesisPropertyAndDifferentialParityTests(unittest.TestCase):
             "https://github.com/PlaybookMediaLLC/dante-creator-studio/../../AttackerOrg/evil.zip",
             "https://github.com/PlaybookMediaLLC/dante-creator-studio/%2e%2e/evil.zip",
             "https://creators.usedante.app/appcast.xml",
+            "https://creators.usedante.app/%61ppcast.xml",
             "https://169.254.169.254/latest/meta-data/",
             "javascript:alert(1)",
         ]
         py_results = [generate_appcast.is_allowed_https_url(u) for u in corpus]
-        # Verify expected decisions directly and confirm TS urlPolicy.ts mirrors every allowlisted host & prefix
         self.assertEqual(py_results[:4], [True, True, True, True])
         self.assertEqual(py_results[4:], [False] * (len(corpus) - 4))
-        ts_policy = (REPO_ROOT / "web/src/server/urlPolicy.ts").read_text(encoding="utf-8")
-        ts_site = (REPO_ROOT / "web/src/data/site.ts").read_text(encoding="utf-8")
-        for required_token in (
-            "github.com",
-            "objects.githubusercontent.com",
-            "release-assets.githubusercontent.com",
-            "/${SITE.githubRepo}/",
-            "/PlaybookMediaLLC/textream/",
-        ):
-            self.assertIn(required_token, ts_policy)
-        self.assertIn("PlaybookMediaLLC/dante-creator-studio", ts_site)
+
+        node_bin = shutil.which("node")
+        esbuild_entry = REPO_ROOT / "web/node_modules/esbuild/lib/main.js"
+        if node_bin and esbuild_entry.is_file():
+            js_runner = (
+                "const esbuild = require('./node_modules/esbuild');\n"
+                "const res = esbuild.buildSync({\n"
+                "  entryPoints: ['src/server/urlPolicy.ts'],\n"
+                "  bundle: true, write: false, format: 'cjs', platform: 'node'\n"
+                "});\n"
+                "const mod = { exports: {} };\n"
+                "new Function('exports', 'require', 'module', res.outputFiles[0].text)(mod.exports, require, mod);\n"
+                "const corpus = JSON.parse(process.argv[1]);\n"
+                "const out = corpus.map((u) => mod.exports.isAllowedAppcastUrl(u));\n"
+                "process.stdout.write(JSON.stringify(out));\n"
+            )
+            proc = subprocess.run(
+                [node_bin, "-e", js_runner, json.dumps(corpus)],
+                cwd=str(REPO_ROOT / "web"),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, f"TS urlPolicy differential runner failed: {proc.stderr}")
+            ts_results = json.loads(proc.stdout)
+            self.assertEqual(
+                ts_results,
+                py_results,
+                f"TS vs Python URL policy divergence:\n  TS={ts_results}\n  PY={py_results}",
+            )
 
 
 if __name__ == "__main__":

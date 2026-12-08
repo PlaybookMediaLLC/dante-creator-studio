@@ -410,6 +410,8 @@ def analyze_impact(
     if tier == 3 or web_touched:
         commands.extend(
             [
+                "npm --prefix web run lint",
+                "npm --prefix web run depcruise",
                 "npm --prefix web run typecheck",
                 "npm --prefix web run test",
                 "npm --prefix web run build",
@@ -419,6 +421,11 @@ def analyze_impact(
         )
     if tier == 3 or python_touched:
         commands.append("python3 -B -m unittest discover -s tests -p 'test_*.py' -v")
+    if tier == 3 or any(
+        f in {"AGENTS.md", "CLAUDE.md"} or f.startswith(("tooling/agent-evals/", ".agents/skills/"))
+        for f in changed_files
+    ):
+        commands.append("python3 -B tooling/agent-evals/runner.py --validate-datasets --run-graders")
     if tier == 3 or bool({"GP-08", "GP-09", "GP-10", "GP-11", "GP-12"} & set(impacted_gps)):
         commands.append("python3 -B tooling/guardrails/cli.py mutate")
     if tier == 3 or go_touched:

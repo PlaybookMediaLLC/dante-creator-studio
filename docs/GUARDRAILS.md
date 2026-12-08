@@ -57,7 +57,7 @@ npm run guardrails:dashboard
 ## CI Enforcement
 
 - **`.github/workflows/guardrails.yml`** runs on **every** pull request and push to `master` without path-filter blind spots, executes `verification_integrity.py` from trusted `$BASE_REF`, runs impact-selected mutation tests, and publishes a Markdown **Guardrails Scorecard** to `$GITHUB_STEP_SUMMARY`.
-- **`.github/workflows/ci-apple.yml`** runs macOS and iOS unit tests, SwiftLint, compliance checks, and `DanteSynthesisKit` tests once per Apple/Shared PR (zero redundant duplicate runs on web/docs PRs).
+- **`.github/workflows/ci-apple.yml`** runs macOS and iOS unit tests, compliance checks, and `DanteSynthesisKit` tests once per Apple/Shared PR (zero redundant duplicate runs on web/docs PRs). `.swiftlint.yml` provides local/advisory macOS SwiftLint rules aligned with `static_guardrails.py`.
 - **`.github/workflows/desktop-bench.yml`** and **`.github/workflows/speech-tracking.yml`** enforce macOS microbenchmarks and real-audio speech-tracking regression bars.
 
 ---

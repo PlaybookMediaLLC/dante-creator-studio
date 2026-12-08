@@ -64,6 +64,9 @@ jobs:
       - name: Run full 22-mutant Golden Path mutation testing suite
         run: python3 -B tooling/guardrails/cli.py mutate --ast
 
+      - name: Run StrykerJS AST mutation testing on web security modules
+        run: npm --prefix web run mutate
+
       - name: Run security, fuzzing, migration & golden-path protection tests
         run: python3 -B -m unittest tests/test_golden_path_protection.py tests/test_security_fuzz_and_migration.py tests/test_mutation_suite.py tests/test_agent_evals.py -v
 

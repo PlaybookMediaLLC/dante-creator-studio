@@ -10,7 +10,8 @@ InstallWithoutSHA256Buggy ==
     /\ phase' = "installed"
     /\ partialFilePresent' = FALSE
     /\ continuationState' = "resumed"
-    /\ UNCHANGED <<shaVerified, doubleResumeDetected>>
+    /\ resumeCount' = IF resumeCount < 2 THEN resumeCount + 1 ELSE resumeCount
+    /\ UNCHANGED shaVerified
 
 BuggyNext ==
     \/ Next

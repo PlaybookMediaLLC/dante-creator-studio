@@ -55,14 +55,18 @@ function emitTrace(action: AppcastTraceEvent['action'], source?: AppcastFetchRes
   const now = Date.now()
   const cacheState: AppcastTraceEvent['cacheState'] =
     cachedAppcast === null ? 'empty' : cachedAppcast.expiresAt > now ? 'fresh' : 'stale'
-  traceSink({
-    action,
-    cacheState,
-    cacheValidated: cachedAppcast !== null,
-    backoffActive: failureBackoffUntil > now,
-    inflightCount: activeInflightCount,
-    source,
-  })
+  try {
+    traceSink({
+      action,
+      cacheState,
+      cacheValidated: cachedAppcast !== null,
+      backoffActive: failureBackoffUntil > now,
+      inflightCount: activeInflightCount,
+      source,
+    })
+  } catch {
+    // Test trace hooks must never destabilize production appcast handling.
+  }
 }
 
 export function isValidBase64Ed25519Signature(raw: string | undefined): boolean {
@@ -107,23 +111,35 @@ function stripXmlComments(input: string): string | null {
 
 function decodeNumericEntities(input: string): string {
   return input
-    .replace(/&#x([0-9a-fA-F]{1,6});/g, (_m, hex: string) => {
+    .replace(/&#x0*([0-9a-fA-F]{1,6});/gi, (_m, hex: string) => {
       const cp = Number.parseInt(hex, 16)
       return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
     })
-    .replace(/&#(\d{1,7});/g, (_m, dec: string) => {
+    .replace(/&#0*(\d{1,7});/g, (_m, dec: string) => {
       const cp = Number.parseInt(dec, 10)
       return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
     })
 }
 
 function hasUnsafeDescriptionHtml(rawBody: string): boolean {
-  const decoded = decodeNumericEntities(rawBody)
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .toLowerCase()
+  // Iteratively decode nested/double-encoded XML & HTML entities up to 3 passes until fixpoint.
+  let current = rawBody
+  for (let pass = 0; pass < 3; pass += 1) {
+    const next = decodeNumericEntities(current)
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;|&apos;/gi, "'")
+      .replace(/&colon;/gi, ':')
+      .replace(/&tab;/gi, '\t')
+      .replace(/&newline;/gi, '\n')
+    if (next === current) {
+      break
+    }
+    current = next
+  }
+  const decoded = current.toLowerCase()
   // Strip ASCII control characters (\t, \r, \n, NUL) that HTML/WebKit URL parsers ignore inside schemes.
   const controlStripped = decoded.replace(/[\u0000-\u001f\u007f]+/g, '')
 
@@ -145,9 +161,9 @@ function hasUnsafeDescriptionHtml(rawBody: string): boolean {
 
 /**
  * Validates that an upstream Sparkle appcast payload is well-formed enough to
- * serve safely, contains no DTD/entity/CDATA declarations, has valid 64-byte Ed25519
- * signatures, uses allowlisted HTTPS hosts for all enclosures and release notes,
- * and contains zero active XSS payloads inside `<description>` or `<content:encoded>`.
+ * serve safely, contains no DTD/entity/CDATA/PI-smuggling declarations, has valid
+ * 64-byte Ed25519 signatures, uses allowlisted HTTPS hosts for all enclosures and
+ * release notes, and contains zero active XSS/XHTML payloads.
  */
 export function validateAppcastXmlPayload(xml: string): boolean {
   if (utf8ByteLength(xml) > MAX_APPCAST_BYTES) {
@@ -163,6 +179,24 @@ export function validateAppcastXmlPayload(xml: string): boolean {
     return false
   }
 
+  // Reject XML processing instructions (`<? ... ?>`) after an optional single leading `<?xml ...?>`
+  // declaration so PI-wrapped comment markers (`<?x <!-- ?> ... <?y --> ?>`) cannot smuggle elements.
+  let afterXmlDecl = trimmed
+  if (trimmed.startsWith('<?xml')) {
+    const declEnd = trimmed.indexOf('?>')
+    if (declEnd === -1) {
+      return false
+    }
+    const xmlDecl = trimmed.slice(0, declEnd + 2)
+    if (xmlDecl.indexOf('<', 1) !== -1) {
+      return false
+    }
+    afterXmlDecl = trimmed.slice(declEnd + 2)
+  }
+  if (afterXmlDecl.includes('<?')) {
+    return false
+  }
+
   // Strip XML comments in linear time so commented-out enclosures cannot spoof validation
   const withoutComments = stripXmlComments(trimmed)
   if (withoutComments === null) {
@@ -173,6 +207,17 @@ export function validateAppcastXmlPayload(xml: string): boolean {
     return false
   }
   if (!/<\/rss\s*>\s*$/i.test(withoutComments)) {
+    return false
+  }
+
+  // Reject XHTML namespaces or unescaped active HTML/SVG elements anywhere in the RSS XML tree
+  // (RSS 2.0 legitimately uses `<link>` inside `<channel>` / `<item>`, whereas `<xhtml:link>` is blocked by the XHTML namespace check).
+  if (
+    /http:\/\/www\.w3\.org\/1999\/xhtml/i.test(withoutComments) ||
+    /<\/?(?:[A-Za-z_][\w.-]*:)?(?:script|iframe|object|embed|svg|meta|base|form|style)\b/i.test(
+      withoutComments,
+    )
+  ) {
     return false
   }
 
@@ -244,9 +289,9 @@ export function validateAppcastXmlPayload(xml: string): boolean {
     }
   }
 
-  // Enforce strict XML well-formedness via a real XML parser after fast-fail checks reject tag floods
-  // (catches malformed/nested/unclosed tags and boolean attribute smuggling).
-  if (XMLValidator.validate(withoutComments, { allowBooleanAttributes: false }) !== true) {
+  // Enforce strict XML well-formedness on the RAW payload (preserving comment syntax checks)
+  // after fast-fail guards reject tag floods.
+  if (XMLValidator.validate(trimmed, { allowBooleanAttributes: false }) !== true) {
     return false
   }
 
@@ -305,6 +350,17 @@ async function fetchWithValidatedRedirects(
   return null
 }
 
+function handleUpstreamFailure(unavailableStatus: number): AppcastFetchResult {
+  failureBackoffUntil = Date.now() + FAILURE_BACKOFF_TTL_MS
+  activeInflightCount = Math.max(0, activeInflightCount - 1)
+  if (cachedAppcast) {
+    emitTrace('CompleteFetchInvalidOrFailed', 'stale')
+    return { ok: true, xml: cachedAppcast.xml, status: 200, source: 'stale' }
+  }
+  emitTrace('CompleteFetchInvalidOrFailed', 'unavailable')
+  return { ok: false, status: unavailableStatus, source: 'unavailable' }
+}
+
 export async function fetchSparkleAppcast(
   fetchImpl: typeof fetch = fetch,
 ): Promise<AppcastFetchResult> {
@@ -324,6 +380,7 @@ export async function fetchSparkleAppcast(
   }
 
   // Coalesce concurrent upstream fetches (`ADR-009`, `AppcastProxyCache.tla`) to prevent cache stampedes.
+  // Keep `if (inflightFetch) { return inflightFetch }` verbatim for MUT-06 target matching.
   if (inflightFetch) {
     emitTrace('CoalesceInflight')
   }
@@ -331,44 +388,23 @@ export async function fetchSparkleAppcast(
     return inflightFetch
   }
 
-  activeInflightCount += 1
-  emitTrace('StartUpstreamFetch')
   inflightFetch = (async (): Promise<AppcastFetchResult> => {
     try {
+      activeInflightCount += 1
+      emitTrace('StartUpstreamFetch')
       const response = await fetchWithValidatedRedirects(UPSTREAM_APPCAST_URL, fetchImpl)
       if (!response) {
-        failureBackoffUntil = Date.now() + FAILURE_BACKOFF_TTL_MS
-        activeInflightCount = Math.max(0, activeInflightCount - 1)
-        if (cachedAppcast) {
-          emitTrace('CompleteFetchInvalidOrFailed', 'stale')
-          return { ok: true, xml: cachedAppcast.xml, status: 200, source: 'stale' }
-        }
-        emitTrace('CompleteFetchInvalidOrFailed', 'unavailable')
-        return { ok: false, status: 502, source: 'unavailable' }
+        return handleUpstreamFailure(502)
       }
 
       if (!response.ok) {
         await response.body?.cancel().catch(() => {})
-        failureBackoffUntil = Date.now() + FAILURE_BACKOFF_TTL_MS
-        activeInflightCount = Math.max(0, activeInflightCount - 1)
-        if (cachedAppcast) {
-          emitTrace('CompleteFetchInvalidOrFailed', 'stale')
-          return { ok: true, xml: cachedAppcast.xml, status: 200, source: 'stale' }
-        }
-        emitTrace('CompleteFetchInvalidOrFailed', 'unavailable')
-        return { ok: false, status: 503, source: 'unavailable' }
+        return handleUpstreamFailure(503)
       }
 
       const body = await readBoundedText(response, MAX_APPCAST_BYTES)
       if (!body || !validateAppcastXmlPayload(body)) {
-        failureBackoffUntil = Date.now() + FAILURE_BACKOFF_TTL_MS
-        activeInflightCount = Math.max(0, activeInflightCount - 1)
-        if (cachedAppcast) {
-          emitTrace('CompleteFetchInvalidOrFailed', 'stale')
-          return { ok: true, xml: cachedAppcast.xml, status: 200, source: 'stale' }
-        }
-        emitTrace('CompleteFetchInvalidOrFailed', 'unavailable')
-        return { ok: false, status: 502, source: 'unavailable' }
+        return handleUpstreamFailure(502)
       }
 
       cachedAppcast = {
@@ -380,14 +416,7 @@ export async function fetchSparkleAppcast(
       emitTrace('CompleteFetchValid', 'fresh')
       return { ok: true, xml: body, status: 200, source: 'fresh' }
     } catch {
-      failureBackoffUntil = Date.now() + FAILURE_BACKOFF_TTL_MS
-      activeInflightCount = Math.max(0, activeInflightCount - 1)
-      if (cachedAppcast) {
-        emitTrace('CompleteFetchInvalidOrFailed', 'stale')
-        return { ok: true, xml: cachedAppcast.xml, status: 200, source: 'stale' }
-      }
-      emitTrace('CompleteFetchInvalidOrFailed', 'unavailable')
-      return { ok: false, status: 503, source: 'unavailable' }
+      return handleUpstreamFailure(503)
     } finally {
       inflightFetch = null
       activeInflightCount = 0

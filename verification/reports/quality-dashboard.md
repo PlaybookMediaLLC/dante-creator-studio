@@ -1,24 +1,24 @@
 # Engineering Quality & Verification Posture Dashboard
 
-- **Generated (UTC):** `2026-12-08T13:51:20.754926+00:00`
+- **Generated (UTC):** `2026-12-08T14:56:47.043785+00:00`
 - **Registered / Protected Golden Paths:** `12 / 12`
 - **Business Invariants (Pos + Neg Verified):** `16 / 16`
 - **Registered Incident Regressions:** `7`
 - **Unprotected Critical Files:** `0`
 - **Architectural Violations:** `0`
 - **Verification Integrity Violations:** `0`
-- **Dependency Graph:** `166` nodes, `493` edges
+- **Dependency Graph:** `167` nodes, `496` edges
 - **Change-Impact Analysis Accuracy:** `100.0%`
 
 ## 1. Measured Guarantees (Executed Live)
 
 | Check | Status | Duration | Details |
 | --- | --- | --- | --- |
-| Static Guardrails | **PASS** | `11.13s` | `0` error(s) |
+| Static Guardrails | **PASS** | `12.7s` | `0` error(s) |
 | Golden Path Registry | **PASS** | `0.02s` | `0` error(s) |
-| Architectural ADR Rules | **PASS** | `0.3s` | `0` violation(s) |
-| Verification Integrity & AGENTS.md | **PASS** | `1.39s` | `0` violation(s) |
-| Formal TLA+ (TLC) | **PASS** | `22.02s` | Executed=`True`, Specs=`8` |
+| Architectural ADR Rules | **PASS** | `0.32s` | `0` violation(s) |
+| Verification Integrity & AGENTS.md | **PASS** | `1.43s` | `0` violation(s) |
+| Formal TLA+ (TLC) | **PASS** | `23.36s` | Executed=`True`, Specs=`8` |
 | Mutation Testing | *Not run in fast mode* | `0s` | Run `cli.py mutate` or `cli.py dashboard --with-mutations` |
 
 ## 2. Inferred / Platform-Gated Coverage

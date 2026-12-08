@@ -1,4 +1,4 @@
-"""Executable mechanical enforcement of Core Architectural ADRs (`ADR-001` – `ADR-013`).
+"""Executable mechanical enforcement of Core Architectural ADRs (`ADR-001` – `ADR-015`).
 
 Every violation reports:
   [RULE-ID / ADR-NNN] <file>:<line>: <reason> | Remediation: <expected fix>

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "node_count": 166,
-  "edge_count": 493,
+  "node_count": 167,
+  "edge_count": 496,
   "dependencies": {
     "Textream/Shared/ArchiveZipReader.swift": [
       "Textream/Shared/ScriptLibrary.swift",
@@ -264,6 +264,10 @@
       "Textream/Textream/NotchSettings.swift",
       "benchmarks/speech-tracking/Sources/bench/main.swift",
       "benchmarks/speech-tracking/run.go"
+    ],
+    "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Core/SpeechResourceArbiter.swift": [
+      "scripts/verify_bundle_compliance.py",
+      "tooling/guardrails/static_guardrails.py"
     ],
     "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Resources/SynthesisModelCatalog.json": [
       "scripts/verify_bundle_compliance.py",
@@ -755,6 +759,7 @@
       "web/src/components/sections/IosShowcaseSection.tsx",
       "web/src/components/sections/TrustSection.tsx",
       "web/src/data/navigation.ts",
+      "web/src/routes/__root.tsx",
       "web/src/routes/compare/$.ts",
       "web/src/routes/docs/index.tsx",
       "web/src/routes/ios.tsx",
@@ -1037,6 +1042,7 @@
     "Textream/Textream/TextreamService.swift": [],
     "Textream/TextreamiOS/Models/StudioRemoteClient.swift": [],
     "Textream/TextreamiOS/Speech/SpeechFollower.swift": [],
+    "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Core/SpeechResourceArbiter.swift": [],
     "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Resources/SynthesisModelCatalog.json": [],
     "Textream/build.sh": [],
     "Textream/scripts/resolve-spm.sh": [],
@@ -1110,6 +1116,7 @@
       "Textream/Textream/ModelRepositoryStore.swift",
       "Textream/Textream/Resources/SpeechModelCatalog.json",
       "Textream/Textream/SpeechModelCatalog.swift",
+      "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Core/SpeechResourceArbiter.swift",
       "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Resources/SynthesisModelCatalog.json",
       "scripts/verify_synthesis_catalog_sync.py"
     ],
@@ -1199,6 +1206,7 @@
       "Textream/Textream/ModelRepositoryStore.swift",
       "Textream/Textream/Resources/SpeechModelCatalog.json",
       "Textream/Textream/SpeechModelCatalog.swift",
+      "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Core/SpeechResourceArbiter.swift",
       "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Resources/SynthesisModelCatalog.json",
       "scripts/verify_synthesis_catalog_sync.py",
       "tests/test_golden_path_protection.py",
@@ -1420,7 +1428,8 @@
       "web/tests/frontend_ux_and_a11y.test.tsx"
     ],
     "web/src/routes/__root.tsx": [
-      "web/src/routeTree.gen.ts"
+      "web/src/routeTree.gen.ts",
+      "web/tests/routes.test.tsx"
     ],
     "web/src/routes/appcast[.]xml.ts": [
       "web/src/routeTree.gen.ts",

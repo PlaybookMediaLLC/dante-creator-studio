@@ -10,11 +10,18 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 from .impact import analyze_impact
 from .registry import load_golden_paths, load_invariants
 from .static_guardrails import REPO_ROOT
+
+
+def _normalize_repo_relpath(raw: str) -> str:
+    cleaned = raw.strip().replace("\\", "/")
+    cleaned = re.sub(r"^(?:\./)+", "", cleaned)
+    return cleaned.lstrip("/")
 
 
 def _load_json_if_exists(path: Path) -> dict[str, Any]:
@@ -33,7 +40,9 @@ def build_agent_context(
 ) -> dict[str, Any]:
     """Build a compact structured context packet for the specified relative paths."""
     repo_root = repo_root.resolve()
-    normalized_files = sorted({f.strip().lstrip("./") for f in target_files if f and f.strip()})
+    normalized_files = sorted(
+        {norm for f in target_files if f and (norm := _normalize_repo_relpath(f))}
+    )
     impact = analyze_impact(normalized_files, repo_root=repo_root)
 
     gp_doc = load_golden_paths(repo_root)

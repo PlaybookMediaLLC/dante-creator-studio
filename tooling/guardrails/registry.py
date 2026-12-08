@@ -278,6 +278,42 @@ def validate_registries(repo_root: Path = REPO_ROOT) -> CheckOutcome:
         except Exception as exc:
             errors.append(f"[ADR-002] Failed to cross-check risk-inventory.json against quality-dashboard.md: {exc}")
 
+    # Cross-validate spec-map.json against golden-paths.json and invariants.json so formal specs cannot drift onto wrong GPs.
+    spec_map_path = repo_root / "verification/specs/spec-map.json"
+    if spec_map_path.is_file():
+        try:
+            spec_doc = json.loads(spec_map_path.read_text(encoding="utf-8"))
+            gp_by_id = {gp["id"]: gp for gp in golden_paths if isinstance(gp, dict) and "id" in gp}
+            for spec in spec_doc.get("specifications", []):
+                if not isinstance(spec, dict):
+                    continue
+                sid = str(spec.get("id", "?"))
+                s_gps = [str(g) for g in spec.get("golden_paths", [])]
+                s_invs = [str(i) for i in spec.get("invariants", [])]
+                s_files = [str(f) for f in spec.get("protected_implementation_files", [])]
+                gp_owned_files: set[str] = set()
+                gp_owned_invs: set[str] = set()
+                for gid in s_gps:
+                    gp_entry = gp_by_id.get(gid)
+                    if gp_entry is None:
+                        errors.append(f"[ADR-006] `{sid}` references unknown golden path `{gid}`.")
+                        continue
+                    gp_owned_files.update(gp_entry.get("canonical_implementation", []))
+                    gp_owned_files.update(gp_entry.get("protected_files", []))
+                    gp_owned_invs.update(gp_entry.get("invariants", []))
+                for rel in s_files:
+                    if gp_owned_files and rel not in gp_owned_files:
+                        errors.append(
+                            f"[ADR-006] `{sid}` declares `protected_implementation_files` `{rel}` which is not registered under its `golden_paths` {s_gps}."
+                        )
+                for iid in s_invs:
+                    if gp_owned_invs and iid not in gp_owned_invs:
+                        errors.append(
+                            f"[ADR-006] `{sid}` declares invariant `{iid}` which is not listed on its `golden_paths` {s_gps}."
+                        )
+        except Exception as exc:
+            errors.append(f"[ADR-006] Failed to cross-check `verification/specs/spec-map.json`: {exc}")
+
     # Detect unregistered critical implementations matching discovery globs.
     discovery_globs = gp_doc.get("critical_discovery_globs", [])
     exclusions = set(gp_doc.get("discovery_exclusions", []))

@@ -11,7 +11,7 @@ FlushRemoteEditBuggy ==
     /\ diskRev' = appRev
     /\ lastSyncedRev' = appRev
     /\ remoteWriteBack' = TRUE
-    /\ UNCHANGED <<watcherCount, appRev, origin, pendingDiskChange, conflictCopies, silentOverwrite>>
+    /\ UNCHANGED <<watcherCount, appRev, origin, pendingDiskChange, conflictCopies, divergedReconciliations>>
 
 BuggyNext ==
     \/ Next

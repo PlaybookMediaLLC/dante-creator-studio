@@ -55,7 +55,9 @@ SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("slack_token", re.compile(r"\bxox[baprs]-[0-9]{10,}-[A-Za-z0-9-]{10,}\b")),
     ("anthropic_key", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{24,}\b")),
     ("cloudflare_api_token", re.compile(r"\bCLOUDFLARE_API_TOKEN\s*[:=]\s*['\"]?[A-Za-z0-9_-]{35,64}['\"]?")),
-    ("sparkle_ed25519_private_key", re.compile(r"\bSPARKLE_ED25519_PRIVATE_KEY\s*[:=]\s*['\"]?[A-Za-z0-9+/]{40,}={0,2}['\"]?")),
+    ("sparkle_ed25519_private_key", re.compile(r"\bSPARKLE_ED(?:25519)?_PRIVATE_KEY\s*[:=]\s*['\"]?[A-Za-z0-9+/]{40,}={0,2}['\"]?")),
+    ("apple_notary_key_base64", re.compile(r"\bAPPLE_NOTARY_KEY_BASE64\s*[:=]\s*['\"]?[A-Za-z0-9+/]{64,}={0,2}['\"]?")),
+    ("macos_cert_p12_base64", re.compile(r"\bMACOS_CERT_P12_BASE64\s*[:=]\s*['\"]?[A-Za-z0-9+/]{64,}={0,2}['\"]?")),
     ("hardcoded_bearer_token", re.compile(r"Authorization['\"]?\s*[:=]\s*['\"]Bearer\s+[A-Za-z0-9._-]{24,}['\"]")),
 )
 
@@ -170,7 +172,13 @@ def _strip_swift_comments_and_strings(text: str) -> str:
                 delim = ('"""' if is_multiline else '"') + ("#" * hash_count)
                 i = j + (3 if is_multiline else 1)
                 out.append(" ")
+                escape_prefix = "\\" + ("#" * hash_count)
                 while i < n:
+                    if text[i : i + len(escape_prefix)] == escape_prefix and i + len(escape_prefix) < n:
+                        if text[i + len(escape_prefix)] == "\n":
+                            out.append("\n")
+                        i += len(escape_prefix) + 1
+                        continue
                     if text[i : i + len(delim)] == delim:
                         i += len(delim)
                         break
@@ -625,12 +633,16 @@ def check_embedded_web_servers(
         ("outerHTML assignment", re.compile(r"\.outerHTML\s*[+]?=")),
         ("insertAdjacentHTML()", re.compile(r"\.insertAdjacentHTML\s*\(")),
         ("innerHTML +=", re.compile(r"\.innerHTML\s*\+=")),
-        ("bracket innerHTML assignment", re.compile(r"""\[\s*['"]innerHTML['"]\s*\]\s*[+]?=""")),
+        ("bracket innerHTML assignment", re.compile(r"""\[\s*['"`]innerHTML['"`]\s*\]\s*[+]?=""")),
+        ("setHTMLUnsafe()", re.compile(r"\.setHTMLUnsafe\s*\(")),
+        ("parseHTMLUnsafe()", re.compile(r"\.parseHTMLUnsafe\s*\(")),
+        ("createContextualFragment()", re.compile(r"\.createContextualFragment\s*\(")),
         ("srcdoc assignment", re.compile(r"\.srcdoc\s*=")),
         ("DOMParser.parseFromString()", re.compile(r"\bDOMParser\b")),
         ("string setTimeout()", re.compile(r"""\bsetTimeout\s*\(\s*['"`]""")),
         ("string setInterval()", re.compile(r"""\bsetInterval\s*\(\s*['"`]""")),
         ("location.href assignment", re.compile(r"\blocation\.href\s*=")),
+        ("location.assign()/replace()", re.compile(r"\blocation\.(?:assign|replace)\s*\(")),
     )
 
     staged_set = set(_list_repo_files(repo_root, staged_only=True)) if staged_only else None
@@ -700,9 +712,16 @@ def _validate_xcode_pbxproj_and_pins(
         raw_pbx = _read_repo_file_bytes(repo_root, pbx_rel, staged_only=staged_only)
         if raw_pbx is not None:
             pbx_text = raw_pbx.decode("utf-8", errors="ignore")
-            for m in re.finditer(
-                r"([A-F0-9]{24})\s*/\*\s*AppStore\s*\*/\s*=\s*\{(.*?)\n\t\t\};",
+            sec_m = re.search(
+                r"/\*\s*Begin XCBuildConfiguration section\s*\*/(.*?)/\*\s*End XCBuildConfiguration section\s*\*/",
                 pbx_text,
+                re.DOTALL,
+            )
+            section_text = sec_m.group(1) if sec_m else pbx_text
+            matched_macos_appstore = 0
+            for m in re.finditer(
+                r"([A-F0-9]{24})(?:\s*/\*[^*]*\*/)?\s*=\s*\{\s*isa\s*=\s*XCBuildConfiguration\s*;(.*?)\n[ \t]*\};",
+                section_text,
                 re.DOTALL,
             ):
                 cfg_id, body = m.group(1), m.group(2)
@@ -711,11 +730,16 @@ def _validate_xcode_pbxproj_and_pins(
                 ent_val = ent_m.group(1).strip() if ent_m else ""
                 plist_val = plist_m.group(1).strip() if plist_m else ""
                 if ent_val == "Textream/Textream-AppStore.entitlements":
+                    matched_macos_appstore += 1
                     if plist_val != "Info-AppStore.plist":
                         errors.append(
                             f"{pbx_rel}: macOS AppStore config `{cfg_id}` uses `{plist_val or '<missing>'}` instead of `Info-AppStore.plist` "
                             "(RISK-014: Mac App Store builds must exclude Sparkle SU* Info.plist keys)."
                         )
+            if matched_macos_appstore == 0:
+                errors.append(
+                    f"{pbx_rel}: expected at least one macOS XCBuildConfiguration referencing `Textream/Textream-AppStore.entitlements`, found 0."
+                )
 
     resolved_rel = "Textream/Textream.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
     if staged_set is None or resolved_rel in staged_set:
@@ -884,6 +908,23 @@ def _find_untrusted_gha_expressions(line: str) -> list[str]:
 
 
 GHA_PINNED_SHA_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$")
+GHA_DOCKER_DIGEST_RE = re.compile(r"^docker://[^\s@]+@sha256:[0-9a-f]{64}$")
+
+
+def _validate_gha_uses_ref(rel: str, scope: str, uses_val: str) -> str | None:
+    if uses_val.startswith("./"):
+        return None
+    if uses_val.startswith("docker://"):
+        if not GHA_DOCKER_DIGEST_RE.match(uses_val):
+            return (
+                f"{rel}: {scope} uses unpinned container action `{uses_val}`; pin `docker://` refs to `@sha256:<64-hex>`."
+            )
+        return None
+    if not GHA_PINNED_SHA_RE.match(uses_val):
+        return (
+            f"{rel}: {scope} uses floating action ref `{uses_val}`; pin every third-party action to a full 40-char commit SHA."
+        )
+    return None
 
 
 def check_github_workflows_security(
@@ -941,24 +982,43 @@ def check_github_workflows_security(
         except Exception as exc:
             errors.append(f"{rel}: invalid YAML syntax ({exc})")
 
+        seen_yaml_expr_errors: set[str] = set()
         if parsed_wf is not None and isinstance(parsed_wf.get("jobs"), dict):
             for job_id, job_cfg in parsed_wf["jobs"].items():
                 if not isinstance(job_cfg, dict):
                     continue
-                if "timeout-minutes" not in job_cfg and "uses" not in job_cfg:
+                if "uses" in job_cfg:
+                    job_uses_err = _validate_gha_uses_ref(rel, f"job `{job_id}`", str(job_cfg["uses"]).strip())
+                    if job_uses_err:
+                        errors.append(job_uses_err)
+                elif "timeout-minutes" not in job_cfg:
                     errors.append(
                         f"{rel}: job `{job_id}` is missing mandatory `timeout-minutes:` (prevents runaway CI billing)."
                     )
                 for step in job_cfg.get("steps") or []:
-                    if not isinstance(step, dict) or "uses" not in step:
+                    if not isinstance(step, dict):
                         continue
-                    uses_val = str(step["uses"]).strip()
-                    if uses_val.startswith(("./", "docker://")):
-                        continue
-                    if not GHA_PINNED_SHA_RE.match(uses_val):
-                        errors.append(
-                            f"{rel}: job `{job_id}` uses floating action ref `{uses_val}`; pin every third-party action to a full 40-char commit SHA."
-                        )
+                    if "uses" in step:
+                        step_uses_err = _validate_gha_uses_ref(rel, f"job `{job_id}`", str(step["uses"]).strip())
+                        if step_uses_err:
+                            errors.append(step_uses_err)
+                    # Scan full parsed YAML `run:` and `with.script:` strings so multi-line `${{\n ...\n}}` cannot bypass line scanning.
+                    exec_strings: list[str] = []
+                    if isinstance(step.get("run"), str):
+                        exec_strings.append(step["run"])
+                    with_cfg = step.get("with")
+                    if isinstance(with_cfg, dict) and isinstance(with_cfg.get("script"), str):
+                        exec_strings.append(with_cfg["script"])
+                    for exec_body in exec_strings:
+                        for bad in _find_untrusted_gha_expressions(exec_body):
+                            compact = re.sub(r"\s+", " ", bad)
+                            key = f"{job_id}:{compact}"
+                            if key not in seen_yaml_expr_errors:
+                                seen_yaml_expr_errors.add(key)
+                                errors.append(
+                                    f"{rel}: job `{job_id}` interpolates untrusted expression `{compact}` directly inside `run:`/`script:`. "
+                                    "Pass it via an `env:` variable to prevent shell/script injection."
+                                )
 
         in_exec_block = False
         block_indent = 0
@@ -974,10 +1034,12 @@ def check_github_workflows_security(
                 else:
                     # NEVER skip `#` comments inside run:/script: — GitHub expands ${{ }} before execution!
                     for bad in _find_untrusted_gha_expressions(line):
-                        errors.append(
-                            f"{rel}:{lineno}: untrusted expression `{bad}` interpolated directly inside `run:`/`script:` block. "
-                            "Pass it via an `env:` variable to prevent shell/script injection."
-                        )
+                        compact = re.sub(r"\s+", " ", bad)
+                        if not any(k.endswith(f":{compact}") for k in seen_yaml_expr_errors):
+                            errors.append(
+                                f"{rel}:{lineno}: untrusted expression `{bad}` interpolated directly inside `run:`/`script:` block. "
+                                "Pass it via an `env:` variable to prevent shell/script injection."
+                            )
                     continue
 
             if not stripped or stripped.startswith("#"):
@@ -991,10 +1053,12 @@ def check_github_workflows_security(
                     block_indent = indent
                 else:
                     for bad in _find_untrusted_gha_expressions(inline_val):
-                        errors.append(
-                            f"{rel}:{lineno}: untrusted expression `{bad}` interpolated directly in inline `run:`/`script:`. "
-                            "Pass it via an `env:` variable."
-                        )
+                        compact = re.sub(r"\s+", " ", bad)
+                        if not any(k.endswith(f":{compact}") for k in seen_yaml_expr_errors):
+                            errors.append(
+                                f"{rel}:{lineno}: untrusted expression `{bad}` interpolated directly in inline `run:`/`script:`. "
+                                "Pass it via an `env:` variable."
+                            )
 
     return CheckOutcome(
         name="github_workflows_security",
@@ -1116,10 +1180,7 @@ def check_secrets_hygiene_and_redos(
         # Binary-sniff instead of relying on an extension allowlist so .p8/.pem/.npmrc/Makefile/etc. are scanned!
         if not _is_likely_text(raw_bytes):
             continue
-        try:
-            text = raw_bytes.decode("utf-8")
-        except UnicodeDecodeError:
-            continue
+        text = raw_bytes.decode("utf-8", errors="ignore")
 
         # NEVER exempt any file from merge-conflict or real secret scanning!
         if CONFLICT_MARKER_RE.search(text):

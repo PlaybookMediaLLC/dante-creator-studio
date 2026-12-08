@@ -246,6 +246,8 @@ def main(argv: list[str] | None = None) -> int:
     p_integrity = sub.add_parser("integrity", help="Verify anti-tamper protections & AGENTS.md preservation.")
     p_integrity.add_argument("--base-ref", default=None, help="Git base ref for diff-based anti-tamper checks.")
 
+    sub.add_parser("evals", help="Validate 50-case agent judgment eval suite and run deterministic grader self-tests.")
+
     p_dash = sub.add_parser("dashboard", help="Generate engineering quality & verification posture dashboard.")
     p_dash.add_argument("--with-mutations", action="store_true", help="Execute full mutation suite for dashboard metrics.")
     p_dash.add_argument("--no-tlc", action="store_true", help="Skip TLC execution when generating dashboard.")
@@ -270,7 +272,7 @@ def main(argv: list[str] | None = None) -> int:
     p_all.add_argument(
         "--fast",
         action="store_true",
-        help="Fast pre-push mode: static + registry + arch + integrity + web typecheck + Vitest unit/perf (skips Playwright E2E).",
+        help="Fast pre-push mode: static + registry + arch + integrity + web lint/depcruise/typecheck + Vitest unit/perf (skips Playwright E2E).",
     )
     p_all.add_argument(
         "--skip-python-tests",
@@ -360,6 +362,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "mutate":
             t0 = time.perf_counter()
             only_mods = set(args.module) if args.module else None
+            selection_mode = "explicit" if only_mods else "full"
             if args.base_ref and not only_mods:
                 changed = get_changed_files_from_git(args.base_ref, repo_root)
                 imp = analyze_impact(changed, repo_root=repo_root)
@@ -372,17 +375,30 @@ def main(argv: list[str] | None = None) -> int:
                 }
                 if selected:
                     only_mods = selected
+                    selection_mode = "impact_filtered"
+                else:
+                    selection_mode = "full_fallback_no_impacted_modules"
             outcome = run_mutation_testing(
                 repo_root=repo_root,
                 only_modules=only_mods,
                 only_mutant_ids=set(args.mutant) if args.mutant else None,
                 include_ast_mutants=bool(args.ast),
             )
+            outcome.metrics["selection_mode"] = selection_mode
             suites.append(_outcome_suite(outcome, round(time.perf_counter() - t0, 2)))
         elif args.command == "integrity":
             t0 = time.perf_counter()
             outcome = run_verification_integrity(repo_root=repo_root, base_ref=args.base_ref)
             suites.append(_outcome_suite(outcome, round(time.perf_counter() - t0, 2)))
+        elif args.command == "evals":
+            suites.append(
+                _run_subprocess_check(
+                    "agent_judgment_evals",
+                    [sys.executable, "-B", "tooling/agent-evals/runner.py", "--validate-datasets", "--run-graders"],
+                    repo_root,
+                    timeout_s=120,
+                )
+            )
         elif args.command == "dashboard":
             t0 = time.perf_counter()
             dash = generate_quality_dashboard(
@@ -444,6 +460,8 @@ def main(argv: list[str] | None = None) -> int:
             web_ready = (repo_root / "web" / "node_modules").is_dir()
             web_build_passed = False
             if web_ready:
+                suites.append(_run_subprocess_check("web_lint", ["npm", "--prefix", "web", "run", "lint"], repo_root))
+                suites.append(_run_subprocess_check("web_depcruise", ["npm", "--prefix", "web", "run", "depcruise"], repo_root))
                 suites.append(_run_subprocess_check("web_typecheck", ["npm", "--prefix", "web", "run", "typecheck"], repo_root))
                 suites.append(_run_subprocess_check("web_vitest_and_query_perf", ["npm", "--prefix", "web", "run", "test"], repo_root))
                 if not args.fast:

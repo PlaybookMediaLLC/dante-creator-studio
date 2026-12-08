@@ -68,16 +68,19 @@ UNCONDITIONAL_WORKFLOWS: frozenset[str] = frozenset(
     {
         ".github/workflows/guardrails.yml",
         ".github/workflows/pr-video-evidence.yml",
+        ".github/workflows/ci-build-test.yml",
     }
 )
 STEP_PROTECTED_WORKFLOWS: frozenset[str] = frozenset(
     {
         ".github/workflows/guardrails.yml",
         ".github/workflows/pr-video-evidence.yml",
+        ".github/workflows/ci-build-test.yml",
         ".github/workflows/ci-apple.yml",
         ".github/workflows/desktop-bench.yml",
         ".github/workflows/speech-tracking.yml",
         ".github/workflows/verification-scheduled.yml",
+        ".github/workflows/release.yml",
     }
 )
 
@@ -101,10 +104,10 @@ WORKFLOW_BYPASS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     (
-        "shell bypass (|| true / || : / || exit 0) on verification command",
+        "shell bypass (|| true / || : / || exit 0 / || echo) on verification command",
         re.compile(
             r"(?:unittest|vitest|guardrails/cli\.py|verify_bundle_compliance|generate_appcast|npm\s+(?:--prefix\s+web\s+)?run\s+(?:test|typecheck|build|lint|depcruise)|npm\s+--prefix\s+web|go\s+test|go\s+run\s+run\.go|swift\s+test|xcodebuild\s+test|ruff\s+check|mypy\b)"
-            r"[^\n]*\|\|\s*(?:true|:|exit\s+0)\b"
+            r"(?:[^\n]|\\\n)*\|\|\s*(?:true|:|exit\s+0|echo\b)"
         ),
     ),
 )
@@ -272,7 +275,7 @@ def _extract_workflow_job_steps(yaml_text: str) -> dict[str, tuple[int, set[str]
 
 def _workflow_has_pr_paths_filter(yaml_text: str) -> bool:
     """Detect whether `on.pull_request` defines a `paths:` or `paths-ignore:` filter (structural + fallback)."""
-    parsed = _parse_workflow_yaml(yaml_text)
+    parsed: dict[Any, Any] | None = _parse_workflow_yaml(yaml_text)
     if parsed is not None:
         on_cfg = parsed.get("on", parsed.get(True))
         if isinstance(on_cfg, dict):
@@ -303,11 +306,11 @@ def _workflow_has_pr_paths_filter(yaml_text: str) -> bool:
     return False
 
 
-def _extract_workflow_step_bodies(yaml_text: str) -> dict[str, dict[str, str]]:
-    """Return {job_id: {step_name: normalized_run_body}} using PyYAML when available."""
+def _extract_workflow_step_bodies(yaml_text: str) -> dict[str, dict[str, str]] | None:
+    """Return {job_id: {step_name: raw_run_body}} using PyYAML, or None if YAML could not be parsed."""
     parsed = _parse_workflow_yaml(yaml_text)
     if parsed is None or not isinstance(parsed.get("jobs"), dict):
-        return {}
+        return None
     out: dict[str, dict[str, str]] = {}
     for job_id, job_cfg in parsed["jobs"].items():
         if not isinstance(job_cfg, dict):
@@ -322,21 +325,40 @@ def _extract_workflow_step_bodies(yaml_text: str) -> dict[str, dict[str, str]]:
             name = str(step.get("name", "")).strip()
             run_body = step.get("run")
             if name and isinstance(run_body, str):
-                step_map[name] = re.sub(r"\s+", " ", run_body).strip()
+                step_map[name] = run_body
         out[str(job_id)] = step_map
     return out
 
 
+def _strip_shell_comments_and_noop_prints(body: str) -> str:
+    """Strip `#` comments and standalone `echo`/`printf` statements so commented-out commands cannot spoof active verification."""
+    kept: list[str] = []
+    for raw_line in body.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        # Remove trailing `# ...` comments outside quotes (best-effort)
+        no_comment = re.sub(r"(?:^|\s)#.*$", "", stripped).strip()
+        if not no_comment:
+            continue
+        if re.match(r"^(?:echo|printf|:|true)\b", no_comment):
+            continue
+        kept.append(no_comment)
+    return "\n".join(kept)
+
+
 def _is_neutered_verification_body(base_body: str, cur_body: str) -> bool:
-    """Detect when a step that previously ran verification commands is replaced with a no-op/echo body."""
+    """Detect when a step that previously ran verification commands is replaced with comments/echo/no-op body."""
     verify_cmd_re = re.compile(
         r"\b(?:unittest|vitest|guardrails/cli\.py|verify_bundle_compliance|generate_appcast|"
         r"xcodebuild\s+test|swift\s+test|go\s+test|go\s+run\s+run\.go|npm\s+.*run\s+(?:test|typecheck|lint|depcruise|build)|"
-        r"ruff\s+check|mypy|verify_policies_and_timelines)\b"
+        r"ruff\s+check|mypy|verify_policies_and_timelines|agent-evals/runner\.py)\b"
     )
-    if not verify_cmd_re.search(base_body):
+    active_base = _strip_shell_comments_and_noop_prints(base_body)
+    if not verify_cmd_re.search(active_base):
         return False
-    return not verify_cmd_re.search(cur_body)
+    active_cur = _strip_shell_comments_and_noop_prints(cur_body)
+    return not verify_cmd_re.search(active_cur)
 
 
 def check_agents_md_preservation(repo_root: Path = REPO_ROOT) -> list[str]:
@@ -776,13 +798,18 @@ def check_diff_against_base(repo_root: Path, base_ref: str) -> list[str]:
                         )
                 b_bodies = _extract_workflow_step_bodies(base_text)
                 c_bodies = _extract_workflow_step_bodies(cur_text)
-                for jid, b_map in b_bodies.items():
-                    c_map = c_bodies.get(jid, {})
-                    for sname, b_body in b_map.items():
-                        if sname in c_map and _is_neutered_verification_body(b_body, c_map[sname]):
-                            errors.append(
-                                f"[ADR-012 / INV-16] `{mod}` job `{jid}` step `{sname}` neutered its verification command body relative to `{base_ref}`."
-                            )
+                if b_bodies is None or c_bodies is None:
+                    errors.append(
+                        f"[ADR-012 / INV-16] `{mod}` could not be parsed with PyYAML for fail-closed step-body integrity verification."
+                    )
+                else:
+                    for jid, b_map in b_bodies.items():
+                        c_map = c_bodies.get(jid, {})
+                        for sname, b_body in b_map.items():
+                            if sname in c_map and _is_neutered_verification_body(b_body, c_map[sname]):
+                                errors.append(
+                                    f"[ADR-012 / INV-16] `{mod}` job `{jid}` step `{sname}` neutered its verification command body relative to `{base_ref}`."
+                                )
 
     # 5. Budget / ratchet loosening or key deletion in tooling/guardrails/budgets.json
     base_budgets_raw = _git_show_text(repo_root, base_ref, "tooling/guardrails/budgets.json")
@@ -917,6 +944,22 @@ def check_diff_against_base(repo_root: Path, base_ref: str) -> list[str]:
                         errors.append(
                             f"[ADR-012 / INV-16] `spec-map.json` removed `required_invariants` {sorted(b_req - c_req)} for `{sid}`."
                         )
+                    b_props = set(bs.get("required_properties", []))
+                    c_props = set(cs.get("required_properties", []))
+                    if b_props - c_props:
+                        errors.append(
+                            f"[ADR-012 / INV-16] `spec-map.json` removed `required_properties` {sorted(b_props - c_props)} for `{sid}`."
+                        )
+                    b_buggy = {str(bm["tla_file"]) for bm in bs.get("buggy_models", []) if isinstance(bm, dict) and bm.get("tla_file")}
+                    c_buggy = {str(bm["tla_file"]) for bm in cs.get("buggy_models", []) if isinstance(bm, dict) and bm.get("tla_file")}
+                    if b_buggy - c_buggy:
+                        errors.append(
+                            f"[ADR-012 / INV-16] `spec-map.json` removed `buggy_models` {sorted(b_buggy - c_buggy)} for `{sid}`."
+                        )
+                if "trace_validation" in b_doc and not isinstance(c_doc.get("trace_validation"), dict):
+                    errors.append("[ADR-012 / INV-16] `spec-map.json` removed `trace_validation` configuration.")
+                if "smt_proofs" in b_doc and not isinstance(c_doc.get("smt_proofs"), dict):
+                    errors.append("[ADR-012 / INV-16] `spec-map.json` removed `smt_proofs` configuration.")
 
     # 7. Mutation config thresholds, commands, and mutants cannot be weakened, altered, or removed
     base_mut_raw = _git_show_text(repo_root, base_ref, "verification/mutation-config.json")

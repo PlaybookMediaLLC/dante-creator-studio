@@ -379,6 +379,12 @@ class VerificationIntegrityAntiTamperTests(unittest.TestCase):
                 "        run: echo skipped\n",
                 1,
             )
+            wf_bad = wf_bad.replace(
+                "      - name: Run Python guardrail, signing, compliance & tooling unit tests\n"
+                "        run: python3 -B -m unittest discover -s tests -p 'test_*.py' -v\n",
+                "",
+                1,
+            )
             wf_bad += "\n      - name: Disabled\n        if: ${{ false }}\n        run: echo noop\n"
             self.assertNotEqual(wf_bad, wf_orig)
             wf.write_text(wf_bad, encoding="utf-8")
@@ -387,18 +393,24 @@ class VerificationIntegrityAntiTamperTests(unittest.TestCase):
             self.assertTrue(any("if: false" in e for e in hyg_errs), f"Got: {hyg_errs}")
             diff_errs = check_diff_against_base(root, "HEAD")
             self.assertTrue(any("neutered its verification command body" in e for e in diff_errs), f"Got: {diff_errs}")
+            self.assertTrue(any("removed CI step(s)" in e for e in diff_errs), f"Got: {diff_errs}")
 
-    def test_mistake_proofing_context_cli_adr_collision_and_pbxproj_risk_014(self) -> None:
+    def test_mistake_proofing_context_cli_adr_collision_pbxproj_and_negative_tlc_trace(self) -> None:
         from tooling.guardrails.context import build_agent_context, render_agent_context_markdown
+        from tooling.guardrails.formal_verifier import _render_appcast_runtime_trace_tla, _run_tlc, resolve_tla2tools_jar
         from tooling.guardrails.static_guardrails import _validate_xcode_pbxproj_and_pins
 
-        # 1. Context CLI surfaces targeted GP/invariants/specs/ADRs for appcast.ts
+        # 1. Context CLI surfaces targeted GP/invariants/specs/ADRs for appcast.ts and preserves dotfiles
         ctx = build_agent_context(["web/src/server/appcast.ts"], repo_root=REPO_ROOT)
         self.assertIn("GP-09", [g["id"] for g in ctx["golden_paths"]])
         self.assertIn("SPEC-APPCAST-CACHE", [s["id"] for s in ctx["formal_specs"]])
         md = render_agent_context_markdown(ctx)
         self.assertIn("GP-09", md)
         self.assertLess(len(md.split()), 900)
+
+        ctx_dot = build_agent_context(["./.github/workflows/guardrails.yml"], repo_root=REPO_ROOT)
+        self.assertEqual(ctx_dot["target_files"], [".github/workflows/guardrails.yml"])
+        self.assertEqual(ctx_dot["tier"], 3)
 
         # 2. Registry catches duplicate ADR-NNN prefix collisions
         with tempfile.TemporaryDirectory() as tmp:
@@ -412,13 +424,14 @@ class VerificationIntegrityAntiTamperTests(unittest.TestCase):
                 f"Got: {reg_out.errors}",
             )
 
-        # 3. project.pbxproj validator blocks RISK-014 (AppStore config using Info.plist instead of Info-AppStore.plist)
+        # 3. project.pbxproj validator blocks RISK-014 AND fails closed when no AppStore config is present
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             pbx_dir = root / "Textream/Textream.xcodeproj"
             pbx_dir.mkdir(parents=True)
             (pbx_dir / "project.pbxproj").write_text(
                 "\t\tC20000000000000000000011 /* AppStore */ = {\n"
+                "\t\t\tisa = XCBuildConfiguration;\n"
                 "\t\t\tCODE_SIGN_ENTITLEMENTS = Textream/Textream-AppStore.entitlements;\n"
                 '\t\t\tINFOPLIST_FILE = "Info.plist";\n'
                 "\t\t};\n",
@@ -426,6 +439,32 @@ class VerificationIntegrityAntiTamperTests(unittest.TestCase):
             )
             pbx_errs = _validate_xcode_pbxproj_and_pins(root, None, False)
             self.assertTrue(any("RISK-014" in e for e in pbx_errs), f"Got: {pbx_errs}")
+
+            (pbx_dir / "project.pbxproj").write_text("// empty pbxproj\n", encoding="utf-8")
+            pbx_empty_errs = _validate_xcode_pbxproj_and_pins(root, None, False)
+            self.assertTrue(any("found 0" in e for e in pbx_empty_errs), f"Got: {pbx_empty_errs}")
+
+        # 4. Negative TLC trace test: illegal CompleteFetchValid without prior StartUpstreamFetch must fail TLC
+        spec_map = json.loads((REPO_ROOT / "verification/specs/spec-map.json").read_text(encoding="utf-8"))
+        jar_path, _ = resolve_tla2tools_jar(spec_map, allow_download=False)
+        if jar_path is not None:
+            illegal_events = [
+                {
+                    "action": "CompleteFetchValid",
+                    "cacheState": "fresh",
+                    "cacheValidated": True,
+                    "backoffActive": False,
+                    "inflightCount": 0,
+                }
+            ]
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                shutil.copy2(REPO_ROOT / "verification/specs/tla/AppcastProxyCache_Trace.tla", tmp_path / "AppcastProxyCache_Trace.tla")
+                shutil.copy2(REPO_ROOT / "verification/specs/tla/AppcastProxyCache_Trace.cfg", tmp_path / "AppcastProxyCache_Trace.cfg")
+                (tmp_path / "AppcastRuntimeTrace.tla").write_text(_render_appcast_runtime_trace_tla(illegal_events), encoding="utf-8")
+                res = _run_tlc(jar_path, tmp_path / "AppcastProxyCache_Trace.tla", tmp_path / "AppcastProxyCache_Trace.cfg", check_deadlock=True)
+                self.assertNotEqual(res["returncode"], 0, "TLC must reject illegal CompleteFetchValid without StartUpstreamFetch")
+                self.assertIn("TraceAllTransitionsValid", res["violated_invariants"])
 
     def test_quality_dashboard_generates_structured_posture_report(self) -> None:
         report = generate_quality_dashboard(REPO_ROOT, run_mutations=False, run_tlc=False, write_files=False)

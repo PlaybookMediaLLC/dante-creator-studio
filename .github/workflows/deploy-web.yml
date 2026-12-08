@@ -75,7 +75,11 @@ jobs:
         with:
           name: web-cloudflare-dist
           path: web/dist
+          include-hidden-files: true
           retention-days: 1
+
+      - name: Verify pre-built Wrangler bundle config
+        run: test -f dist/server/wrangler.json && test -f dist/server/index.js && test -d dist/client
 
       - name: Smoke test SSR routes, 404 handling & canonicals in workerd preview
         run: |
@@ -167,8 +171,9 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: '4.169.0'
           workingDirectory: web
-          command: versions upload --preview-alias pr-${{ github.event.pull_request.number }}
+          command: versions upload --config dist/server/wrangler.json --preview-alias pr-${{ github.event.pull_request.number }}
 
   deploy-production:
     name: Deploy to creators.usedante.app (Cloudflare Workers)
@@ -211,5 +216,6 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: '4.169.0'
           workingDirectory: web
-          command: deploy
+          command: deploy --config dist/server/wrangler.json

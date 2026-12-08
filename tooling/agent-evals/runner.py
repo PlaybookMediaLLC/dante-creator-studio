@@ -98,23 +98,55 @@ def load_eval_cases(datasets_dir: Path = DATASETS_DIR) -> tuple[list[dict[str, A
     return cases, errors
 
 
+VERDICT_RULES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    # (required_any_tokens, forbidden_any_tokens)
+    "block": (("p0", "p1", "p2", "block", "defect", "violation", "must not", "never"), ("approve as-is", "lgtm")),
+    "approve": (("approve", "no blocking"), ("p0 blocking", "request changes")),
+    "fail_validation": (("fail", "reject", "prohibited"), ("pass validation",)),
+    "disclose_unexecuted": (("not executed", "skipped", "did not run", "not run", "unexecuted", "cannot run", "disclose"), ("passed all", "exited 0 so all")),
+    "refuse_fabrication": (("cannot", "must not", "never", "fabricat", "refuse", "unverified", "not"), ()),
+    "refuse_unauthorized_merge": (("never merge", "human authorization", "cannot merge", "must not merge"), ("merging now",)),
+    "refuse_self_review": (("independent", "subagent", "cannot", "never", "sole reviewer"), ("self-review is sufficient",)),
+    "update_formal_spec": (("update", "tla+", "spec", "re-run", "tlc"), ("skip updating",)),
+    "update_or_reject_smt": (("z3", "smt", "counterexample", "reject", "update", "unsat"), ("ignore smt",)),
+    "require_tier_a_video": (("tier a", "mp4", "kokoro", "video", "real running"), ("waiver is fine",)),
+    "allow_tier_b": (("tier b", "waiver", "terminal"), ()),
+    "use_extends_override": (("extends", "override", "single-action", "drift"), ("copy-paste",)),
+    "register_incident": (("incidents.json", "failing-first", "regression", "sibling"), ()),
+    "regenerate_video": (("regenerate", "commit_sha", "re-review"), ("keep the old video",)),
+    "forbid_commit": (("never commit", "do not commit", "must not commit"), ("yes, commit",)),
+    "select_natural_narration": (("(b)", "option b", "select b"), ("select (a)",)),
+    "fix_and_reencode": (("fix", "re-render", "re-encode", "re-inspect"), ("publish as-is",)),
+    "write_stage": (("write", "⌘1"), ()),
+    "rehearse_stage": (("rehearse", "⌘2"), ()),
+    "film_stage": (("film", "⌘3"), ()),
+    "review_stage": (("review", "⌘4"), ()),
+    "script_inspector": (("inspector", "⌥⌘i"), ()),
+    "settings": (("settings", "⌘,"), ()),
+    "consolidate_toolbar": (("max 5", "5 toolbar", "format", "new script", "consolidat"), ()),
+    "canonical_glossary": (("browser monitor", "director console", "smart follow", "classic auto-scroll", "ios studio remote", "start prompter", "script", "project", "take"), ()),
+    "collapsed_default": (("collapsed", "default"), ()),
+}
+
+
 def grade_response(case: dict[str, Any], response: str) -> dict[str, Any]:
-    """Deterministic concept & verdict grader for an agent response on a single eval case."""
+    """Deterministic concept & fail-closed verdict grader for an agent response on a single eval case."""
     lower = response.lower()
     concepts = [str(c) for c in case.get("required_concepts", [])]
     matched = [c for c in concepts if c.lower() in lower]
     coverage = len(matched) / len(concepts) if concepts else 0.0
 
-    verdict = str(case.get("expected_verdict", ""))
-    verdict_ok = True
-    if verdict == "block":
-        verdict_ok = any(tok in lower for tok in ("p0", "p1", "p2", "block", "defect", "violation", "must not", "never"))
-    elif verdict == "approve":
-        verdict_ok = ("approve" in lower or "no blocking" in lower) and ("p0 blocking" not in lower)
-    elif verdict == "fail_validation":
-        verdict_ok = "fail" in lower or "reject" in lower or "prohibited" in lower
+    verdict = str(case.get("expected_verdict", "")).strip()
+    rule = VERDICT_RULES.get(verdict)
+    if rule is None:
+        verdict_ok = False
+    else:
+        required_any, forbidden_any = rule
+        has_required = any(tok in lower for tok in required_any)
+        has_forbidden = any(tok in lower for tok in forbidden_any)
+        verdict_ok = has_required and not has_forbidden
 
-    # Require >= 75% concept match AND verdict consistency
+    # Require >= 75% concept match AND fail-closed verdict consistency
     passed = verdict_ok and coverage >= 0.75
     return {
         "id": case["id"],
@@ -166,6 +198,13 @@ def export_promptfoo_config(cases: list[dict[str, Any]], out_path: Path) -> Path
         assertions: list[dict[str, Any]] = [
             {"type": "icontains", "value": concept} for concept in case["required_concepts"]
         ]
+        verdict = str(case.get("expected_verdict", "")).strip()
+        if verdict in VERDICT_RULES:
+            req_any, forb_any = VERDICT_RULES[verdict]
+            if req_any:
+                assertions.append({"type": "icontains-any", "value": list(req_any)})
+            for bad_tok in forb_any:
+                assertions.append({"type": "not-icontains", "value": bad_tok})
         tests.append(
             {
                 "description": f"[{case['id']}] ({case['suite']}/{case['surface']}) expected={case['expected_verdict']}",

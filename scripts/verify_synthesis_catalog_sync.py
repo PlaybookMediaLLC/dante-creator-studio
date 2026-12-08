@@ -57,7 +57,12 @@ def _strip_swift_comments(text: str) -> str:
                 close_delim = ('"""' if is_multiline else '"') + ("#" * hash_count)
                 out.append(open_delim)
                 i = j + (3 if is_multiline else 1)
+                escape_prefix = "\\" + ("#" * hash_count)
                 while i < n:
+                    if text[i : i + len(escape_prefix)] == escape_prefix and i + len(escape_prefix) < n:
+                        out.append(text[i : i + len(escape_prefix) + 1])
+                        i += len(escape_prefix) + 1
+                        continue
                     if text[i : i + len(close_delim)] == close_delim:
                         out.append(close_delim)
                         i += len(close_delim)

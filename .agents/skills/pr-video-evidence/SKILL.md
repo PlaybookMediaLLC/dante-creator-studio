@@ -46,7 +46,7 @@ Create a verification plan mapping acceptance criteria to tests, browser/app/ter
 ## 4. Prepare the Verification Environment
 Use the actual implementation from the current branch:
 - Start the required application and dependent services in an isolated environment.
-- Use the repository's established setup and seed scripts (e.g., `-DanteSeedDemoScripts` for Dante macOS/iOS, isolated localhost preview server for `web/` or LAN Remote/Director surfaces).
+- Use the repository's established setup and seed scripts (e.g., `-DanteSeedDemoScripts` for Dante macOS/iOS, isolated localhost preview server for `web/` or LAN Browser Monitor / Director Console surfaces).
 - Use isolated, deterministic test fixtures.
 - Authenticate using approved test accounts or isolated local credentials.
 - Verify the application is healthy before recording.
@@ -228,7 +228,7 @@ Build a structured storyboard JSON (`beats` / `scenes`) before recording. Each b
 Organize around what the reviewer needs to verify, not the order code was written. Prioritize evidence over presentation.
 
 ## 7. Capture the Actual Application
-- For web surfaces (`web/`, LAN Remote/Director UI) and live verification dashboards, use Playwright + Chromium via `tooling/pr-video-evidence/playwright_capture.py`.
+- For web surfaces (`web/`, LAN Browser Monitor / Director Console UI) and live verification dashboards, use Playwright + Chromium via `tooling/pr-video-evidence/playwright_capture.py`.
 - For native macOS / iOS Simulator apps, record the actual running app (`xcrun simctl io <UDID> recordVideo` / `screencapture -v`) and pass the raw recording into `tooling/pr-video-evidence/cli.py narrate`.
 - Record real interactions: navigation, cursor movement, clicking, form/input states, dialog interactions, data updates, validation/error states, recovery, and persisted state.
 - Do not record long installs or compilation waits; do not remove footage that exposes a genuine failure.

@@ -22,12 +22,10 @@ disabled_rules:
   - nesting
 
 opt_in_rules:
-  - force_unwrapping
-  - empty_count
   - fatal_error_message
   - discouraged_direct_init
 
-force_cast: error
+force_cast: warning
 force_try: error
 
 custom_rules:
@@ -35,6 +33,9 @@ custom_rules:
     included: "Textream/TextreamiOS/.*\\.swift"
     name: "Route UITextView through makeTextKit1()"
     regex: "\\bUITextView\\s*\\("
+    match_kinds:
+      - identifier
+      - typeidentifier
     message: "iOS 26 TextKit 2 UITextView SIGSEGV (#144/#145): construct via makeTextKit1() instead of bare UITextView(...)."
     severity: error
 

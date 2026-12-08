@@ -463,7 +463,7 @@ func runHardware(root string, matrixPath string, check bool, skipSwift bool) int
 		homeDir = "."
 	}
 	modelsDir := filepath.Join(homeDir, "Library", "Application Support", "Dante for Creators", "SynthesisModels")
-	fmt.Fprintln(os.Stderr, "Hardware FluidAudio multi-capability & Kokoro Core ML soak harness (ADR-002 / #106):")
+	fmt.Fprintln(os.Stderr, "Hardware FluidAudio multi-capability & Kokoro Core ML soak harness (ADR-015 / #106):")
 	fmt.Fprintf(os.Stderr, "  - Model root: %s\n", modelsDir)
 	fmt.Fprintln(os.Stderr, "  - Required graduation thresholds: RTF < 1.0, cold TTFA < 1500 ms, warm TTFA < 350 ms, peak RSS delta <= 450 MB, 100/100 crash-free soak.")
 	if check {

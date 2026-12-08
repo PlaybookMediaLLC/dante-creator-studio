@@ -61,8 +61,11 @@ export const Route = createRootRoute({
     'Referrer-Policy': 'strict-origin-when-cross-origin',
     'X-Frame-Options': 'DENY',
     'Strict-Transport-Security': 'max-age=63072000; includeSubDomains',
+    // CDN-cached SSR responses cannot use per-request nonces for pre-paint theme/hydration scripts,
+    // so `'unsafe-inline'` is scoped alongside strict `default-src 'self'`, `object-src 'none'`, `base-uri 'none'`, and no `'unsafe-eval'`.
+    // HTTPS upgrades are enforced in production by Cloudflare Edge + HSTS without breaking local HTTP workerd previews.
     'Content-Security-Policy':
-      "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data:; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'",
+      "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data:; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'",
   }),
   loader: async () => {
     const release = await getLatestRelease()

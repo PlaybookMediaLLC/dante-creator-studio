@@ -69,7 +69,7 @@ flowchart LR
 
 | Phase | Horizon | Focus | Unlock / Inflection Point |
 | :--- | :--- | :--- | :--- |
-| **v2.0 Launch** | Now → Month 2 | Ship core backlog (`#22`–`#37`) + **Pillar 06 Phases A–D (`#93`–`#106`)**: Table Read, Pronunciations, Rehearsal Studio, Audio-Informed Runtime Budgeting, Voiceover Studio (`-16 LUFS` WAV/M4A + FCPXML v1.10), Multi-Speaker Q&A, Batch ZIP64, and ADR-001/ADR-002. | Viral demo: *"Hear & rehearse your script offline, shoot with Smart Retake, drop raw footage + mastered `.FCPXML` → 90% rough cut in 2 seconds."* |
+| **v2.0 Launch** | Now → Month 2 | Ship core backlog (`#22`–`#37`) + **Pillar 06 Phases A–D (`#93`–`#106`)**: Table Read, Pronunciations, Rehearsal Studio, Audio-Informed Runtime Budgeting, Voiceover Studio (`-16 LUFS` WAV/M4A + FCPXML v1.10), Multi-Speaker Q&A, Batch ZIP64, and ADR-014/ADR-015. | Viral demo: *"Hear & rehearse your script offline, shoot with Smart Retake, drop raw footage + mastered `.FCPXML` → 90% rough cut in 2 seconds."* |
 | **v2.5 Bridge** | Month 3–4 | **Pillar 2** (Native Resolve / Premiere / FCP plugins) + **Pillar 5** (Elgato/DJI/Stream Deck co-marketing + StoreKit 2 Pro tier) | Daily workflow lock-in for high-output YouTubers and freelance editors. |
 | **v3.0 Capture** | Month 5–7 | **Pillar 1** (Native macOS Studio Recorder with synced 4K camera + screen + instant rough-cut MP4 export) | Replaces Loom + Screen Studio + standalone teleprompter in one native Mac app. |
 | **v3.5 Teams** | Month 8–10 | **Pillar 3** (Dante Studio Cloud workspaces, Client Approvals, Internet WebRTC Remote Producer) | High-LTV B2B/Agency MRR (`$49–$199/mo` team plans, low churn). |

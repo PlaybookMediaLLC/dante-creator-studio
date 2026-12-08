@@ -60,8 +60,8 @@ jobs:
 
       - name: Run Python AST lint & typecheck (ruff + mypy)
         run: |
-          ruff check tooling/guardrails tooling/agent-evals scripts tests/test_golden_path_protection.py tests/test_agent_evals.py
-          mypy tooling/guardrails/context.py tooling/guardrails/registry.py tooling/guardrails/static_guardrails.py tooling/agent-evals/runner.py
+          ruff check .
+          mypy tooling/guardrails tooling/agent-evals/runner.py verification/smt/verify_policies_and_timelines.py
 
       - name: Run fast static safety, concurrency, security & hygiene guardrails
         run: |
@@ -81,23 +81,37 @@ jobs:
           BASE_REF: origin/${{ github.event.pull_request.base.ref }}
         run: |
           python3 -B tooling/guardrails/cli.py impact --base-ref "$BASE_REF" --github-output "$GITHUB_OUTPUT"
-          # Execute verification_integrity.py from trusted $BASE_REF (ADR-012) when available so a PR cannot self-disable anti-tamper checks.
+          # Execute diff & hygiene anti-tamper checks from trusted $BASE_REF (ADR-012) with `-P` safe-path isolation
+          # so a PR cannot shadow PYTHONPATH via CWD or self-disable anti-tamper checks, while CODEOWNERS governs
+          # intentional AGENTS.md + hash rotations checked by PR-head integrity below.
           BASE_GUARD_DIR="$RUNNER_TEMP/base-guardrails"
           rm -rf "$BASE_GUARD_DIR"
           mkdir -p "$BASE_GUARD_DIR"
           if git cat-file -e "$BASE_REF:tooling/guardrails/verification_integrity.py" 2>/dev/null; then
             git archive "$BASE_REF" tooling/guardrails | tar -x -C "$BASE_GUARD_DIR"
-            PYTHONPATH="$BASE_GUARD_DIR" python3 -B -c "import sys; from pathlib import Path; from tooling.guardrails.verification_integrity import run_verification_integrity; out = run_verification_integrity(Path('.').resolve(), base_ref=sys.argv[1]); print(out.summary); [print('ERROR:', e) for e in out.errors]; sys.exit(0 if out.passed else 1)" "$BASE_REF"
+            BASE_GUARD_DIR="$BASE_GUARD_DIR" PYTHONPATH="$BASE_GUARD_DIR" python3 -P -B -c "
+          import os, sys
+          from pathlib import Path
+          import tooling.guardrails.verification_integrity as vi
+          base_dir = Path(os.environ['BASE_GUARD_DIR']).resolve()
+          assert Path(vi.__file__).resolve().is_relative_to(base_dir), f'Expected base module under {base_dir}, got {vi.__file__}'
+          repo = Path('.').resolve()
+          errs = vi.check_static_test_and_workflow_hygiene(repo) + vi.check_diff_against_base(repo, sys.argv[1])
+          print(f'Base-ref integrity ({sys.argv[1]}): {len(errs)} violation(s)')
+          for e in errs:
+              print('ERROR:', e)
+          sys.exit(0 if not errs else 1)
+          " "$BASE_REF"
           fi
-          # Also run PR head integrity checks so newly tightened rules are verified immediately.
+          # Also run PR head integrity checks so newly tightened rules and AGENTS.md SHA-256 are verified immediately.
           python3 -B tooling/guardrails/cli.py integrity --base-ref "$BASE_REF"
-
-      - name: Run TLA+ TLC formal verification (valid + deliberate counterexample models)
-        run: python3 -B tooling/guardrails/cli.py formal --download-tlc --require-tlc
 
       - name: Install web dependencies
         working-directory: web
         run: npm ci
+
+      - name: Run TLA+ TLC formal verification (valid + deliberate counterexample models)
+        run: python3 -B tooling/guardrails/cli.py formal --download-tlc --require-tlc
 
       - name: Web typecheck, unit tests & query/ReDoS performance suite
         working-directory: web

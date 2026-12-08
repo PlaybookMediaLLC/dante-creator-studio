@@ -525,7 +525,7 @@ class PRVideoEvidenceValidatorTests(unittest.TestCase):
                 return _FakeFloatArray([v * scalar for v in self.vals], dtype="float64")
 
             def __add__(self, other: "_FakeFloatArray"):
-                return _FakeFloatArray([a + b for a, b in zip(self.vals, other.vals)], dtype="float64")
+                return _FakeFloatArray([a + b for a, b in zip(self.vals, other.vals, strict=True)], dtype="float64")
 
             def astype(self, dtype: str, copy: bool = False):
                 return _FakeFloatArray(list(self.vals), dtype=dtype)
@@ -623,8 +623,8 @@ class PRVideoEvidenceValidatorTests(unittest.TestCase):
                         def __exit__(self, *args):
                             return False
 
-                    def _fake_urlopen(req, timeout=60):
-                        sent_body.update(json.loads(req.data.decode("utf-8")))
+                    def _fake_urlopen(req, timeout=60, _sent=sent_body):
+                        _sent.update(json.loads(req.data.decode("utf-8")))
                         return _FakeResp(b"RIFF")
 
                     with mock.patch.object(tts.urllib.request, "urlopen", side_effect=_fake_urlopen):

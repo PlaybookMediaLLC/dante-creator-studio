@@ -5,22 +5,44 @@ import { parseAllowedGitHubDownloadUrl, readBoundedText } from './urlPolicy'
 
 const SEMVER_TAG_RE = /^v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/
 
-const GitHubAssetSchema = z.object({
-  name: z.string().optional(),
-  browser_download_url: z.string().optional(),
-  size: z.number().finite().nonnegative().optional(),
-})
+interface GitHubAssetPayload {
+  name?: string
+  browser_download_url?: string
+  size?: number
+}
 
-const GitHubReleaseSchema = z.object({
-  tag_name: z
-    .string()
-    .transform((s) => s.trim())
-    .refine((s) => SEMVER_TAG_RE.test(s), 'Invalid semver tag_name'),
-  html_url: z.string().optional(),
-  assets: z.array(GitHubAssetSchema).optional(),
-})
+interface GitHubReleaseResponse {
+  tag_name?: string
+  html_url?: string
+  assets?: GitHubAssetPayload[]
+}
 
-type GitHubReleaseResponse = z.infer<typeof GitHubReleaseSchema>
+let cachedReleaseSchema: z.ZodType<GitHubReleaseResponse> | null = null
+
+/**
+ * Lazily constructs the Zod schema on the server so module evaluation has zero top-level
+ * side effects and Vite tree-shakes `zod` (~76 KB + `Function('')` eval probe) out of
+ * the browser bundle.
+ */
+function getGitHubReleaseSchema(): z.ZodType<GitHubReleaseResponse> {
+  if (!cachedReleaseSchema) {
+    const assetSchema = z.object({
+      name: z.string().optional(),
+      browser_download_url: z.string().optional(),
+      size: z.number().finite().nonnegative().optional(),
+    })
+    cachedReleaseSchema = z.object({
+      tag_name: z
+        .string()
+        .max(64)
+        .transform((s) => s.trim())
+        .refine((s) => SEMVER_TAG_RE.test(s), 'Invalid semver tag_name'),
+      html_url: z.string().optional(),
+      assets: z.array(assetSchema).optional(),
+    })
+  }
+  return cachedReleaseSchema
+}
 
 const SUCCESS_CACHE_TTL_MS = 10 * 60 * 1000
 const FAILURE_BACKOFF_TTL_MS = 60 * 1000
@@ -80,10 +102,6 @@ export function mapGitHubRelease(payload: Partial<GitHubReleaseResponse>): Relea
   }
 }
 
-function isValidReleasePayload(payload: unknown): payload is GitHubReleaseResponse {
-  return GitHubReleaseSchema.safeParse(payload).success
-}
-
 export async function fetchLatestRelease(
   fetchImpl: typeof fetch = fetch,
 ): Promise<ReleaseInfo> {
@@ -140,15 +158,16 @@ export async function fetchLatestRelease(
         }
         return staleValue
       }
-      const parsed: unknown = JSON.parse(rawText)
-      if (!isValidReleasePayload(parsed)) {
+      const parsedJson: unknown = JSON.parse(rawText)
+      const validated = getGitHubReleaseSchema().safeParse(parsedJson)
+      if (!validated.success) {
         cachedRelease = {
           value: staleValue,
           expiresAt: Date.now() + FAILURE_BACKOFF_TTL_MS,
         }
         return staleValue
       }
-      const mapped = mapGitHubRelease(parsed)
+      const mapped = mapGitHubRelease(validated.data)
       cachedRelease = {
         value: mapped,
         expiresAt: Date.now() + SUCCESS_CACHE_TTL_MS,

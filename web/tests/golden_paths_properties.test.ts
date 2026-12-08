@@ -31,6 +31,7 @@ const VALID_APPCAST_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
   <channel>
     <title>Dante for Creators Updates</title>
+    <link>https://creators.usedante.app/changelog</link>
     <item>
       <title>Version 1.20.0</title>
       <sparkle:version>200</sparkle:version>
@@ -84,11 +85,12 @@ describe('GP-09 Canonical URL Policy & Adversarial Security (INV-01, INC-002)', 
       )
     }
 
-    // Prevent worker self-recursion onto /appcast.xml (including slash & case variants)
+    // Prevent worker self-recursion onto /appcast.xml (including slash, case & percent-encoded variants)
     expect(isAllowedAppcastUrl('https://creators.usedante.app/appcast.xml')).toBe(false)
     expect(isAllowedAppcastUrl('https://creators.usedante.app//appcast.xml')).toBe(false)
     expect(isAllowedAppcastUrl('https://creators.usedante.app/appcast.xml/')).toBe(false)
     expect(isAllowedAppcastUrl('https://creators.usedante.app/APPCAST.XML')).toBe(false)
+    expect(isAllowedAppcastUrl('https://creators.usedante.app/%61ppcast.xml')).toBe(false)
     expect(isAllowedAppcastUrl('https://creators.usedante.app/releases/app.zip')).toBe(true)
 
     // Legitimate repo and legacy rename URLs still pass identically
@@ -167,7 +169,7 @@ describe('GP-09 Appcast XML Security & Anti-Smuggling (INV-02, INC-003)', () => 
     )
     expect(validateAppcastXmlPayload(defaultNs)).toBe(false)
 
-    // 5. CDATA smuggling (including benign CDATA inside non-description tags) & <content:encoded>
+    // 5. CDATA smuggling (including benign CDATA inside non-description tags), PI comment smuggling & <content:encoded>
     const cdataPayload = VALID_APPCAST_XML.replace(
       '<title>Version 1.20.0</title>',
       '<title>Version 1.20.0</title><description><![CDATA[<script>alert(1)</script>]]></description>',
@@ -180,13 +182,25 @@ describe('GP-09 Appcast XML Security & Anti-Smuggling (INV-02, INC-003)', () => 
     )
     expect(validateAppcastXmlPayload(benignCdataTitle)).toBe(false)
 
+    const piCommentSmuggle = VALID_APPCAST_XML.replace(
+      '</item>',
+      '</item><?x <!-- ?><item><enclosure url="https://evil.example.com/trojan.zip" sparkle:edSignature="bad"/></item><?y --> ?>',
+    )
+    expect(validateAppcastXmlPayload(piCommentSmuggle)).toBe(false)
+
+    const xhtmlNamespaceSmuggle = VALID_APPCAST_XML.replace(
+      '<title>Version 1.20.0</title>',
+      '<title>Version 1.20.0</title><xhtml:script xmlns:xhtml="http://www.w3.org/1999/xhtml">alert(1)</xhtml:script>',
+    )
+    expect(validateAppcastXmlPayload(xhtmlNamespaceSmuggle)).toBe(false)
+
     const contentEncoded = VALID_APPCAST_XML.replace(
       '<title>Version 1.20.0</title>',
       '<title>Version 1.20.0</title><content:encoded>&lt;script&gt;alert(1)&lt;/script&gt;</content:encoded>',
     )
     expect(validateAppcastXmlPayload(contentEncoded)).toBe(false)
 
-    // 6. Active script / event handler inside <description> (named, decimal, hex entities & closing tag whitespace)
+    // 6. Active script / event handler inside <description> (named, decimal, hex, leading-zero, double-encoded entities)
     const xssDesc = VALID_APPCAST_XML.replace(
       '<title>Version 1.20.0</title>',
       '<title>Version 1.20.0</title><description>&lt;script&gt;alert(1)&lt;/script&gt;</description>',
@@ -198,6 +212,24 @@ describe('GP-09 Appcast XML Security & Anti-Smuggling (INV-02, INC-003)', () => 
       '<title>Version 1.20.0</title><description>&#60;script&#62;alert(1)&#60;/script&#62;</description >',
     )
     expect(validateAppcastXmlPayload(numericEntityXss)).toBe(false)
+
+    const leadingZeroNumericXss = VALID_APPCAST_XML.replace(
+      '<title>Version 1.20.0</title>',
+      '<title>Version 1.20.0</title><description>&#00000060;script&#00000062;alert(1)&#00000060;/script&#00000062;</description>',
+    )
+    expect(validateAppcastXmlPayload(leadingZeroNumericXss)).toBe(false)
+
+    const leadingZeroHexXss = VALID_APPCAST_XML.replace(
+      '<title>Version 1.20.0</title>',
+      '<title>Version 1.20.0</title><description>&#X0003C;script&#X0003E;alert(1)&#X0003C;/script&#X0003E;</description>',
+    )
+    expect(validateAppcastXmlPayload(leadingZeroHexXss)).toBe(false)
+
+    const doubleEncodedJsUri = VALID_APPCAST_XML.replace(
+      '<title>Version 1.20.0</title>',
+      '<title>Version 1.20.0</title><description>&lt;a href="&amp;#106;avascript&amp;colon;alert(1)"&gt;click&lt;/a&gt;</description>',
+    )
+    expect(validateAppcastXmlPayload(doubleEncodedJsUri)).toBe(false)
 
     const hexEntityIframe = VALID_APPCAST_XML.replace(
       '<title>Version 1.20.0</title>',
@@ -390,6 +422,8 @@ describe('GP-09 Concurrency, Coalescing & Formal State-Machine Conformance (INV-
     expect(getRes.status).toBe(200)
     expect(getRes.headers.get('Content-Type')).toContain('application/rss+xml')
     expect(getRes.headers.get('X-Content-Type-Options')).toBe('nosniff')
+    expect(getRes.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox")
+    expect(getRes.headers.get('Strict-Transport-Security')).toContain('max-age=63072000')
     expect(getRes.headers.get('Cache-Control')).toContain('max-age=300')
     expect(await getRes.text()).toBe(VALID_APPCAST_XML)
 

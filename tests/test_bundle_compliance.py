@@ -396,6 +396,59 @@ class BundleComplianceTests(unittest.TestCase):
         )
         self.assertEqual(res_bad_arg.returncode, 2)
 
+    def test_darwin_require_signed_entitlements_fail_closed_and_unsigned_no_warnings(self) -> None:
+        app = _make_macos_bundle(self.root / "darwin_signed", privacy_plist=self.macos_privacy)
+
+        # Without --require-signed on darwin, unsigned test bundles emit zero spurious warnings.
+        with mock.patch.object(vbc.sys, "platform", "darwin"):
+            res_unsigned = vbc.verify_bundle(app, platform="macos", require_signed=False)
+            self.assertTrue(res_unsigned.passed, res_unsigned.errors)
+            self.assertEqual(res_unsigned.warnings, [])
+            self.assertNotIn("embedded_codesign_entitlements", res_unsigned.checks_run)
+
+        # With --require-signed on darwin, missing/empty codesign entitlements MUST fail closed.
+        empty_proc = mock.Mock(returncode=1, stdout=b"", stderr=b"code object is not signed")
+        with (
+            mock.patch.object(vbc.sys, "platform", "darwin"),
+            mock.patch.object(vbc.shutil, "which", return_value="/usr/bin/codesign"),
+            mock.patch.object(vbc.subprocess, "run", return_value=empty_proc),
+        ):
+            res_missing_sig = vbc.verify_bundle(app, platform="macos", require_signed=True)
+            self.assertFalse(res_missing_sig.passed)
+            self.assertIn("embedded_codesign_entitlements", res_missing_sig.checks_run)
+            self.assertTrue(any("--require-signed" in e for e in res_missing_sig.errors), res_missing_sig.errors)
+
+        # With --require-signed on darwin, forbidden embedded entitlement or missing app-sandbox fails closed.
+        bad_plist = plistlib.dumps(
+            {
+                "com.apple.security.app-sandbox": False,
+                "com.apple.security.cs.allow-jit": True,
+            }
+        )
+        bad_proc = mock.Mock(returncode=0, stdout=bad_plist, stderr=b"")
+        with (
+            mock.patch.object(vbc.sys, "platform", "darwin"),
+            mock.patch.object(vbc.shutil, "which", return_value="/usr/bin/codesign"),
+            mock.patch.object(vbc.subprocess, "run", return_value=bad_proc),
+        ):
+            res_bad_sig = vbc.verify_bundle(app, platform="macos", require_signed=True)
+            self.assertFalse(res_bad_sig.passed)
+            joined = "\n".join(res_bad_sig.errors)
+            self.assertIn("com.apple.security.cs.allow-jit", joined)
+            self.assertIn("com.apple.security.app-sandbox", joined)
+
+        # Clean signed entitlements plist passes with zero warnings.
+        good_plist = plistlib.dumps({"com.apple.security.app-sandbox": True})
+        good_proc = mock.Mock(returncode=0, stdout=good_plist, stderr=b"")
+        with (
+            mock.patch.object(vbc.sys, "platform", "darwin"),
+            mock.patch.object(vbc.shutil, "which", return_value="/usr/bin/codesign"),
+            mock.patch.object(vbc.subprocess, "run", return_value=good_proc),
+        ):
+            res_good_sig = vbc.verify_bundle(app, platform="macos", require_signed=True)
+            self.assertTrue(res_good_sig.passed, res_good_sig.errors)
+            self.assertEqual(res_good_sig.warnings, [])
+
 
 if __name__ == "__main__":
     unittest.main()

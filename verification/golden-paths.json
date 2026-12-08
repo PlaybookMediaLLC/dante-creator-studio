@@ -238,7 +238,8 @@
       ],
       "invariants": ["INV-01", "INV-09", "INV-14"],
       "specifications": [
-        "docs/adr/ADR-007-persistence-and-migration-integrity.md"
+        "docs/adr/ADR-007-persistence-and-migration-integrity.md",
+        "verification/specs/tla/LocalFileSync.tla"
       ],
       "tests": {
         "unit": [
@@ -265,7 +266,7 @@
       "performance_requirements": [
         "Linked files capped at 4 MiB; web article import capped at 4 MiB / 20s / 60k DOM nodes / 400 KiB script output"
       ],
-      "adrs": ["ADR-004", "ADR-007", "ADR-008"],
+      "adrs": ["ADR-004", "ADR-006", "ADR-007", "ADR-008"],
       "required_ci_checks": [
         "Static Safety, Unit, Query-Perf & Bundle Budgets",
         "macOS & iOS Build + Unit Tests + Speech Benchmark"
@@ -547,7 +548,8 @@
       ],
       "invariants": ["INV-11", "INV-14"],
       "specifications": [
-        "docs/adr/ADR-007-persistence-and-migration-integrity.md"
+        "docs/adr/ADR-007-persistence-and-migration-integrity.md",
+        "verification/specs/tla/TakePersistenceCrashSafety.tla"
       ],
       "tests": {
         "unit": [
@@ -572,7 +574,7 @@
       "performance_requirements": [
         "500 retained takes max; fast linear export generation verified in PerformanceAndQueryGuardrailTests"
       ],
-      "adrs": ["ADR-007", "ADR-010"],
+      "adrs": ["ADR-006", "ADR-007", "ADR-010"],
       "required_ci_checks": [
         "Static Safety, Unit, Query-Perf & Bundle Budgets",
         "macOS & iOS Build + Unit Tests + Speech Benchmark"
@@ -588,12 +590,14 @@
       "entry_points": [
         "scripts/verify_synthesis_catalog_sync.py",
         "ModelDownloadManager.download",
-        "SpeechModelCatalog.load"
+        "SpeechModelCatalog.load",
+        "SpeechResourceArbiter.acquire"
       ],
       "canonical_implementation": [
         "scripts/verify_synthesis_catalog_sync.py",
         "Textream/Textream/Resources/SpeechModelCatalog.json",
         "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Resources/SynthesisModelCatalog.json",
+        "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Core/SpeechResourceArbiter.swift",
         "Textream/Textream/SpeechModelCatalog.swift",
         "Textream/Textream/ModelDownloadManager.swift",
         "Textream/Textream/ModelRepositoryStore.swift"
@@ -603,6 +607,7 @@
         "Textream/Textream/Resources/SpeechModelCatalog.json",
         "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Resources/SynthesisModelCatalog.json",
         "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Resources/FluidAudio-Licenses.txt",
+        "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Core/SpeechResourceArbiter.swift",
         "Textream/Vendor/DanteSynthesisKit/Package.swift",
         "Textream/Vendor/DanteSynthesisKit/Package@swift-6.2.swift",
         "Textream/Textream/SpeechModelCatalog.swift",
@@ -618,9 +623,11 @@
         "SynthesisModelCatalog.json",
         "Application Support/Models/"
       ],
-      "invariants": ["INV-13"],
+      "invariants": ["INV-13", "INV-14"],
       "specifications": [
-        "docs/adr/ADR-013-safe-dependency-and-catalog-management.md"
+        "docs/adr/ADR-013-safe-dependency-and-catalog-management.md",
+        "verification/specs/tla/SpeechResourceArbiter.tla",
+        "verification/specs/tla/ModelDownloadLifecycle.tla"
       ],
       "tests": {
         "unit": [
@@ -645,7 +652,7 @@
       "performance_requirements": [
         "Catalog validation completes in < 100 ms"
       ],
-      "adrs": ["ADR-011", "ADR-013"],
+      "adrs": ["ADR-006", "ADR-011", "ADR-013", "ADR-014", "ADR-015"],
       "required_ci_checks": [
         "Static Safety, Unit, Query-Perf & Bundle Budgets",
         "macOS Unit Tests, App Store Archive & Intel Build"

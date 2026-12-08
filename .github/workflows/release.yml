@@ -22,6 +22,7 @@ jobs:
     name: Plan Release Version & Build Number
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # semantic-release --dry-run runs `git push --dry-run` to verify push credentials.
     permissions:
       contents: write
     outputs:

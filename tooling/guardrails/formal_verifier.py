@@ -231,6 +231,8 @@ def _run_appcast_trace_validation(
     repo_root: Path,
     jar_path: Path,
     trace_cfg: dict[str, Any],
+    *,
+    require_tlc: bool = False,
 ) -> tuple[dict[str, Any], list[str]]:
     """Capture a real runtime trace from `web/src/server/appcast.ts` and validate it with TLC."""
     errors: list[str] = []
@@ -243,32 +245,57 @@ def _run_appcast_trace_validation(
     events: list[dict[str, Any]] = []
     trace_source = "fallback_canonical"
     web_dir = repo_root / "web"
+    web_has_node_modules = (web_dir / "node_modules").is_dir() and bool(shutil.which("npm"))
     with tempfile.TemporaryDirectory(prefix="dante-tla-trace-") as tmp:
         tmp_path = Path(tmp)
         trace_json_path = tmp_path / "appcast_trace.json"
-        if (web_dir / "node_modules").is_dir() and shutil.which("npm"):
+        if web_has_node_modules:
             env = os.environ.copy()
             env["DANTE_APPCAST_TRACE_OUT"] = str(trace_json_path)
-            proc = subprocess.run(
-                ["npm", "--prefix", str(web_dir), "run", "test", "--", "tests/golden_paths_properties.test.ts"],
-                cwd=str(repo_root),
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=90,
+            try:
+                proc = subprocess.run(
+                    ["npm", "--prefix", str(web_dir), "run", "test", "--", "tests/golden_paths_properties.test.ts"],
+                    cwd=str(repo_root),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=90,
+                )
+            except subprocess.TimeoutExpired:
+                errors.append("[ADR-006] Live appcast trace capture via Vitest timed out after 90s.")
+                return {"id": trace_cfg.get("id", "TRACE-APPCAST-CACHE"), "passed": False, "trace_source": "failed", "events_validated": 0, "distinct_states": 0}, errors
+
+            if proc.returncode != 0:
+                tail = "\n".join(((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()[-15:])
+                errors.append(
+                    f"[ADR-006] Live appcast trace emitter Vitest run failed (rc={proc.returncode}); refusing fallback:\n{tail}"
+                )
+                return {"id": trace_cfg.get("id", "TRACE-APPCAST-CACHE"), "passed": False, "trace_source": "failed", "events_validated": 0, "distinct_states": 0}, errors
+
+            if not trace_json_path.is_file():
+                errors.append("[ADR-006] Vitest succeeded but did not emit `DANTE_APPCAST_TRACE_OUT` trace JSON; refusing fallback.")
+                return {"id": trace_cfg.get("id", "TRACE-APPCAST-CACHE"), "passed": False, "trace_source": "failed", "events_validated": 0, "distinct_states": 0}, errors
+
+            try:
+                loaded = json.loads(trace_json_path.read_text(encoding="utf-8"))
+                if not isinstance(loaded, list) or not loaded:
+                    errors.append("[ADR-006] Emitted appcast runtime trace JSON was empty or non-list; refusing fallback.")
+                    return {"id": trace_cfg.get("id", "TRACE-APPCAST-CACHE"), "passed": False, "trace_source": "failed", "events_validated": 0, "distinct_states": 0}, errors
+                events = loaded
+                trace_source = "live_appcast_runtime"
+            except (OSError, json.JSONDecodeError) as exc:
+                errors.append(f"[ADR-006] Failed parsing emitted appcast trace JSON: {exc}")
+                return {"id": trace_cfg.get("id", "TRACE-APPCAST-CACHE"), "passed": False, "trace_source": "failed", "events_validated": 0, "distinct_states": 0}, errors
+        elif require_tlc and (web_dir / "package.json").is_file():
+            errors.append(
+                "[ADR-006] `--require-tlc` requires live runtime trace validation from `web/src/server/appcast.ts`, "
+                "but `web/node_modules` or `npm` is missing. Run `npm --prefix web ci` before `cli.py formal --require-tlc`."
             )
-            if proc.returncode == 0 and trace_json_path.is_file():
-                try:
-                    loaded = json.loads(trace_json_path.read_text(encoding="utf-8"))
-                    if isinstance(loaded, list) and loaded:
-                        events = loaded
-                        trace_source = "live_appcast_runtime"
-                except (OSError, json.JSONDecodeError) as exc:
-                    errors.append(f"[ADR-006] Failed parsing emitted appcast trace JSON: {exc}")
+            return {"id": trace_cfg.get("id", "TRACE-APPCAST-CACHE"), "passed": False, "trace_source": "missing_web_deps", "events_validated": 0, "distinct_states": 0}, errors
 
         if not events:
-            # Canonical valid sequence fallback ONLY when web/node_modules is unavailable (e.g. minimal sandbox)
+            # Canonical valid sequence fallback ONLY in non-strict local mode without web/node_modules
             events = [
                 {"action": "StartUpstreamFetch", "cacheState": "empty", "cacheValidated": False, "backoffActive": False, "inflightCount": 1},
                 {"action": "CoalesceInflight", "cacheState": "empty", "cacheValidated": False, "backoffActive": False, "inflightCount": 1},
@@ -551,7 +578,9 @@ def run_formal_verification(
             )
 
         if isinstance(spec_map.get("trace_validation"), dict) and only_spec_ids is None:
-            trace_result, trace_errs = _run_appcast_trace_validation(repo_root, jar_path, spec_map["trace_validation"])
+            trace_result, trace_errs = _run_appcast_trace_validation(
+                repo_root, jar_path, spec_map["trace_validation"], require_tlc=require_tlc
+            )
             errors.extend(trace_errs)
 
     return CheckOutcome(

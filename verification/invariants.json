@@ -155,9 +155,9 @@
       "id": "INV-09",
       "title": "Linked Local File Single-Watcher, No Remote Write-Back (S-6) & POSIX Safety",
       "statement": "At most one file watcher is active (`activeWatcherCount <= 1`), remote CloudKit/LAN merges NEVER auto-write back to local linked files (`S-6`), and linked file reads/writes reject symlinks/FIFOs with `O_NOFOLLOW | O_NONBLOCK` and `0o600` sidecar permissions.",
-      "enforcement_layers": ["domain", "persistence"],
+      "enforcement_layers": ["domain", "persistence", "formal_tla"],
       "golden_paths": ["GP-03"],
-      "formal_spec_ref": null,
+      "formal_spec_ref": "SPEC-LOCAL-FILE-SYNC",
       "positive_verification": [
         "Textream/TextreamTests/LocalFileSyncTests.swift",
         "Textream/TextreamiOSTests/LocalFileSyncIOSTests.swift"
@@ -190,9 +190,9 @@
       "id": "INV-11",
       "title": "Crash-Safe Take Persistence Ordering, Symlink Rejection & Valid NLE Exports",
       "statement": "Take saves write sidecar atomically before `index.json` (deletes reverse order), reject symlinks and >16 MiB indices, guard future schema versions read-only, and export valid SRT/VTT/FCPXML/EDL/CSV/Premiere JSON free of CSV formula injection.",
-      "enforcement_layers": ["persistence", "domain"],
+      "enforcement_layers": ["persistence", "domain", "formal_tla"],
       "golden_paths": ["GP-07"],
-      "formal_spec_ref": null,
+      "formal_spec_ref": "SPEC-TAKE-PERSISTENCE",
       "positive_verification": [
         "Textream/TextreamTests/TakeExportTests.swift",
         "Textream/TextreamTests/RoughCutBuilderTests.swift",
@@ -227,9 +227,9 @@
       "id": "INV-13",
       "title": "Zero-GPL Copyleft Exclusion & Immutable Model/Synthesis SHA Pinning",
       "statement": "All local speech and synthesis model catalogs MUST pin 40-char commit SHAs and 64-char SHA-256 digests, exclude banned repos and copyleft GPL assets (`LuxTtsG2pResources`, `*luxtts*`, `*espeak*`), and stay in lockstep with active (non-comment) `Package.swift` manifests.",
-      "enforcement_layers": ["static_analysis", "release_script", "ci"],
+      "enforcement_layers": ["static_analysis", "release_script", "ci", "formal_tla"],
       "golden_paths": ["GP-08", "GP-11"],
-      "formal_spec_ref": null,
+      "formal_spec_ref": "SPEC-MODEL-DOWNLOAD",
       "positive_verification": [
         "tests/test_synthesis_catalog_sync.py",
         "tests/test_bundle_compliance.py",
@@ -247,7 +247,7 @@
       "title": "Swift 6 Concurrency Safety, #if DEBUG Flag Isolation & Shared Purity",
       "statement": "Production Swift code MUST respect `budgets.json` ratchets (zero `try!`, zero `DispatchQueue.main.sync`, no increase in `@unchecked Sendable`/`fatalError`), guard all debug/preview launch flags inside `#if DEBUG`, keep `Shared/` free of unguarded `AppKit`/`UIKit` imports, and keep decomposed Studio files <= 1,000 lines.",
       "enforcement_layers": ["static_analysis", "ci"],
-      "golden_paths": ["GP-01", "GP-02", "GP-06", "GP-12"],
+      "golden_paths": ["GP-01", "GP-02", "GP-06", "GP-08", "GP-12"],
       "formal_spec_ref": null,
       "positive_verification": [
         "tests/test_guardrails.py",

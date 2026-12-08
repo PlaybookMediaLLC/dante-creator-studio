@@ -14,6 +14,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -164,7 +165,7 @@ def _prepare_isolated_sandbox(repo_root: Path, sandbox: Path, *, copy_textream: 
             dst = web_dst / item.name
             if item.name == "node_modules":
                 os.symlink(item.resolve(), dst)
-            elif item.name == "dist":
+            elif item.name in {"dist", ".wrangler", ".stryker-tmp", "reports", "coverage"}:
                 continue
             elif item.is_dir():
                 shutil.copytree(item, dst, symlinks=True)
@@ -172,8 +173,14 @@ def _prepare_isolated_sandbox(repo_root: Path, sandbox: Path, *, copy_textream: 
                 shutil.copy2(item, dst)
 
 
-def _is_compile_or_syntax_error(output: str) -> bool:
-    return any(tok in output for tok in ("SyntaxError:", "IndentationError:", "Transform failed with"))
+def _is_compile_or_syntax_error(output: str, *, is_python: bool = False) -> bool:
+    if is_python:
+        # Python mutant syntax is verified directly via ast.parse() before running tests;
+        # only treat unindented top-level Python IndentationError/SyntaxError tracebacks (outside AssertionError) as compile errors.
+        if "AssertionError:" in output:
+            return False
+        return bool(re.search(r"^(?:SyntaxError|IndentationError|TabError):", output, re.MULTILINE))
+    return "Transform failed with" in output
 
 
 def _run_module_mutants_worker(
@@ -248,29 +255,37 @@ def _run_module_mutants_worker(
             m_start = time.perf_counter()
             timed_out = False
             compile_error = False
-            try:
-                target_path.write_text(mutated, encoding="utf-8")
+            is_py_target = target_path.suffix == ".py"
+            if is_py_target:
                 try:
-                    proc = subprocess.run(
-                        cmd,
-                        cwd=str(sandbox),
-                        env=env,
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                        timeout=120,
-                    )
-                    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
-                    if proc.returncode != 0 and _is_compile_or_syntax_error(combined):
-                        compile_error = True
-                        killed = False
-                    else:
-                        killed = proc.returncode != 0
-                except subprocess.TimeoutExpired:
-                    killed = True
-                    timed_out = True
-            finally:
-                target_path.write_text(original, encoding="utf-8")
+                    ast.parse(mutated)
+                except SyntaxError:
+                    compile_error = True
+            killed = False
+            if not compile_error:
+                try:
+                    target_path.write_text(mutated, encoding="utf-8")
+                    try:
+                        proc = subprocess.run(
+                            cmd,
+                            cwd=str(sandbox),
+                            env=env,
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                            timeout=120,
+                        )
+                        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+                        if proc.returncode != 0 and _is_compile_or_syntax_error(combined, is_python=is_py_target):
+                            compile_error = True
+                            killed = False
+                        else:
+                            killed = proc.returncode != 0
+                    except subprocess.TimeoutExpired:
+                        killed = True
+                        timed_out = True
+                finally:
+                    target_path.write_text(original, encoding="utf-8")
 
             dur = round(time.perf_counter() - m_start, 2)
             if compile_error:
@@ -297,6 +312,9 @@ def _run_module_mutants_worker(
                 }
             )
     return errors, results, totals
+
+
+MIN_PYTHON_AST_MUTATION_SCORE_PERCENT = 60.0
 
 
 def run_mutation_testing(
@@ -385,7 +403,28 @@ def run_mutation_testing(
                     continue
                 target_path = sandbox / rel_file
                 if not target_path.is_file():
+                    errors.append(f"AST mutation target missing: `{rel_file}`.")
                     continue
+                # Verify clean baseline BEFORE injecting AST mutations (refuse false kills on broken baseline).
+                try:
+                    ast_base = subprocess.run(
+                        test_cmd,
+                        cwd=str(sandbox),
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=60,
+                    )
+                except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+                    errors.append(f"AST CLEAN BASELINE FAILED for `{rel_file}`: {exc}")
+                    continue
+                if ast_base.returncode != 0:
+                    errors.append(
+                        f"AST CLEAN BASELINE FAILED for `{rel_file}` (rc={ast_base.returncode}); refusing to score AST mutants."
+                    )
+                    continue
+
                 original = target_path.read_text(encoding="utf-8")
                 for ast_m in _generate_python_ast_mutants(original, rel_file, max_mutants=10):
                     ast_total += 1
@@ -400,7 +439,8 @@ def run_mutation_testing(
                             check=False,
                             timeout=60,
                         )
-                        killed = proc.returncode != 0
+                        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+                        killed = proc.returncode != 0 and not _is_compile_or_syntax_error(combined, is_python=True)
                     except subprocess.TimeoutExpired:
                         killed = True
                     finally:
@@ -409,12 +449,22 @@ def run_mutation_testing(
                         ast_killed += 1
                     else:
                         ast_survived.append({"id": ast_m["id"], "file": rel_file, "description": ast_m["description"]})
-        ast_score = round((ast_killed / ast_total) * 100.0, 2) if ast_total else 100.0
+        ast_score = round((ast_killed / ast_total) * 100.0, 2) if ast_total else 0.0
+        min_ast_req = float(cfg.get("minimum_ast_mutation_score_percent", MIN_PYTHON_AST_MUTATION_SCORE_PERCENT))
+        if ast_total == 0:
+            errors.append("Python AST mutation run generated 0 mutants.")
+        elif ast_score < min_ast_req:
+            errors.append(
+                f"Python AST mutation score {ast_score}% dropped below required minimum {min_ast_req}% "
+                f"({ast_killed}/{ast_total} killed)."
+            )
         ast_summary = {
             "total": ast_total,
             "killed": ast_killed,
             "survived": len(ast_survived),
             "score_percent": ast_score,
+            "min_score_percent": min_ast_req,
+            "passed": ast_total > 0 and ast_score >= min_ast_req,
             "surviving_details": ast_survived,
         }
 

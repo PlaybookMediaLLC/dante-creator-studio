@@ -22,6 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
+import re
 import subprocess
 from typing import Any
 
@@ -161,7 +162,7 @@ def required_specialist_domains(changed_files: list[str]) -> dict[str, set[str]]
     """Map high-risk changed file paths to required domain specialist reviewer tokens."""
     required: dict[str, set[str]] = {}
     for raw_path in changed_files:
-        norm = raw_path.strip().replace("\\", "/").lstrip("./")
+        norm = re.sub(r"^(?:\./)+", "", raw_path.strip().replace("\\", "/")).lstrip("/")
         if not norm:
             continue
         if (

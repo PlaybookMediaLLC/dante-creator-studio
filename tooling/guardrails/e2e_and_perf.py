@@ -111,7 +111,8 @@ class WorkerdPreviewServer:
         try:
             self._log_file.flush()
             self._log_file.seek(0)
-            return self._log_file.read().decode("utf-8", errors="replace")[-4000:]
+            raw: bytes = self._log_file.read()
+            return raw.decode("utf-8", errors="replace")[-4000:]
         except OSError:
             return ""
 

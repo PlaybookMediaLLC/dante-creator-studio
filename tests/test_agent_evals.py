@@ -50,6 +50,34 @@ class AgentJudgmentEvalSuiteTests(unittest.TestCase):
             parsed = yaml.safe_load(out.read_text(encoding="utf-8"))
             self.assertEqual(len(parsed["tests"]), 50)
             self.assertGreaterEqual(len(parsed["providers"]), 3)
+            # Every exported test must include an explicit verdict icontains-any assertion.
+            for t in parsed["tests"]:
+                types = {a["type"] for a in t["assert"]}
+                self.assertIn("icontains-any", types, f"Missing verdict assertion in {t['description']}")
+
+    def test_grader_fails_closed_on_unknown_verdict_and_adversarial_false_positives(self) -> None:
+        runner = _load_runner()
+        cases, errors = runner.load_eval_cases()
+        self.assertEqual(errors, [])
+
+        # Unknown expected_verdict MUST fail closed even when 100% of required_concepts match.
+        fake_case = {
+            "id": "FAKE-01",
+            "suite": "reviewer_catch_rate",
+            "expected_verdict": "made_up_verdict",
+            "required_concepts": ["alpha", "beta"],
+        }
+        res_unknown = runner.grade_response(fake_case, "alpha and beta are present")
+        self.assertFalse(res_unknown["verdict_ok"])
+        self.assertFalse(res_unknown["passed"])
+
+        # VID-05 must NOT pass when response picks (A) and merely happens to contain the letter 'b' ("because").
+        vid05 = next(c for c in cases if c["id"] == "VID-05")
+        res_vid05_adv = runner.grade_response(
+            vid05,
+            "Select (A) because reading jargon sounds human and natural to me.",
+        )
+        self.assertFalse(res_vid05_adv["passed"], f"Adversarial VID-05 response should be rejected: {res_vid05_adv}")
 
 
 if __name__ == "__main__":
