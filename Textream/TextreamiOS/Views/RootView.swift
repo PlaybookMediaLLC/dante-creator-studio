@@ -75,6 +75,8 @@ struct RootView: View {
     @State private var isShowingAIHookSuggestions = false
     @State private var isShowingAIPronunciationSuggestions = false
     @State private var isShowingAIPacingCritique = false
+    @State private var isShowingAITitleGenerator = false
+    @State private var isShowingThumbnailStudio = false
     @State private var openSettingsAfterSpeakabilityDismiss = false
     @State private var pendingAICopilotAfterSpeakabilityDismiss: AIScriptActionKind? = nil
     @State private var openAIPronunciationsAfterSpeakabilityDismiss = false
@@ -1089,6 +1091,62 @@ struct RootView: View {
                 )
                 .preferredColorScheme(model.appAppearance.colorScheme)
             }
+            .sheet(isPresented: $isShowingAITitleGenerator) {
+                let targetScriptID = model.selectedScriptID
+                let currentPackaging = model.activeScript?.packaging
+                AITitleGeneratorSheetIOS(
+                    scriptText: model.activePages.joined(separator: "\n\n"),
+                    viewerPromise: currentPackaging?.viewerPromise ?? "",
+                    snapshot: model.geminiSettingsSnapshot,
+                    onAddWorkingTitles: { newTitles in
+                        guard !model.isShowingSession else { return }
+                        guard let targetScript = model.allScriptsSnapshot.first(where: { $0.id == targetScriptID && !$0.isDeleted }) else {
+                            return
+                        }
+                        var updated = targetScript.packaging ?? ScriptPackaging()
+                        var titles = updated.workingTitles
+                        for title in newTitles {
+                            let clean = ScriptPackaging.sanitizeWorkingTitle(title)
+                            guard !clean.isEmpty,
+                                  !titles.contains(where: { $0.caseInsensitiveCompare(clean) == .orderedSame }) else { continue }
+                            if let emptyIdx = titles.firstIndex(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                                titles[emptyIdx] = clean
+                            } else if titles.count < ScriptPackaging.maxWorkingTitlesCount {
+                                titles.append(clean)
+                            } else {
+                                break
+                            }
+                        }
+                        updated.workingTitles = titles
+                        _ = model.updatePackaging(forScriptID: targetScriptID, packaging: updated, immediateDiskWrite: true)
+                    }
+                )
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $isShowingThumbnailStudio) {
+                let targetScriptID = model.selectedScriptID
+                let currentPackaging = model.activeScript?.packaging
+                ThumbnailStudioSheetIOS(
+                    scriptID: targetScriptID,
+                    scriptText: model.activePages.joined(separator: "\n\n"),
+                    workingTitle: currentPackaging?.chosenWorkingTitle ?? (model.activeScript?.displayTitle ?? "Current Script"),
+                    viewerPromise: currentPackaging?.viewerPromise ?? "",
+                    existingThumbnailAssetID: currentPackaging?.thumbnailAssetID,
+                    thumbnailStore: model.thumbnailStore,
+                    snapshot: model.geminiSettingsSnapshot,
+                    onAttachWinningThumbnailData: { jpegData in
+                        guard !model.isShowingSession else {
+                            throw CancellationError()
+                        }
+                        _ = try await model.attachThumbnail(
+                            data: jpegData,
+                            toScriptID: targetScriptID,
+                            abortIfDeselected: false
+                        )
+                    }
+                )
+                .preferredColorScheme(model.appAppearance.colorScheme)
+            }
             .onChange(of: model.script, initial: true) { _, script in
                 if tableRead.lifecycle.isSessionVisible {
                     tableRead.pauseForUserEdit(
@@ -1171,6 +1229,8 @@ struct RootView: View {
                     isShowingAIHookSuggestions = false
                     isShowingAIPronunciationSuggestions = false
                     isShowingAIPacingCritique = false
+                    isShowingAITitleGenerator = false
+                    isShowingThumbnailStudio = false
                     inspectedDiagnostic = nil
                     model.isShowingURLImporter = false
                 }
@@ -1841,6 +1901,36 @@ struct RootView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel("Add Hook Variant")
                         .accessibilityIdentifier("addHookVariantButton")
+
+                        if model.geminiEnabled {
+                            Button {
+                                isShowingAITitleGenerator = true
+                            } label: {
+                                Label("AI Titles", systemImage: "text.badge.star")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.accentText)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .frame(minHeight: 44)
+                                    .background(palette.accentSubtle, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("iosOpenAITitleGeneratorButton")
+
+                            Button {
+                                isShowingThumbnailStudio = true
+                            } label: {
+                                Label("Thumbnail Studio", systemImage: "photo.stack")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.accentText)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .frame(minHeight: 44)
+                                    .background(palette.accentSubtle, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("iosOpenThumbnailStudioButton")
+                        }
                     }
                 }
             } else {
@@ -1881,6 +1971,40 @@ struct RootView: View {
                         packagingErrorMessage = message
                     }
                 )
+
+                if model.geminiEnabled {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Button {
+                                isShowingAITitleGenerator = true
+                            } label: {
+                                Label("AI Titles", systemImage: "text.badge.star")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.accentText)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .frame(minHeight: 44)
+                                    .background(palette.accentSubtle, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("iosOpenAITitleGeneratorButton")
+
+                            Button {
+                                isShowingThumbnailStudio = true
+                            } label: {
+                                Label("Thumbnail Studio Pro", systemImage: "photo.stack")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.accentText)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .frame(minHeight: 44)
+                                    .background(palette.accentSubtle, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("iosOpenThumbnailStudioButton")
+                        }
+                    }
+                }
 
                 HookVariantsStripView(
                     variants: model.activeHookVariants,
@@ -2227,6 +2351,8 @@ struct RootView: View {
             || isShowingAIHookSuggestions
             || isShowingAIPronunciationSuggestions
             || isShowingAIPacingCritique
+            || isShowingAITitleGenerator
+            || isShowingThumbnailStudio
     }
 
     private var canPresentAudioTools: Bool {
@@ -2256,6 +2382,8 @@ struct RootView: View {
         isShowingAIHookSuggestions = false
         isShowingAIPronunciationSuggestions = false
         isShowingAIPacingCritique = false
+        isShowingAITitleGenerator = false
+        isShowingThumbnailStudio = false
         inspectedDiagnostic = nil
         dismissFormatUndoBanner()
         speakabilityFormatRequest = nil

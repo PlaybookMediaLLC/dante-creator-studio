@@ -91,6 +91,8 @@ struct ContentView: View {
     @State private var showAIHookSuggestions = false
     @State private var showAIPronunciationSuggestions = false
     @State private var showAIPacingCritique = false
+    @State private var showAITitleGenerator = false
+    @State private var showThumbnailStudio = false
     @State private var urlImportInitialString = ""
     @State private var urlImportInitialFolderID: UUID? = nil
     @State private var urlImportSessionID = UUID()
@@ -218,6 +220,8 @@ struct ContentView: View {
             || showAIHookSuggestions
             || showAIPronunciationSuggestions
             || showAIPacingCritique
+            || showAITitleGenerator
+            || showThumbnailStudio
     }
 
     private var hasBlockingSheetPresented: Bool {
@@ -1306,6 +1310,64 @@ struct ContentView: View {
                     speakabilitySummary: "\(speakabilityReport.metrics.gradeLabel) (\(speakabilityReport.metrics.issueCount) issues)",
                     snapshot: settings.geminiSettingsSnapshot,
                     palette: palette
+                )
+                .preferredColorScheme(settings.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $showAITitleGenerator) {
+                let targetScriptID = library.selectedScriptID
+                let currentPackaging = library.activeScript?.packaging
+                AITitleGeneratorSheet(
+                    scriptText: service.pages.joined(separator: "\n\n"),
+                    viewerPromise: currentPackaging?.viewerPromise ?? "",
+                    snapshot: settings.geminiSettingsSnapshot,
+                    palette: palette,
+                    onAddWorkingTitles: { newTitles in
+                        guard !isRunning, !isRecording, !service.directorIsReading else { return }
+                        guard let targetScript = library.allScriptsSnapshot.first(where: { $0.id == targetScriptID && !$0.isDeleted }) else {
+                            return
+                        }
+                        var updated = targetScript.packaging ?? ScriptPackaging()
+                        var titles = updated.workingTitles
+                        for title in newTitles {
+                            let clean = ScriptPackaging.sanitizeWorkingTitle(title)
+                            guard !clean.isEmpty,
+                                  !titles.contains(where: { $0.caseInsensitiveCompare(clean) == .orderedSame }) else { continue }
+                            if let emptyIdx = titles.firstIndex(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                                titles[emptyIdx] = clean
+                            } else if titles.count < ScriptPackaging.maxWorkingTitlesCount {
+                                titles.append(clean)
+                            } else {
+                                break
+                            }
+                        }
+                        updated.workingTitles = titles
+                        _ = library.updatePackaging(forScriptID: targetScriptID, packaging: updated, immediateDiskWrite: true)
+                    }
+                )
+                .preferredColorScheme(settings.appAppearance.colorScheme)
+            }
+            .sheet(isPresented: $showThumbnailStudio) {
+                let targetScriptID = library.selectedScriptID
+                let currentPackaging = library.activeScript?.packaging
+                ThumbnailStudioSheet(
+                    scriptID: targetScriptID,
+                    scriptText: service.pages.joined(separator: "\n\n"),
+                    workingTitle: currentPackaging?.chosenWorkingTitle ?? activeEditorTitle,
+                    viewerPromise: currentPackaging?.viewerPromise ?? "",
+                    existingThumbnailAssetID: currentPackaging?.thumbnailAssetID,
+                    thumbnailStore: library.thumbnailStore,
+                    snapshot: settings.geminiSettingsSnapshot,
+                    palette: palette,
+                    onAttachWinningThumbnailData: { jpegData in
+                        guard !isRunning, !isRecording, !service.directorIsReading else {
+                            throw CancellationError()
+                        }
+                        _ = try await library.attachThumbnail(
+                            data: jpegData,
+                            toScriptID: targetScriptID,
+                            abortIfDeselected: false
+                        )
+                    }
                 )
                 .preferredColorScheme(settings.appAppearance.colorScheme)
             }
@@ -4442,6 +4504,12 @@ struct ContentView: View {
                     },
                     onSuggestHooksWithAI: settings.geminiEnabled ? {
                         showAIHookSuggestions = true
+                    } : nil,
+                    onOpenAITitleGenerator: settings.geminiEnabled ? {
+                        showAITitleGenerator = true
+                    } : nil,
+                    onOpenThumbnailStudio: settings.geminiEnabled ? {
+                        showThumbnailStudio = true
                     } : nil
                 )
             }

@@ -1035,6 +1035,12 @@
         "ScriptAIService.suggestHooks",
         "ScriptAIService.extractPronunciations",
         "ScriptAIService.critiquePacing",
+        "PackagingAIService.generateThumbnailConcepts",
+        "PackagingAIService.generateThumbnailCandidates",
+        "PackagingAIService.editOrRemixThumbnail",
+        "PackagingAIService.evaluateThumbnail",
+        "PackagingAIService.generatePlatformTitles",
+        "PackagingAIService.localizeThumbnailHeadlines",
         "handleGeminiProxyStatus",
         "handleGeminiProxyForward"
       ],
@@ -1045,6 +1051,10 @@
         "Textream/Shared/AI/GeminiTransport.swift",
         "Textream/Shared/AI/GeminiAPIClient.swift",
         "Textream/Shared/AI/ScriptAIService.swift",
+        "Textream/Shared/AI/ScriptPublishingBundle.swift",
+        "Textream/Shared/AI/CreatorReferenceAssetStore.swift",
+        "Textream/Shared/AI/ThumbnailCanvasDocument.swift",
+        "Textream/Shared/AI/PackagingAIService.swift",
         "web/src/server/geminiProxy.ts",
         "web/src/routes/api.v1.ai.status.ts",
         "web/src/routes/api.v1.ai.generate.ts",
@@ -1057,13 +1067,22 @@
         "Textream/Shared/AI/GeminiTransport.swift",
         "Textream/Shared/AI/GeminiAPIClient.swift",
         "Textream/Shared/AI/ScriptAIService.swift",
+        "Textream/Shared/AI/ScriptPublishingBundle.swift",
+        "Textream/Shared/AI/CreatorReferenceAssetStore.swift",
+        "Textream/Shared/AI/ThumbnailCanvasDocument.swift",
+        "Textream/Shared/AI/PackagingAIService.swift",
         "Textream/Textream/Studio/Views/GeminiSettingsView.swift",
         "Textream/Textream/Studio/Views/AIScriptCopilotSheet.swift",
         "Textream/Textream/Studio/Views/AIPronunciationSuggestionsSheet.swift",
         "Textream/Textream/Studio/Views/AIHookSuggestionsSheet.swift",
+        "Textream/Textream/Studio/Views/AITitleGeneratorSheet.swift",
+        "Textream/Textream/Studio/Views/ThumbnailStudioSheet.swift",
+        "Textream/Textream/Studio/Views/ThumbnailStudioInspectorPanel.swift",
         "Textream/TextreamiOS/Views/GeminiSettingsSectionIOS.swift",
         "Textream/TextreamiOS/Views/AIScriptCopilotSheetIOS.swift",
         "Textream/TextreamiOS/Views/AIPronunciationAndHooksSheetsIOS.swift",
+        "Textream/TextreamiOS/Views/AITitleGeneratorSheetIOS.swift",
+        "Textream/TextreamiOS/Views/ThumbnailStudioSheetIOS.swift",
         "web/src/server/geminiProxy.ts",
         "web/src/routes/api.v1.ai.status.ts",
         "web/src/routes/api.v1.ai.generate.ts",
@@ -1074,12 +1093,16 @@
         "Textream/Shared/StageCueMetadata.swift",
         "Textream/Shared/SpeakabilityAnalyzer.swift",
         "Textream/Shared/PronunciationDictionary.swift",
+        "Textream/Shared/ScriptPackaging.swift",
+        "Textream/Shared/ScriptThumbnailStore.swift",
         "Textream/Textream/NotchSettings.swift",
         "Textream/TextreamiOS/Models/AppModel.swift"
       ],
       "persistence_models": [
         "Keychain(com.playbookinteractivemediallc.app.gemini-api)",
-        "UserDefaults(dante.mac.gemini*, dante.ios.gemini*)"
+        "UserDefaults(dante.mac.gemini*, dante.ios.gemini*)",
+        "Library/Publishing/<scriptID>.json",
+        "Library/ReferenceAssets.json"
       ],
       "invariants": ["INV-14", "INV-17"],
       "specifications": [
@@ -1090,8 +1113,10 @@
         "unit": [
           "Textream/TextreamTests/GeminiFoundationTests.swift",
           "Textream/TextreamTests/ScriptAIServiceTests.swift",
+          "Textream/TextreamTests/PackagingAIServiceTests.swift",
           "Textream/TextreamiOSTests/GeminiFoundationIOSTests.swift",
           "Textream/TextreamiOSTests/ScriptAIServiceIOSTests.swift",
+          "Textream/TextreamiOSTests/PackagingAIServiceIOSTests.swift",
           "web/tests/geminiProxy.test.ts"
         ],
         "integration": [
@@ -1101,7 +1126,8 @@
         "contract": [
           "web/tests/geminiProxy.test.ts",
           "Textream/TextreamTests/GeminiFoundationTests.swift",
-          "Textream/TextreamTests/ScriptAIServiceTests.swift"
+          "Textream/TextreamTests/ScriptAIServiceTests.swift",
+          "Textream/TextreamTests/PackagingAIServiceTests.swift"
         ],
         "e2e": [
           "web/tests/geminiProxy.test.ts"
