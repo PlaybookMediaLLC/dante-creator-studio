@@ -84,7 +84,7 @@ elif name == "xcrun":
     elif args[:2] == ["stapler", "staple"] and args[-1].endswith(".app"):
         (pathlib.Path(args[-1]) / "Contents/.stapled").touch()
 elif name == "codesign":
-    ent_store = pathlib.Path(os.environ["RUNNER_TEMP"]) / ".mock-entitlements.plist"
+    ent_store = pathlib.Path(os.environ["EVENT_LOG"]).parent / ".mock-entitlements.plist"
     if "-d" in args and "--entitlements" in args:
         if ent_store.exists():
             sys.stdout.write(ent_store.read_text(encoding="utf-8"))
