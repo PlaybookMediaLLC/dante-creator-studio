@@ -95,6 +95,7 @@ struct ContentView: View {
     @State private var showThumbnailStudio = false
     @State private var showPublishPack = false
     @State private var showFormatsAndAudits = false
+    @State private var publishingBundleRefreshRevision = 0
     @State private var urlImportInitialString = ""
     @State private var urlImportInitialFolderID: UUID? = nil
     @State private var urlImportSessionID = UUID()
@@ -2314,12 +2315,21 @@ struct ContentView: View {
                                     if activePackagingSnapshot?.hasThumbnail == true {
                                         showPackagingThumbnailLightbox = true
                                     }
-                                }
+                                },
+                                onOpenApprovalDashboard: {
+                                    selectStudioStage(.review)
+                                },
+                                refreshRevision: publishingBundleRefreshRevision
                             )
                             .padding(.trailing, 8)
                             .padding(.bottom, 8)
                         }
                     }
+                }
+            }
+            .onChange(of: hasActiveAISheet) { _, isActive in
+                if !isActive {
+                    publishingBundleRefreshRevision &+= 1
                 }
             }
             .onAppear {
@@ -2540,6 +2550,17 @@ struct ContentView: View {
                     },
                     onFilmAnotherTake: { selectStudioStage(.film) },
                     onEditScript: { selectStudioStage(.write) },
+                    scriptText: service.pages.joined(separator: "\n\n"),
+                    workingTitle: library.activeScript?.normalizedPackaging?.chosenWorkingTitle ?? activeEditorTitle,
+                    winningThumbnailAssetID: library.activeScript?.normalizedPackaging?.thumbnailAssetID,
+                    thumbnailStore: library.thumbnailStore,
+                    refreshRevision: publishingBundleRefreshRevision,
+                    onOpenThumbnailStudio: settings.geminiSettingsSnapshot.isEnabled ? {
+                        showThumbnailStudio = true
+                    } : nil,
+                    onOpenTitleGenerator: settings.geminiSettingsSnapshot.isEnabled ? {
+                        showAITitleGenerator = true
+                    } : nil,
                     onOpenPublishPack: settings.geminiSettingsSnapshot.isEnabled ? {
                         showPublishPack = true
                     } : nil,

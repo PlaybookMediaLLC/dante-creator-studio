@@ -33,13 +33,14 @@ struct ThumbnailStudioInspectorPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Inspector", selection: $selectedTab) {
-                ForEach(ThumbnailInspectorTab.allCases) { tab in
-                    Text(tab.rawValue).tag(tab)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(10)
+            SettingsSegmentedPill(
+                options: ThumbnailInspectorTab.allCases,
+                selection: $selectedTab,
+                palette: palette,
+                labelForOption: \.rawValue
+            )
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
 
             Divider().overlay(palette.borderSubtle)
 
@@ -241,6 +242,8 @@ struct ThumbnailStudioInspectorPanel: View {
                 .foregroundStyle(palette.textSecondary)
             TextEditor(text: $document.promptRecipe.negativePrompt)
                 .font(.caption)
+                .foregroundStyle(palette.textPrimary)
+                .scrollContentBackground(.hidden)
                 .frame(height: 68)
                 .padding(4)
                 .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -259,6 +262,7 @@ struct ThumbnailStudioInspectorPanel: View {
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
+        .tint(palette.accent)
         .controlSize(.small)
         .disabled(isEvaluating)
 
@@ -281,6 +285,10 @@ struct ThumbnailStudioInspectorPanel: View {
             }
             .padding(10)
             .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+            )
 
             pillarRow("Legibility (168px)", score: eval.legibilityScore)
             pillarRow("Visual Hierarchy", score: eval.visualHierarchyScore)

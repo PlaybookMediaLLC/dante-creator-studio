@@ -68,6 +68,8 @@ struct FormatAndAuditSheet: View {
     private let bundleStore: PublishingBundleStore
     private let brandKitStore: BrandKitStore
 
+    private let hasPreviewSeed: Bool
+
     init(
         scriptID: UUID,
         scriptText: String,
@@ -75,7 +77,10 @@ struct FormatAndAuditSheet: View {
         winningThumbnailAssetID: String?,
         thumbnailStore: ScriptThumbnailStore,
         snapshot: GeminiSettingsSnapshot,
-        palette: DantePalette
+        palette: DantePalette,
+        initialTab: FormatAndAuditTab = .formats,
+        initialPreviewBundle: ScriptPublishingBundle? = nil,
+        initialPreviewBrandKit: BrandKitProfile? = nil
     ) {
         self.scriptID = scriptID
         self.scriptText = scriptText
@@ -84,12 +89,25 @@ struct FormatAndAuditSheet: View {
         self.thumbnailStore = thumbnailStore
         self.snapshot = snapshot
         self.palette = palette
+        self.hasPreviewSeed = initialPreviewBundle != nil || initialPreviewBrandKit != nil
         self.bundleStore = PublishingBundleStore(
             directoryURL: PublishingBundleStore.directoryURL(alongsideThumbnailStore: thumbnailStore)
         )
         self.brandKitStore = BrandKitStore(
             catalogFileURL: BrandKitStore.catalogURL(alongsideThumbnailStore: thumbnailStore)
         )
+        _selectedTab = State(initialValue: initialTab)
+        if let preview = initialPreviewBundle {
+            _formatOutputs = State(initialValue: preview.formatOutputs)
+            _assetLedger = State(initialValue: preview.assetLicenseLedger)
+            _copyrightAudit = State(initialValue: preview.copyrightAudit)
+            _brandAudit = State(initialValue: preview.brandAudit)
+        }
+        if let kit = initialPreviewBrandKit {
+            _brandKit = State(initialValue: kit)
+            _forbiddenTermsText = State(initialValue: kit.forbiddenTerms.joined(separator: ", "))
+            _requiredDisclaimersText = State(initialValue: kit.requiredDisclaimers.joined(separator: ", "))
+        }
     }
 
     var body: some View {
@@ -97,14 +115,20 @@ struct FormatAndAuditSheet: View {
             headerBar
             Divider().overlay(palette.borderSubtle)
 
-            Picker("Tab", selection: $selectedTab) {
-                ForEach(FormatAndAuditTab.allCases) { tab in
-                    Text(tab.rawValue).tag(tab)
-                }
+            HStack {
+                SettingsSegmentedPill(
+                    options: FormatAndAuditTab.allCases,
+                    selection: $selectedTab,
+                    palette: palette,
+                    labelForOption: \.rawValue
+                )
+                Spacer()
             }
-            .pickerStyle(.segmented)
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
+            .background(palette.surface.opacity(0.45))
+
+            Divider().overlay(palette.borderSubtle)
 
             if let errorMessage {
                 HStack(spacing: 6) {
@@ -116,7 +140,7 @@ struct FormatAndAuditSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.horizontal, 18)
-                .padding(.bottom, 8)
+                .padding(.top, 8)
             }
 
             ScrollView {
@@ -138,7 +162,9 @@ struct FormatAndAuditSheet: View {
         }
         .frame(width: 820, height: 630)
         .background(palette.canvasBackground)
-        .task { await loadInitialState() }
+        .task {
+            if !hasPreviewSeed { await loadInitialState() }
+        }
         .onDisappear {
             requestGeneration &+= 1
             activeTask?.cancel()
@@ -236,6 +262,7 @@ struct FormatAndAuditSheet: View {
                 Label("Convert & Export \(selectedPreset.displayName)", systemImage: "film.stack")
             }
             .buttonStyle(.borderedProminent)
+            .tint(palette.accent)
             .disabled(isBusy || selectedSourceVideoURL == nil)
             .accessibilityIdentifier("macFormatConvertRunButton")
 
@@ -337,6 +364,7 @@ struct FormatAndAuditSheet: View {
                     }
                     .padding(8)
                     .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
                 }
             }
 
@@ -346,6 +374,7 @@ struct FormatAndAuditSheet: View {
                 Label("Run Copyright Verification Preflight", systemImage: "checkmark.shield")
             }
             .buttonStyle(.borderedProminent)
+            .tint(palette.accent)
             .disabled(isBusy)
             .accessibilityIdentifier("macCopyrightPreflightButton")
 
@@ -376,6 +405,7 @@ struct FormatAndAuditSheet: View {
                         }
                         .padding(10)
                         .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
                     }
                 }
             }
@@ -424,6 +454,7 @@ struct FormatAndAuditSheet: View {
                         Label("Run 4-Pillar Brand Audit", systemImage: "paintpalette")
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(palette.accent)
                     .disabled(isBusy)
                     .accessibilityIdentifier("macBrandAuditRunButton")
                     Spacer()
@@ -431,6 +462,7 @@ struct FormatAndAuditSheet: View {
             }
             .padding(10)
             .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
 
             if let report = brandAudit {
                 VStack(alignment: .leading, spacing: 8) {

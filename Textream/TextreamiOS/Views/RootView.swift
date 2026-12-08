@@ -79,6 +79,8 @@ struct RootView: View {
     @State private var isShowingThumbnailStudio = false
     @State private var isShowingPublishPack = false
     @State private var isShowingFormatsAndAudits = false
+    @State private var iosReviewShowsApproval = false
+    @State private var publishingBundleRefreshRevision = 0
     @State private var openSettingsAfterSpeakabilityDismiss = false
     @State private var pendingAICopilotAfterSpeakabilityDismiss: AIScriptActionKind? = nil
     @State private var openAIPronunciationsAfterSpeakabilityDismiss = false
@@ -359,14 +361,19 @@ struct RootView: View {
                     case .review:
                         VStack(spacing: 0) {
                             HStack(spacing: 8) {
-                                Text("Review & Publish")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(palette.textSecondary)
+                                Picker("Review Mode", selection: $iosReviewShowsApproval) {
+                                    Text("Takes").tag(false)
+                                    Text("Approval").tag(true)
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                                .frame(maxWidth: 180)
+                                .accessibilityIdentifier("iosReviewSubmodePicker")
                                 Spacer()
                                 Button {
                                     isShowingFormatsAndAudits = true
                                 } label: {
-                                    Label("Formats & Audits", systemImage: "slider.horizontal.below.rectangle")
+                                    Label("Audits", systemImage: "slider.horizontal.below.rectangle")
                                         .font(.caption.weight(.semibold))
                                 }
                                 .buttonStyle(.bordered)
@@ -376,7 +383,7 @@ struct RootView: View {
                                     Button {
                                         isShowingPublishPack = true
                                     } label: {
-                                        Label("AI Publish Pack", systemImage: "sparkles.rectangle.stack")
+                                        Label("Publish Pack", systemImage: "sparkles.rectangle.stack")
                                             .font(.caption.weight(.semibold))
                                     }
                                     .buttonStyle(.borderedProminent)
@@ -388,15 +395,39 @@ struct RootView: View {
                             .padding(.vertical, 8)
                             .background(palette.surface)
                             Divider().overlay(palette.borderSubtle)
-                            SavedRecordingsGallery(
-                                store: reviewRecordingsStore,
-                                roughCutOptions: model.roughCutOptions,
-                                fallbackLocaleIdentifier: model.speechLocaleIdentifier,
-                                pronunciationDictionaryProvider: { [model] in
-                                    await MainActor.run { model.pronunciationDictionary }
-                                },
-                                presentationMode: .tab
-                            )
+                            if iosReviewShowsApproval {
+                                let currentPackaging = model.activeScript?.packaging
+                                PublishApprovalViewIOS(
+                                    scriptID: model.selectedScriptID,
+                                    scriptTitle: model.activeScript?.displayTitle ?? "Current Script",
+                                    scriptText: model.activePages.joined(separator: "\n\n"),
+                                    workingTitle: currentPackaging?.chosenWorkingTitle ?? (model.activeScript?.displayTitle ?? "Current Script"),
+                                    winningThumbnailAssetID: currentPackaging?.thumbnailAssetID,
+                                    thumbnailStore: model.thumbnailStore,
+                                    refreshRevision: publishingBundleRefreshRevision,
+                                    onOpenPublishPack: model.geminiEnabled ? {
+                                        isShowingPublishPack = true
+                                    } : nil,
+                                    onOpenFormatsAndAudits: {
+                                        isShowingFormatsAndAudits = true
+                                    }
+                                )
+                            } else {
+                                SavedRecordingsGallery(
+                                    store: reviewRecordingsStore,
+                                    roughCutOptions: model.roughCutOptions,
+                                    fallbackLocaleIdentifier: model.speechLocaleIdentifier,
+                                    pronunciationDictionaryProvider: { [model] in
+                                        await MainActor.run { model.pronunciationDictionary }
+                                    },
+                                    presentationMode: .tab
+                                )
+                            }
+                        }
+                        .onChange(of: hasActiveAISheet) { _, isActive in
+                            if !isActive {
+                                publishingBundleRefreshRevision &+= 1
+                            }
                         }
                     }
                 }

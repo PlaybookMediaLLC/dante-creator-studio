@@ -64,6 +64,8 @@ struct PublishPackSheet: View {
         ("ar-SA", "Arabic (ar-SA)")
     ]
 
+    private let hasPreviewBundle: Bool
+
     init(
         scriptID: UUID,
         scriptText: String,
@@ -75,7 +77,10 @@ struct PublishPackSheet: View {
         pronunciationTerms: [String],
         thumbnailStore: ScriptThumbnailStore,
         snapshot: GeminiSettingsSnapshot,
-        palette: DantePalette
+        palette: DantePalette,
+        initialTab: PublishPackTab = .chapters,
+        initialPreviewBundle: ScriptPublishingBundle? = nil,
+        initialPreviewTakeRecord: TakeTranscriptRecord? = nil
     ) {
         self.scriptID = scriptID
         self.scriptText = scriptText
@@ -88,9 +93,18 @@ struct PublishPackSheet: View {
         self.thumbnailStore = thumbnailStore
         self.snapshot = snapshot
         self.palette = palette
+        self.hasPreviewBundle = initialPreviewBundle != nil
         self.bundleStore = PublishingBundleStore(
             directoryURL: PublishingBundleStore.directoryURL(alongsideThumbnailStore: thumbnailStore)
         )
+        _selectedTab = State(initialValue: initialTab)
+        _resolvedTakeRecord = State(initialValue: initialPreviewTakeRecord)
+        if let preview = initialPreviewBundle {
+            _chapterPack = State(initialValue: preview.chapterPack)
+            _descriptionPack = State(initialValue: preview.descriptionPack)
+            _captionPacks = State(initialValue: preview.captionPacks)
+            _socialCaptions = State(initialValue: preview.socialCaptions)
+        }
     }
 
     var body: some View {
@@ -98,14 +112,20 @@ struct PublishPackSheet: View {
             headerBar
             Divider().overlay(palette.borderSubtle)
 
-            Picker("Section", selection: $selectedTab) {
-                ForEach(PublishPackTab.allCases) { tab in
-                    Text(tab.rawValue).tag(tab)
-                }
+            HStack {
+                SettingsSegmentedPill(
+                    options: PublishPackTab.allCases,
+                    selection: $selectedTab,
+                    palette: palette,
+                    labelForOption: \.rawValue
+                )
+                Spacer()
             }
-            .pickerStyle(.segmented)
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
+            .background(palette.surface.opacity(0.45))
+
+            Divider().overlay(palette.borderSubtle)
 
             if let errorMessage {
                 HStack(spacing: 6) {
@@ -117,7 +137,7 @@ struct PublishPackSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.horizontal, 18)
-                .padding(.bottom, 8)
+                .padding(.top, 8)
             }
 
             ScrollView {
@@ -140,7 +160,7 @@ struct PublishPackSheet: View {
         .frame(width: 780, height: 610)
         .background(palette.canvasBackground)
         .task {
-            await loadBundle()
+            if !hasPreviewBundle { await loadBundle() }
         }
         .onDisappear {
             requestGeneration &+= 1
@@ -215,6 +235,7 @@ struct PublishPackSheet: View {
                     Label("Generate YouTube Chapters", systemImage: "list.number")
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(palette.accent)
                 .disabled(isBusy)
                 .accessibilityIdentifier("macPublishPackGenerateChaptersButton")
 
@@ -269,6 +290,10 @@ struct PublishPackSheet: View {
                         }
                         .padding(10)
                         .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
                     }
                 }
             } else {
@@ -289,9 +314,13 @@ struct PublishPackSheet: View {
                     .foregroundStyle(palette.textSecondary)
                 TextEditor(text: $creatorLinksInput)
                     .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(palette.textPrimary)
+                    .scrollContentBackground(.hidden)
                     .frame(height: 60)
+                    .padding(6)
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .strokeBorder(palette.borderSubtle, lineWidth: 1)
                     )
             }
@@ -303,6 +332,7 @@ struct PublishPackSheet: View {
                     Label("Generate Description & Sources", systemImage: "doc.richtext")
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(palette.accent)
                 .disabled(isBusy)
                 .accessibilityIdentifier("macPublishPackGenerateDescriptionButton")
 
@@ -423,6 +453,7 @@ struct PublishPackSheet: View {
                         Label("Generate SRT / VTT Pack", systemImage: "captions.bubble")
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(palette.accent)
                     .disabled(isBusy || resolvedTakeRecord == nil || (resolvedTakeRecord?.wordTimings.isEmpty ?? true))
                     .accessibilityIdentifier("macPublishPackGenerateCaptionsButton")
                 }

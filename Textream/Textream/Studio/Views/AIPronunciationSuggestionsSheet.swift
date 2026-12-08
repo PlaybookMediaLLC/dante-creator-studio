@@ -48,6 +48,7 @@ struct AIPronunciationSuggestionsSheet: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 14)
+            .background(palette.surface)
 
             Divider().overlay(palette.borderSubtle)
 
@@ -114,10 +115,12 @@ struct AIPronunciationSuggestionsSheet: View {
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(palette.accent)
                 .disabled(selectedIDs.isEmpty || isLoading || errorMessage != nil)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
+            .background(palette.surface)
         }
         .frame(width: 600, height: 460)
         .background(palette.canvasBackground)
@@ -274,6 +277,7 @@ struct AIPacingCritiqueSheet: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 14)
+            .background(palette.surface)
 
             Divider().overlay(palette.borderSubtle)
 
@@ -380,9 +384,11 @@ struct AIPacingCritiqueSheet: View {
                 }
                 .keyboardShortcut(.cancelAction)
                 .buttonStyle(.borderedProminent)
+                .tint(palette.accent)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
+            .background(palette.surface)
         }
         .frame(width: 600, height: 470)
         .background(palette.canvasBackground)

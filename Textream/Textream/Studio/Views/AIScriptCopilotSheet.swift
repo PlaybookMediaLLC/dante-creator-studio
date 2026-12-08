@@ -45,6 +45,8 @@ struct AIScriptCopilotSheet: View {
         "Japanese", "Korean", "Mandarin Chinese", "Arabic", "Hindi"
     ]
 
+    private let hasPreviewResult: Bool
+
     init(
         action: AIScriptActionKind,
         scriptTitle: String,
@@ -54,6 +56,8 @@ struct AIScriptCopilotSheet: View {
         speakabilityDiagnostics: [SpeakabilityDiagnostic] = [],
         snapshot: GeminiSettingsSnapshot,
         palette: DantePalette,
+        initialPreviewResult: AIScriptRewriteResult? = nil,
+        initialBriefText: String = "",
         onApply: @escaping (String) -> Void
     ) {
         self.action = action
@@ -64,10 +68,13 @@ struct AIScriptCopilotSheet: View {
         self.speakabilityDiagnostics = speakabilityDiagnostics
         self.snapshot = snapshot
         self.palette = palette
+        self.hasPreviewResult = initialPreviewResult != nil
         self.onApply = onApply
         let currentWords = ScriptAIService.spokenWordCount(originalText)
         let defaultBudget = action == .shortsCutdown ? 135 : max(60, Int(Double(max(80, currentWords)) * 0.78))
         _targetWordBudget = State(initialValue: defaultBudget)
+        _result = State(initialValue: initialPreviewResult)
+        _briefText = State(initialValue: initialBriefText)
     }
 
     var body: some View {
@@ -83,7 +90,7 @@ struct AIScriptCopilotSheet: View {
         .frame(width: 740, height: 560)
         .background(palette.canvasBackground)
         .onAppear {
-            if action.requiresExistingScript && action != .translateSpoken {
+            if !hasPreviewResult && action.requiresExistingScript && action != .translateSpoken {
                 runGeneration()
             }
         }
@@ -120,10 +127,12 @@ struct AIScriptCopilotSheet: View {
                 .foregroundStyle(palette.textSecondary)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
-                .background(palette.surface, in: Capsule())
+                .background(palette.canvasBackground, in: Capsule())
+                .overlay(Capsule().strokeBorder(palette.borderSubtle, lineWidth: 1))
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
+        .background(palette.surface)
     }
 
     // MARK: - Controls
@@ -138,6 +147,8 @@ struct AIScriptCopilotSheet: View {
                         .foregroundStyle(palette.textSecondary)
                     TextEditor(text: $briefText)
                         .font(.system(size: 12.5))
+                        .foregroundStyle(palette.textPrimary)
+                        .scrollContentBackground(.hidden)
                         .frame(height: 82)
                         .padding(6)
                         .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -155,6 +166,7 @@ struct AIScriptCopilotSheet: View {
                             Text("8 min").tag(480)
                         }
                         .pickerStyle(.segmented)
+                        .labelsHidden()
                         .frame(width: 260)
 
                         Toggle("Include [stage cues]", isOn: $includeStageCues)
@@ -169,6 +181,7 @@ struct AIScriptCopilotSheet: View {
                             Label(isGenerating ? "Drafting…" : "Generate Draft", systemImage: "sparkles")
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(palette.accent)
                         .controlSize(.small)
                         .disabled(isGenerating || briefText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
@@ -203,6 +216,7 @@ struct AIScriptCopilotSheet: View {
                             Text("Clean Preview").tag(true)
                         }
                         .pickerStyle(.segmented)
+                        .labelsHidden()
                         .frame(width: 190)
                     }
 
@@ -368,11 +382,13 @@ struct AIScriptCopilotSheet: View {
                 }
             }
             .buttonStyle(.borderedProminent)
+            .tint(palette.accent)
             .disabled(result == nil || isGenerating || errorMessage != nil)
             .accessibilityIdentifier("macAIScriptCopilotApplyButton")
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
+        .background(palette.surface)
     }
 
     // MARK: - Execution

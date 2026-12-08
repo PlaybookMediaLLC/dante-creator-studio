@@ -306,6 +306,548 @@ final class DanteScreenshotCaptureTests: XCTestCase {
         try captureIssue29Screenshots(outputDir: outputDir)
         try captureUpdateCardScreenshots(outputDir: outputDir)
         try captureIssue44Screenshots(outputDir: outputDir)
+        try captureGeminiAIPhaseScreenshots(outputDir: outputDir)
+    }
+
+    private func makeStudioBackdropJPEGData() -> Data? {
+        let width = 1280
+        let height = 720
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: nil,
+                  width: width,
+                  height: height,
+                  bitsPerComponent: 8,
+                  bytesPerRow: 0,
+                  space: colorSpace,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              )
+        else { return nil }
+
+        // Deep studio slate gradient backdrop
+        let bgColors = [
+            CGColor(red: 0.05, green: 0.06, blue: 0.09, alpha: 1),
+            CGColor(red: 0.11, green: 0.13, blue: 0.20, alpha: 1),
+            CGColor(red: 0.06, green: 0.07, blue: 0.11, alpha: 1)
+        ] as CFArray
+        if let grad = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: [0, 0.55, 1]) {
+            ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: CGFloat(height)), end: CGPoint(x: CGFloat(width), y: 0), options: [])
+        }
+        // Signature cobalt studio key glow (left) + warm amber rim glow (right)
+        let cobaltGlow = [
+            CGColor(red: 0.27, green: 0.42, blue: 0.96, alpha: 0.52),
+            CGColor(red: 0.27, green: 0.42, blue: 0.96, alpha: 0.0)
+        ] as CFArray
+        if let rad = CGGradient(colorsSpace: colorSpace, colors: cobaltGlow, locations: [0, 1]) {
+            ctx.drawRadialGradient(rad, startCenter: CGPoint(x: 260, y: 420), startRadius: 10, endCenter: CGPoint(x: 260, y: 420), endRadius: 420, options: [])
+        }
+        let amberGlow = [
+            CGColor(red: 0.96, green: 0.62, blue: 0.18, alpha: 0.42),
+            CGColor(red: 0.96, green: 0.62, blue: 0.18, alpha: 0.0)
+        ] as CFArray
+        if let rad = CGGradient(colorsSpace: colorSpace, colors: amberGlow, locations: [0, 1]) {
+            ctx.drawRadialGradient(rad, startCenter: CGPoint(x: 1020, y: 310), startRadius: 10, endCenter: CGPoint(x: 1020, y: 310), endRadius: 380, options: [])
+        }
+        // Subtle stylized camera lens rings on right third
+        ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.14))
+        ctx.setLineWidth(4)
+        ctx.strokeEllipse(in: CGRect(x: 780, y: 170, width: 320, height: 320))
+        ctx.setStrokeColor(CGColor(red: 0.38, green: 0.65, blue: 0.98, alpha: 0.35))
+        ctx.setLineWidth(2)
+        ctx.strokeEllipse(in: CGRect(x: 830, y: 220, width: 220, height: 220))
+        ctx.setFillColor(CGColor(red: 0.08, green: 0.11, blue: 0.18, alpha: 0.85))
+        ctx.fillEllipse(in: CGRect(x: 875, y: 265, width: 130, height: 130))
+
+        guard let cgImage = ctx.makeImage() else { return nil }
+        let rep = NSBitmapImageRep(cgImage: cgImage)
+        return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.92])
+    }
+
+    private func captureGeminiAIPhaseScreenshots(outputDir: URL) throws {
+        let suiteName = "DanteScreenshotCaptureTests.GeminiAI.\(UUID().uuidString)"
+        let tempDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dante-gemini-capture-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let savedAppearance = NotchSettings.shared.appAppearance
+        defer {
+            tempDefaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+            NotchSettings.shared.appAppearance = savedAppearance
+            savedAppearance.applyToApplication()
+        }
+
+        let thumbStore = ScriptThumbnailStore(directoryURL: tempDir.appendingPathComponent("Thumbnails", isDirectory: true))
+        let isolatedSettings = NotchSettings(defaults: tempDefaults, notifyServices: false)
+        isolatedSettings.geminiEnabled = true
+        isolatedSettings.geminiProviderMode = .byok
+        isolatedSettings.geminiModelTier = .balanced
+        isolatedSettings.geminiDisclosureAccepted = true
+
+        let snap = GeminiSettingsSnapshot(
+            isEnabled: true,
+            providerMode: .byok,
+            modelTier: .balanced,
+            hostedProxyBaseURL: GeminiProxyEndpointValidator.defaultHostedProxyBaseURL,
+            allowSearchGrounding: true,
+            allowMediaUpload: true,
+            disclosureAccepted: true
+        )
+
+        let scriptID = UUID()
+        let scriptTitle = "How I Shoot 4K Studio Videos in One Take"
+        let workingTitle = "How I Shoot 4K Studio Videos in One Take (Under $1,200)"
+        let viewerPromise = "Show the exact teleprompter lens geometry, lighting chain, and Smart Follow workflow that eliminates retakes."
+        let sampleScript = """
+        [hook — eye contact]
+        Most creators waste three hours re-recording the same 10-minute video because they read off a side monitor.
+        [LOCKED: Sponsored by Dante Studio — visit creators.usedante.app for the full desk checklist.]
+        When your script sits directly behind a 35mm lens, your eyes stay locked on the viewer and every take flows at 150 WPM.
+        """
+
+        // Phase 1: Settings -> Connections -> Gemini AI (Dark & Light)
+        for item in [("dark", AppAppearance.dark, ColorScheme.dark), ("light", AppAppearance.light, ColorScheme.light)] {
+            isolatedSettings.appAppearance = item.1
+            NotchSettings.shared.appAppearance = item.1
+            item.1.applyToApplication()
+            let settingsView = SettingsView(
+                settings: isolatedSettings,
+                initialTab: .geminiAI,
+                isEmbeddedInWindow: true,
+                enableLivePreview: false
+            )
+            .preferredColorScheme(item.2)
+            .frame(width: 1180, height: 740)
+
+            let png = try renderPNG(
+                view: settingsView,
+                size: NSSize(width: 1180, height: 740),
+                appearanceName: item.2 == .dark ? .darkAqua : .aqua
+            )
+            try png.write(to: outputDir.appendingPathComponent("macos-gemini-phase1-settings-\(item.0).png"))
+            XCTAssertGreaterThan(png.count, 10_000)
+        }
+
+        NotchSettings.shared.appAppearance = .dark
+        AppAppearance.dark.applyToApplication()
+        let darkPalette = DantePalette(colorScheme: .dark)
+        let lightPalette = DantePalette(colorScheme: .light)
+
+        // Phase 2A: AI Script Copilot Diff Preview (Dark)
+        let rewriteResult = AIScriptRewriteResult(
+            action: .tightenToBudget,
+            originalText: sampleScript,
+            proposedText: "[hook — eye contact]\nMost creators lose hours re-recording because they read off a side monitor.\n[LOCKED: Sponsored by Dante Studio — visit creators.usedante.app for the full desk checklist.]\nPut your script behind a 35mm lens so every take flows naturally at 150 WPM.",
+            originalWordCount: 54,
+            proposedWordCount: 41,
+            lockedBlockCount: 1,
+            stageCueCount: 1,
+            summary: "Tightened 24% to hit your 150 WPM target while preserving 1 [LOCKED] sponsor block verbatim.",
+            lineDiffs: [
+                AIScriptDiffLine(id: 0, kind: .unchanged, text: "[hook — eye contact]"),
+                AIScriptDiffLine(id: 1, kind: .removed, text: "Most creators waste three hours re-recording the same 10-minute video because they read off a side monitor."),
+                AIScriptDiffLine(id: 2, kind: .added, text: "Most creators lose hours re-recording because they read off a side monitor."),
+                AIScriptDiffLine(id: 3, kind: .unchanged, text: "[LOCKED: Sponsored by Dante Studio — visit creators.usedante.app for the full desk checklist.]"),
+                AIScriptDiffLine(id: 4, kind: .removed, text: "When your script sits directly behind a 35mm lens, your eyes stay locked on the viewer and every take flows at 150 WPM."),
+                AIScriptDiffLine(id: 5, kind: .added, text: "Put your script behind a 35mm lens so every take flows naturally at 150 WPM.")
+            ]
+        )
+        let copilotPNG = try renderPNG(
+            view: AIScriptCopilotSheet(
+                action: .tightenToBudget,
+                scriptTitle: scriptTitle,
+                originalText: sampleScript,
+                targetWPM: 150,
+                presetName: "YouTube Studio",
+                snapshot: snap,
+                palette: darkPalette,
+                initialPreviewResult: rewriteResult,
+                onApply: { _ in }
+            ).preferredColorScheme(.dark),
+            size: NSSize(width: 740, height: 560),
+            appearanceName: .darkAqua
+        )
+        try copilotPNG.write(to: outputDir.appendingPathComponent("macos-gemini-phase2-copilot-dark.png"))
+
+        // Phase 2B: AI Hook Suggestions Sheet (Dark)
+        let seededHooks: [AIHookSuggestion] = [
+            AIHookSuggestion(
+                angle: "Curiosity Gap",
+                hookText: "I filmed 12 videos in one afternoon without a single retake — and the trick is a 12-inch change behind my camera lens.",
+                rationale: "Opens with a concrete outcome directly verified by your teleprompter lens geometry section.",
+                estimatedSeconds: 7
+            ),
+            AIHookSuggestion(
+                angle: "Bold Claim",
+                hookText: "Your side monitor is the exact reason your viewers click off in the first twenty seconds.",
+                rationale: "Names the eye-line distraction directly so the viewer immediately feels the problem.",
+                estimatedSeconds: 6
+            ),
+            AIHookSuggestion(
+                angle: "Story Cold Open",
+                hookText: "Three weeks ago I deleted four hours of unusable 4K footage because my eyes kept drifting two inches left of the lens.",
+                rationale: "Grounds the technical desk breakdown in a relatable studio frustration.",
+                estimatedSeconds: 8
+            )
+        ]
+        let hooksPNG = try renderPNG(
+            view: AIHookSuggestionsSheet(
+                scriptTitle: scriptTitle,
+                scriptText: sampleScript,
+                existingHooks: [],
+                targetWPM: 150,
+                snapshot: snap,
+                palette: darkPalette,
+                initialPreviewHooks: seededHooks,
+                onInsertHooks: { _ in }
+            ).preferredColorScheme(.dark),
+            size: NSSize(width: 620, height: 470),
+            appearanceName: .darkAqua
+        )
+        try hooksPNG.write(to: outputDir.appendingPathComponent("macos-gemini-phase2-hooks-dark.png"))
+
+        // Phase 3A: Thumbnail Studio Pro with real CoreGraphics composite + 5-Pillar Evaluator (Dark)
+        let thumbDoc = ThumbnailCanvasDocument(
+            aspectPreset: .youtube16x9,
+            layers: [
+                .defaultHeadlineLayer(text: "ONE TAKE 4K"),
+                .defaultBadgeLayer(text: "4K RIG")
+            ]
+        )
+        let backdropJPEG = makeStudioBackdropJPEGData()
+        let compositeJPEG = try ThumbnailCanvasRenderer.renderCompositeJPEG(
+            document: thumbDoc,
+            baseImageData: backdropJPEG,
+            subjectCutoutPNGData: nil,
+            maxDimension: 960
+        )
+        let compositeImage = NSImage(data: compositeJPEG)
+
+        let evalA = ThumbnailEvaluationReport(
+            legibilityScore: 96,
+            visualHierarchyScore: 94,
+            scrollStopEnergyScore: 91,
+            brandConsistencyScore: 95,
+            argumentAlignmentScore: 93,
+            overallVerdict: "Crisp 168px mobile legibility with strong cobalt/amber studio contrast and clear eye-line focal anchor.",
+            mobile168pxNotes: "3-word CoreText headline remains sharp at 168×94px mobile feed width.",
+            safeZoneCollisionDetected: false,
+            gazeHotspots: [
+                ThumbnailGazeHotspot(order: 1, label: "Headline", normalizedX: 0.30, normalizedY: 0.38, weight: 0.95),
+                ThumbnailGazeHotspot(order: 2, label: "35mm Lens", normalizedX: 0.74, normalizedY: 0.48, weight: 0.88)
+            ],
+            fixSuggestions: [
+                ThumbnailFixSuggestion(
+                    title: "Boost Rim Light & Micro-Clarity",
+                    rationale: "Adds subtle dual-tone edge separation on dark mobile feeds.",
+                    actionType: .boostRimLightAndClarity
+                )
+            ]
+        )
+        let evalB = ThumbnailEvaluationReport(
+            legibilityScore: 88,
+            visualHierarchyScore: 87,
+            scrollStopEnergyScore: 86,
+            brandConsistencyScore: 90,
+            argumentAlignmentScore: 89,
+            overallVerdict: "Clean studio desk wide angle with balanced visual weight.",
+            mobile168pxNotes: "Secondary prop details soften slightly below 180px."
+        )
+        let evalC = ThumbnailEvaluationReport(
+            legibilityScore: 81,
+            visualHierarchyScore: 80,
+            scrollStopEnergyScore: 84,
+            brandConsistencyScore: 82,
+            argumentAlignmentScore: 83,
+            overallVerdict: "High-energy close-up reaction; tighten text stroke for light mode.",
+            mobile168pxNotes: "Increase headline stroke width by 2pt for bright feeds."
+        )
+        let candA = ThumbnailCandidate(
+            label: "Candidate A",
+            conceptAngle: "35mm Lens + Bold Headline",
+            promptUsed: "Studio 35mm cinema rig with cobalt & amber split rim light",
+            modelID: "gemini-3.1-flash-image-preview",
+            aspectRatio: "16:9",
+            assetID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            evaluation: evalA
+        )
+        let candB = ThumbnailCandidate(
+            label: "Candidate B",
+            conceptAngle: "Desk Overhead Breakdown",
+            promptUsed: "Minimalist creator studio overhead shot",
+            modelID: "gemini-3.1-flash-image-preview",
+            aspectRatio: "16:9",
+            assetID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            evaluation: evalB
+        )
+        let candC = ThumbnailCandidate(
+            label: "Candidate C",
+            conceptAngle: "Before / After Eye Contact",
+            promptUsed: "Split comparison eye-line framing",
+            modelID: "gemini-3.1-flash-image-preview",
+            aspectRatio: "16:9",
+            assetID: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            evaluation: evalC
+        )
+        let seededRefs: [CreatorReferenceAsset] = [
+            CreatorReferenceAsset(thumbnailAssetID: "1111111111111111111111111111111111111111111111111111111111111111", label: "Alex Studio Headshot", role: .faceHeadshot, expressionTag: .confident),
+            CreatorReferenceAsset(thumbnailAssetID: "2222222222222222222222222222222222222222222222222222222222222222", label: "Sony FX3 + 35mm Rig", role: .propOrProduct),
+            CreatorReferenceAsset(thumbnailAssetID: "3333333333333333333333333333333333333333333333333333333333333333", label: "Dante Cobalt Brand Style", role: .inspirationStyle)
+        ]
+
+        let thumbStudioPNG = try renderPNG(
+            view: ThumbnailStudioSheet(
+                scriptID: scriptID,
+                scriptText: sampleScript,
+                workingTitle: workingTitle,
+                viewerPromise: viewerPromise,
+                existingThumbnailAssetID: nil,
+                thumbnailStore: thumbStore,
+                snapshot: snap,
+                palette: darkPalette,
+                initialPreviewImage: compositeImage,
+                initialPreviewCandidates: [candA, candB, candC],
+                initialPreviewReferences: seededRefs,
+                initialInspectorTab: .evaluate,
+                initialDocument: thumbDoc,
+                onAttachWinningThumbnailData: { _ in }
+            ).preferredColorScheme(.dark),
+            size: NSSize(width: 1080, height: 690),
+            appearanceName: .darkAqua
+        )
+        try thumbStudioPNG.write(to: outputDir.appendingPathComponent("macos-gemini-phase3-thumbnail-studio-dark.png"))
+
+        // Phase 3B: Anti-Clickbait Multi-Platform Title Generator (Dark)
+        let seededTitles: [PlatformTitleVariant] = [
+            PlatformTitleVariant(
+                platform: .youtubeLongForm,
+                title: "How I Shoot 4K Studio Videos in One Take (Under $1,200)",
+                supportingClaimExcerpt: "When your script sits directly behind a 35mm lens, every take flows at 150 WPM.",
+                clickbaitRisk: .low,
+                promiseAlignmentNote: "Matches the core click promise and desk budget verbatim.",
+                claimVerifiedInScript: true
+            ),
+            PlatformTitleVariant(
+                platform: .youtubeShorts,
+                title: "Stop Reading Scripts Off a Side Monitor (35mm Lens Trick)",
+                supportingClaimExcerpt: "Most creators waste three hours re-recording because they read off a side monitor.",
+                clickbaitRisk: .low,
+                promiseAlignmentNote: "Punchy 56-char vertical hook anchored directly in the opening beat.",
+                claimVerifiedInScript: true
+            ),
+            PlatformTitleVariant(
+                platform: .linkedIn,
+                title: "Why Executive Video Takes 3x Longer Without Lens-Aligned Prompters",
+                supportingClaimExcerpt: "When your script sits directly behind a 35mm lens, your eyes stay locked on the viewer.",
+                clickbaitRisk: .low,
+                promiseAlignmentNote: "Professional B2B framing aligned with single-take workflow metrics.",
+                claimVerifiedInScript: true
+            )
+        ]
+        let titlesPNG = try renderPNG(
+            view: AITitleGeneratorSheet(
+                scriptText: sampleScript,
+                viewerPromise: viewerPromise,
+                snapshot: snap,
+                palette: darkPalette,
+                initialPreviewTitles: seededTitles,
+                onAddWorkingTitles: { _ in }
+            ).preferredColorScheme(.dark),
+            size: NSSize(width: 680, height: 520),
+            appearanceName: .darkAqua
+        )
+        try titlesPNG.write(to: outputDir.appendingPathComponent("macos-gemini-phase3-titles-dark.png"))
+
+        // Build full seeded ScriptPublishingBundle for Phases 4, 5 & 6
+        let chapterPack = YouTubeChapterPack(
+            chapters: [
+                YouTubeChapter(startSeconds: 0, title: "Why Side Monitors Cause Retakes", summary: "Opening eye-line breakdown and retake cost.", sourceWordIndex: 0, groundedInWordTimings: true),
+                YouTubeChapter(startSeconds: 58, title: "35mm Lens & Prompter Glass Geometry", summary: "Exact camera-to-glass distance for natural eye contact.", sourceWordIndex: 145, groundedInWordTimings: true),
+                YouTubeChapter(startSeconds: 184, title: "Smart Follow 150 WPM Pacing Chain", summary: "On-device voice-synced scrolling with zero cloud audio.", sourceWordIndex: 420, groundedInWordTimings: true),
+                YouTubeChapter(startSeconds: 312, title: "One-Click SRT, Chapters & Bundle Export", summary: "Review-stage approval workflow and final upload checklist.", sourceWordIndex: 710, groundedInWordTimings: true)
+            ],
+            groundedInWordTimings: true,
+            meetsYouTubeRules: true,
+            validationNotes: ["Starts at 00:00 · 4 chapters · minimum spacing 58s (>= 10s YouTube requirement)."],
+            formattedCopyBlock: "00:00 Why Side Monitors Cause Retakes\n00:58 35mm Lens & Prompter Glass Geometry\n03:04 Smart Follow 150 WPM Pacing Chain\n05:12 One-Click SRT, Chapters & Bundle Export"
+        )
+        let descPack = ScriptDescriptionPack(
+            shortSummary: "A repeatable sub-$1,200 4K studio teleprompter setup that keeps eye contact locked on the 35mm lens so you ship in one clean take.",
+            fullDescription: "Walkthrough of our single-take 4K studio rig, lens-aligned teleprompter placement, and post-shoot caption & chapter export pipeline.",
+            keyTakeaways: [
+                "Align script text behind a 35mm lens to eliminate eye-drift.",
+                "Lock sponsor blocks with [LOCKED: ...] before AI tightening.",
+                "Export timecode-locked SRT/VTT captions directly from Smart Follow timings."
+            ],
+            hashtags: ["#CreatorStudio", "#Teleprompter", "#4KVideoSetup"],
+            pinnedComment: "Which part of your filming setup costs you the most retakes — lighting, audio, or script pacing?",
+            sourceReferences: [
+                SourceReferenceLink(label: "Dante Creator Desk Checklist", urlString: "https://creators.usedante.app/docs", verifiedLocal: true, rationale: "Matched verbatim in script [LOCKED] block.")
+            ]
+        )
+        let captions = [
+            LocalizedCaptionPack(localeIdentifier: "en-US", displayLanguage: "English (US)", cueCount: 42, srtContent: "1\n00:00:00,000 --> 00:00:03,400\nMost creators lose hours re-recording.\n", vttContent: "WEBVTT\n\n00:00:00.000 --> 00:00:03.400\nMost creators lose hours re-recording.\n", timecodeLocked: true),
+            LocalizedCaptionPack(localeIdentifier: "es-ES", displayLanguage: "Spanish (Spain)", cueCount: 42, srtContent: "1\n00:00:00,000 --> 00:00:03,400\nLa mayoría de creadores pierden horas regrabando.\n", vttContent: "WEBVTT\n\n00:00:00.000 --> 00:00:03.400\nLa mayoría de creadores pierden horas regrabando.\n", timecodeLocked: true)
+        ]
+        let formats: [FormatConversionOutput] = [
+            FormatConversionOutput(presetID: "youtube-shorts-9x16", platformName: "YouTube Shorts (9:16)", outputFilename: "one-take-4k-youtube-shorts-9x16.mp4", width: 1080, height: 1920, durationSeconds: 58.0, fileSizeBytes: 34_800_000, autoReframed: true),
+            FormatConversionOutput(presetID: "linkedin-square-1x1", platformName: "LinkedIn Feed (1:1)", outputFilename: "one-take-4k-linkedin-1x1.mp4", width: 1080, height: 1080, durationSeconds: 92.4, fileSizeBytes: 41_200_000, autoReframed: true),
+            FormatConversionOutput(presetID: "podcast-audio-m4a", platformName: "Podcast Audio (AAC M4A)", outputFilename: "one-take-4k-podcast.m4a", width: 0, height: 0, durationSeconds: 386.0, fileSizeBytes: 12_400_000, autoReframed: false)
+        ]
+        let licenseLedger: [MediaAssetLicenseEntry] = [
+            MediaAssetLicenseEntry(assetName: "Studio Pulse Underscore.wav", kind: .music, licenseStatus: .licensedOwned, sourceProvider: "Epidemic Sound", licenseReference: "ES-2026-88412", attributionText: "Licensed via Epidemic Sound Commercial Plan"),
+            MediaAssetLicenseEntry(assetName: "35mm Lens Cutaway B-Roll.mov", kind: .stockVideo, licenseStatus: .licensedOwned, sourceProvider: "In-House Studio", licenseReference: "Original Capture")
+        ]
+        let copyrightReport = CopyrightAuditReport(
+            overallSeverity: .pass,
+            findings: [
+                CopyrightRiskFinding(
+                    severity: .pass,
+                    category: "License Ledger",
+                    summary: "All 2 declared media assets carry documented commercial or original-creator clearance.",
+                    recommendedAction: "Retain invoice ES-2026-88412 in your channel archive.",
+                    isDeterministicLocal: true
+                )
+            ],
+            unverifiedAssetCount: 0,
+            usedMultimodalReview: true
+        )
+        let brandReport = BrandConsistencyReport(
+            brandKitName: BrandKitProfile.danteDefault.name,
+            scores: BrandConsistencyPillarScore(typographyScore: 95, colorHarmonyScore: 94, layoutHierarchyScore: 92, visualIdentityScore: 96),
+            deterministicChecksPassed: true,
+            findings: [
+                BrandAuditFinding(
+                    severity: .pass,
+                    pillar: "Visual Identity",
+                    summary: "Headline typography, cobalt #456AF6 accent, and dark studio surface align with channel brand kit.",
+                    remediation: "No changes required before publishing.",
+                    isDeterministicLocal: false
+                )
+            ],
+            usedVisualMultimodalAudit: true
+        )
+
+        var fullBundle = ScriptPublishingBundle(scriptID: scriptID)
+        fullBundle.thumbnailCandidates = [candA, candB, candC]
+        fullBundle.selectedThumbnailCandidateID = candA.id
+        fullBundle.platformTitles = seededTitles
+        fullBundle.chapterPack = chapterPack
+        fullBundle.descriptionPack = descPack
+        fullBundle.captionPacks = captions
+        fullBundle.formatOutputs = formats
+        fullBundle.assetLicenseLedger = licenseLedger
+        fullBundle.copyrightAudit = copyrightReport
+        fullBundle.brandAudit = brandReport
+        fullBundle.approvalState = PublishingApprovalState(
+            thumbnailStatus: .approved,
+            titleStatus: .approved,
+            chaptersStatus: .approved,
+            descriptionStatus: .approved,
+            captionsStatus: .approved,
+            formatsStatus: .approved,
+            copyrightStatus: .approved,
+            brandStatus: .approved,
+            reviewerNotes: "All 8 publishing gates verified. Ready to upload to YouTube Studio and schedule LinkedIn companion cutdown."
+        )
+        _ = fullBundle.lockRevision(scriptText: sampleScript, winningTitle: workingTitle)
+
+        let seededTake = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: scriptTitle,
+            createdAt: Date(),
+            durationSeconds: 386,
+            targetWPM: 150,
+            wordTimings: [],
+            markers: [],
+            scriptID: scriptID,
+            localeIdentifier: "en-US"
+        )
+
+        // Phase 4: Post-Shoot Publish Pack (Chapters & Description)
+        for (suffix, tab) in [("publish-pack", PublishPackTab.chapters), ("description", PublishPackTab.description)] {
+            let publishPackPNG = try renderPNG(
+                view: PublishPackSheet(
+                    scriptID: scriptID,
+                    scriptText: sampleScript,
+                    workingTitle: workingTitle,
+                    viewerPromise: viewerPromise,
+                    resolveLatestTakeRecord: { seededTake },
+                    targetWPM: 150,
+                    sourceLocaleIdentifier: "en-US",
+                    pronunciationTerms: ["Dante", "FCPXML"],
+                    thumbnailStore: thumbStore,
+                    snapshot: snap,
+                    palette: darkPalette,
+                    initialTab: tab,
+                    initialPreviewBundle: fullBundle,
+                    initialPreviewTakeRecord: seededTake
+                ).preferredColorScheme(.dark),
+                size: NSSize(width: 780, height: 610),
+                appearanceName: .darkAqua
+            )
+            try publishPackPNG.write(to: outputDir.appendingPathComponent("macos-gemini-phase4-\(suffix)-dark.png"))
+            XCTAssertGreaterThan(publishPackPNG.count, 30_000)
+        }
+
+        // Phase 5: Format Conversion, Copyright Check & Brand Audit
+        for (suffix, tab) in [("formats", FormatAndAuditTab.formats), ("copyright", FormatAndAuditTab.copyright), ("brand", FormatAndAuditTab.brand)] {
+            let phase5PNG = try renderPNG(
+                view: FormatAndAuditSheet(
+                    scriptID: scriptID,
+                    scriptText: sampleScript,
+                    workingTitle: workingTitle,
+                    winningThumbnailAssetID: nil,
+                    thumbnailStore: thumbStore,
+                    snapshot: snap,
+                    palette: darkPalette,
+                    initialTab: tab,
+                    initialPreviewBundle: fullBundle,
+                    initialPreviewBrandKit: .danteDefault
+                ).preferredColorScheme(.dark),
+                size: NSSize(width: 820, height: 630),
+                appearanceName: .darkAqua
+            )
+            try phase5PNG.write(to: outputDir.appendingPathComponent("macos-gemini-phase5-\(suffix)-dark.png"))
+            XCTAssertGreaterThan(phase5PNG.count, 30_000)
+        }
+
+        // Phase 6: Unified Publish Approval Dashboard (Dark & Light)
+        for (suffix, appAppearance, scheme, pal) in [
+            ("dark", AppAppearance.dark, ColorScheme.dark, darkPalette),
+            ("light", AppAppearance.light, ColorScheme.light, lightPalette)
+        ] {
+            NotchSettings.shared.appAppearance = appAppearance
+            appAppearance.applyToApplication()
+            let stage = VStack(spacing: 0) {
+                ApprovalDashboardView(
+                    scriptID: scriptID,
+                    scriptTitle: scriptTitle,
+                    scriptText: sampleScript,
+                    workingTitle: workingTitle,
+                    winningThumbnailAssetID: nil,
+                    thumbnailStore: thumbStore,
+                    palette: pal,
+                    initialPreviewBundle: fullBundle,
+                    initialPreviewThumbnailImage: compositeImage,
+                    onOpenThumbnailStudio: {},
+                    onOpenTitleGenerator: {},
+                    onOpenPublishPack: {},
+                    onOpenFormatsAndAudits: {}
+                )
+            }
+            .frame(width: 1040, height: 860)
+            .background(pal.canvasBackground)
+            .preferredColorScheme(scheme)
+
+            let approvalPNG = try renderPNG(
+                view: stage,
+                size: NSSize(width: 1040, height: 860),
+                appearanceName: scheme == .dark ? .darkAqua : .aqua
+            )
+            try approvalPNG.write(to: outputDir.appendingPathComponent("macos-gemini-phase6-approval-\(suffix).png"))
+            XCTAssertGreaterThan(approvalPNG.count, 40_000, "Phase 6 approval \(suffix) screenshot unexpectedly small or blank")
+        }
     }
 
     private func captureIssue44Screenshots(outputDir: URL) throws {

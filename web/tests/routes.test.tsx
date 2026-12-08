@@ -223,5 +223,16 @@ describe('Hash-link integrity & rendered-DOM content guards', () => {
     expect(privacyText).toContain('Article & Newsletter URL Imports')
     expect(privacyText).toContain('cookieless')
     expect(privacyText).toContain('No URL persistence')
+    expect(privacyText).toContain('Optional Google Gemini AI Features')
+    expect(privacyText).toContain('disabled by default')
+    expect(privacyText).toContain('kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly')
+    expect(privacyText).toContain('Allow Visual Uploads')
+    cleanup()
+
+    const docsRe = render(<DocsPage />)
+    const docsReText = docsRe.container.textContent ?? ''
+    expect(docsReText).toContain('Thumbnail Studio Pro')
+    expect(docsReText).toContain('Approval Dashboard')
+    expect(docsReText).toContain('approval-summary.html')
   })
 })
