@@ -84,6 +84,7 @@ nonisolated enum GeminiTaskKind: String, CaseIterable, Codable, Hashable, Sendab
 
 nonisolated enum GeminiModelCatalog {
     static let maxCustomModelLength = 96
+    static let maxReferenceImages = 14
 
     // Text & structured tasks
     static let hydrogen = "gemini-4-hydrogen"
