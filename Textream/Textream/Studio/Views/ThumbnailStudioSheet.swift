@@ -64,6 +64,8 @@ struct ThumbnailStudioSheet: View {
     private let refStore: CreatorReferenceAssetStore
     private let bundleStore: PublishingBundleStore
 
+    private let hasPreviewSeed: Bool
+
     init(
         scriptID: UUID,
         scriptText: String,
@@ -73,6 +75,11 @@ struct ThumbnailStudioSheet: View {
         thumbnailStore: ScriptThumbnailStore,
         snapshot: GeminiSettingsSnapshot,
         palette: DantePalette,
+        initialPreviewImage: NSImage? = nil,
+        initialPreviewCandidates: [ThumbnailCandidate] = [],
+        initialPreviewReferences: [CreatorReferenceAsset] = [],
+        initialInspectorTab: ThumbnailInspectorTab = .layers,
+        initialDocument: ThumbnailCanvasDocument? = nil,
         onAttachWinningThumbnailData: @escaping (Data) async throws -> Void
     ) {
         self.scriptID = scriptID
@@ -84,6 +91,7 @@ struct ThumbnailStudioSheet: View {
         self.snapshot = snapshot
         self.palette = palette
         self.onAttachWinningThumbnailData = onAttachWinningThumbnailData
+        self.hasPreviewSeed = initialPreviewImage != nil || !initialPreviewCandidates.isEmpty
 
         let isolatedStore = CreatorReferenceAssetStore.makeIsolatedStudioAssetStore(alongsideThumbnailStore: thumbnailStore)
         self.studioAssetStore = isolatedStore
@@ -94,6 +102,13 @@ struct ThumbnailStudioSheet: View {
         self.bundleStore = PublishingBundleStore(
             directoryURL: PublishingBundleStore.directoryURL(alongsideThumbnailStore: thumbnailStore)
         )
+        _inspectorTab = State(initialValue: initialInspectorTab)
+        if let initialDocument { _document = State(initialValue: initialDocument) }
+        _renderedPreviewImage = State(initialValue: initialPreviewImage)
+        _candidates = State(initialValue: initialPreviewCandidates)
+        _activeCandidateID = State(initialValue: initialPreviewCandidates.first?.id)
+        _referenceAssets = State(initialValue: initialPreviewReferences)
+        _selectedReferenceAssetIDs = State(initialValue: Set(initialPreviewReferences.prefix(2).map(\.thumbnailAssetID)))
     }
 
     private var activeCandidate: ThumbnailCandidate? {
@@ -133,10 +148,10 @@ struct ThumbnailStudioSheet: View {
         .frame(width: 1080, height: 690)
         .background(palette.canvasBackground)
         .task {
-            await loadInitialState()
+            if !hasPreviewSeed { await loadInitialState() }
         }
         .onChange(of: document) { _, _ in
-            refreshCompositePreview(debounced: true)
+            if !hasPreviewSeed || baseImageData != nil { refreshCompositePreview(debounced: true) }
         }
         .onChange(of: baseImageData) { _, _ in
             refreshCompositePreview(debounced: false)
@@ -186,20 +201,26 @@ struct ThumbnailStudioSheet: View {
                     Text(wf.displayName).tag(wf)
                 }
             }
-            .frame(width: 175)
+            .labelsHidden()
+            .controlSize(.small)
+            .frame(width: 155)
 
             Picker("Aspect", selection: $document.aspectPreset) {
                 ForEach(ThumbnailAspectPreset.allCases) { preset in
                     Text(preset.displayName).tag(preset)
                 }
             }
-            .frame(width: 135)
+            .labelsHidden()
+            .controlSize(.small)
+            .frame(width: 130)
 
             Picker("Preview", selection: $previewSurface) {
                 ForEach(ThumbnailPreviewSurface.allCases) { surface in
                     Text(surface.displayName).tag(surface)
                 }
             }
+            .labelsHidden()
+            .controlSize(.small)
             .frame(width: 145)
 
             Picker("Diagnostics", selection: $document.diagnosticMode) {
@@ -207,6 +228,8 @@ struct ThumbnailStudioSheet: View {
                     Text(mode.displayName).tag(mode)
                 }
             }
+            .labelsHidden()
+            .controlSize(.small)
             .frame(width: 140)
 
             Spacer()
@@ -216,10 +239,12 @@ struct ThumbnailStudioSheet: View {
                 .foregroundStyle(palette.textSecondary)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
-                .background(palette.surface, in: Capsule())
+                .background(palette.canvasBackground, in: Capsule())
+                .overlay(Capsule().strokeBorder(palette.borderSubtle, lineWidth: 1))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+        .background(palette.surface)
     }
 
     // MARK: - Left Rail: Personal Reference Assets & Vision Cutout (Up to 14 Refs)
@@ -355,12 +380,22 @@ struct ThumbnailStudioSheet: View {
 
             // Conversational Edit / Remix / Inpaint Bar
             HStack(spacing: 8) {
-                TextField(
-                    "Conversational edit, FaceSwap expression, or layout remix prompt…",
-                    text: $editPromptText
-                )
-                .textFieldStyle(.roundedBorder)
-                .font(.caption)
+                HStack(spacing: 6) {
+                    Image(systemName: "wand.and.stars")
+                        .font(.caption)
+                        .foregroundStyle(palette.textTertiary)
+                    TextField(
+                        "Conversational edit, FaceSwap expression, or layout remix prompt…",
+                        text: $editPromptText
+                    )
+                    .textFieldStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(palette.textPrimary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
 
                 Button {
                     runConversationalRemix()
@@ -436,6 +471,7 @@ struct ThumbnailStudioSheet: View {
                 Label("Generate 3 Candidates", systemImage: "sparkles")
             }
             .buttonStyle(.borderedProminent)
+            .tint(palette.accent)
             .disabled(isBusy)
             .accessibilityIdentifier("macThumbnailStudioGenerateButton")
 
@@ -460,11 +496,13 @@ struct ThumbnailStudioSheet: View {
                 commitWinningThumbnail()
             }
             .buttonStyle(.borderedProminent)
+            .tint(palette.accent)
             .disabled(isBusy || baseImageData == nil)
             .accessibilityIdentifier("macThumbnailStudioApplyButton")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
+        .background(palette.surface)
     }
 
     // MARK: - Actions & Off-Actor Rendering

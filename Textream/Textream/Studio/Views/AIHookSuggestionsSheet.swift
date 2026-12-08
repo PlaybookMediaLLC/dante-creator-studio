@@ -21,13 +21,37 @@ struct AIHookSuggestionsSheet: View {
     let onInsertHooks: ([String]) -> Void
 
     @State private var isLoading = false
-    @State private var hooks: [AIHookSuggestion] = []
-    @State private var selectedIDs: Set<String> = []
+    @State private var hooks: [AIHookSuggestion]
+    @State private var selectedIDs: Set<String>
     @State private var errorMessage: String?
     @State private var activeTask: Task<Void, Never>?
     @State private var requestGeneration: UInt64 = 0
 
+    private let hasPreviewHooks: Bool
     private let service = ScriptAIService()
+
+    init(
+        scriptTitle: String,
+        scriptText: String,
+        existingHooks: [String],
+        targetWPM: Int,
+        snapshot: GeminiSettingsSnapshot,
+        palette: DantePalette,
+        initialPreviewHooks: [AIHookSuggestion]? = nil,
+        onInsertHooks: @escaping ([String]) -> Void
+    ) {
+        self.scriptTitle = scriptTitle
+        self.scriptText = scriptText
+        self.existingHooks = existingHooks
+        self.targetWPM = targetWPM
+        self.snapshot = snapshot
+        self.palette = palette
+        self.hasPreviewHooks = initialPreviewHooks != nil
+        self.onInsertHooks = onInsertHooks
+        let seeded = initialPreviewHooks ?? []
+        _hooks = State(initialValue: seeded)
+        _selectedIDs = State(initialValue: Set(seeded.map(\.id)))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -57,6 +81,7 @@ struct AIHookSuggestionsSheet: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 14)
+            .background(palette.surface)
 
             Divider().overlay(palette.borderSubtle)
 
@@ -113,14 +138,20 @@ struct AIHookSuggestionsSheet: View {
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(palette.accent)
                 .disabled(selectedIDs.isEmpty || isLoading || errorMessage != nil)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
+            .background(palette.surface)
         }
         .frame(width: 620, height: 470)
         .background(palette.canvasBackground)
-        .onAppear { runGeneration() }
+        .onAppear {
+            if !hasPreviewHooks {
+                runGeneration()
+            }
+        }
         .onDisappear {
             requestGeneration &+= 1
             activeTask?.cancel()

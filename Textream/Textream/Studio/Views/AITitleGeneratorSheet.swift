@@ -21,13 +21,33 @@ struct AITitleGeneratorSheet: View {
 
     @State private var selectedPlatforms: Set<PublishPlatform> = [.youtubeLongForm, .youtubeShorts, .linkedIn]
     @State private var isLoading = false
-    @State private var titles: [PlatformTitleVariant] = []
-    @State private var selectedIDs: Set<UUID> = []
+    @State private var titles: [PlatformTitleVariant]
+    @State private var selectedIDs: Set<UUID>
     @State private var errorMessage: String?
     @State private var activeTask: Task<Void, Never>?
     @State private var requestGeneration: UInt64 = 0
 
+    private let hasPreviewTitles: Bool
     private let service = PackagingAIService()
+
+    init(
+        scriptText: String,
+        viewerPromise: String,
+        snapshot: GeminiSettingsSnapshot,
+        palette: DantePalette,
+        initialPreviewTitles: [PlatformTitleVariant]? = nil,
+        onAddWorkingTitles: @escaping ([String]) -> Void
+    ) {
+        self.scriptText = scriptText
+        self.viewerPromise = viewerPromise
+        self.snapshot = snapshot
+        self.palette = palette
+        self.hasPreviewTitles = initialPreviewTitles != nil
+        self.onAddWorkingTitles = onAddWorkingTitles
+        let seeded = initialPreviewTitles ?? []
+        _titles = State(initialValue: seeded)
+        _selectedIDs = State(initialValue: Set(seeded.prefix(2).map(\.id)))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -41,7 +61,11 @@ struct AITitleGeneratorSheet: View {
         }
         .frame(width: 680, height: 520)
         .background(palette.canvasBackground)
-        .onAppear { runGeneration() }
+        .onAppear {
+            if !hasPreviewTitles {
+                runGeneration()
+            }
+        }
         .onDisappear {
             requestGeneration &+= 1
             activeTask?.cancel()
@@ -76,6 +100,7 @@ struct AITitleGeneratorSheet: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
+        .background(palette.surface)
     }
 
     private var platformSelectorBar: some View {
@@ -246,11 +271,13 @@ struct AITitleGeneratorSheet: View {
                 dismiss()
             }
             .buttonStyle(.borderedProminent)
+            .tint(palette.accent)
             .disabled(selectedIDs.isEmpty || isLoading || errorMessage != nil)
             .accessibilityIdentifier("macAITitleGeneratorAddButton")
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
+        .background(palette.surface)
     }
 
     private func runGeneration() {

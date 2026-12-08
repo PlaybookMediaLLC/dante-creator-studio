@@ -38,6 +38,7 @@ struct ApprovalDashboardView: View {
     @State private var persistTask: Task<Void, Never>?
     @State private var syncTask: Task<Void, Never>?
 
+    private let hasPreviewBundle: Bool
     private let bundleStore: PublishingBundleStore
     private let studioAssetStore: ScriptThumbnailStore
     #if canImport(CloudKit)
@@ -53,6 +54,8 @@ struct ApprovalDashboardView: View {
         thumbnailStore: ScriptThumbnailStore,
         palette: DantePalette,
         refreshRevision: Int = 0,
+        initialPreviewBundle: ScriptPublishingBundle? = nil,
+        initialPreviewThumbnailImage: NSImage? = nil,
         onOpenThumbnailStudio: (() -> Void)? = nil,
         onOpenTitleGenerator: (() -> Void)? = nil,
         onOpenPublishPack: (() -> Void)? = nil,
@@ -66,11 +69,15 @@ struct ApprovalDashboardView: View {
         self.thumbnailStore = thumbnailStore
         self.palette = palette
         self.refreshRevision = refreshRevision
+        self.hasPreviewBundle = initialPreviewBundle != nil
         self.onOpenThumbnailStudio = onOpenThumbnailStudio
         self.onOpenTitleGenerator = onOpenTitleGenerator
         self.onOpenPublishPack = onOpenPublishPack
         self.onOpenFormatsAndAudits = onOpenFormatsAndAudits
-        self._bundle = State(initialValue: ScriptPublishingBundle(scriptID: scriptID))
+        let seeded = initialPreviewBundle ?? ScriptPublishingBundle(scriptID: scriptID)
+        self._bundle = State(initialValue: seeded)
+        self._reviewerNotesDraft = State(initialValue: seeded.approvalState.reviewerNotes)
+        self._thumbnailPreviewImage = State(initialValue: initialPreviewThumbnailImage)
         self.bundleStore = PublishingBundleStore(
             directoryURL: PublishingBundleStore.directoryURL(alongsideThumbnailStore: thumbnailStore)
         )
@@ -145,7 +152,7 @@ struct ApprovalDashboardView: View {
         }
         .background(palette.canvasBackground)
         .task(id: "\(scriptID.uuidString)-\(winningThumbnailAssetID ?? "none")-\(refreshRevision)") {
-            await loadBundleAndPreview()
+            if !hasPreviewBundle { await loadBundleAndPreview() }
         }
         .onDisappear {
             syncTask?.cancel()
@@ -204,6 +211,7 @@ struct ApprovalDashboardView: View {
                     Label(isExporting ? "Exporting…" : "Export Publish Bundle…", systemImage: "square.and.arrow.up")
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(palette.accent)
                 .controlSize(.small)
                 .disabled(isExporting)
                 .accessibilityIdentifier("macApprovalExportBundleButton")
@@ -560,14 +568,40 @@ struct ApprovalDashboardView: View {
             content()
                 .frame(maxWidth: .infinity, minHeight: 46, alignment: .topLeading)
 
-            Picker("Approval", selection: status) {
+            HStack(spacing: 2) {
                 ForEach(PublishingAssetApprovalStatus.allCases, id: \.self) { option in
-                    Text(option.displayLabel).tag(option)
+                    let isSelected = status.wrappedValue == option
+                    let activeColor: Color = {
+                        switch option {
+                        case .approved:    return palette.statusSuccess
+                        case .needsReview: return palette.statusWarningText
+                        case .draft:       return palette.textPrimary
+                        }
+                    }()
+                    Button {
+                        status.wrappedValue = option
+                    } label: {
+                        Text(option.displayLabel)
+                            .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? activeColor : palette.textTertiary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(isSelected ? (option == .draft ? palette.activeTabBackground : activeColor.opacity(0.14)) : Color.clear)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .strokeBorder(isSelected ? (option == .draft ? palette.borderSubtle : activeColor.opacity(0.38)) : Color.clear, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.small)
+            .padding(2)
+            .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
         }
         .padding(12)
         .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
