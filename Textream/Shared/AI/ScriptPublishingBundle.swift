@@ -543,6 +543,10 @@ nonisolated enum HardenedAIPersistenceIO {
         let dir = destinationURL.deletingLastPathComponent()
         let tempURL = dir.appendingPathComponent(".tmp-\(UUID().uuidString).json")
         #if canImport(Darwin)
+        var dstStat = stat()
+        if lstat(destinationURL.path, &dstStat) == 0, (dstStat.st_mode & S_IFMT) == S_IFLNK {
+            throw POSIXError(.ELOOP)
+        }
         let fd = open(tempURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, S_IRUSR | S_IWUSR)
         guard fd >= 0 else { throw POSIXError(.EIO) }
         var closed = false
