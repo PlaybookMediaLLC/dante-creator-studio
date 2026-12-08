@@ -54,7 +54,7 @@ nonisolated struct BrandKitProfile: Identifiable, Codable, Equatable, Hashable, 
         self.requiredDisclaimers = requiredDisclaimers.prefix(12).map {
             ScriptPackaging.sanitizeSingleLine($0, maxCharacters: 220, maxUTF8Bytes: 640)
         }.filter { !$0.isEmpty }
-        self.logoAssetID = logoAssetID
+        self.logoAssetID = ScriptPackaging.validatedThumbnailAssetID(logoAssetID)
         self.updatedAt = updatedAt
     }
 
@@ -135,7 +135,7 @@ actor BrandKitStore {
 
     func loadSnapshot() -> BrandKitCatalogSnapshot {
         if let cached { return cached }
-        guard let data = try? HardenedAIPersistenceIO.readRegularFile(at: catalogFileURL, maxBytes: Self.maxCatalogReadBytes) else {
+        guard let data = try? HardenedAIPersistenceIO.readRegularFileNoFollow(at: catalogFileURL, maxBytes: Self.maxCatalogReadBytes) else {
             let fallback = BrandKitCatalogSnapshot()
             cached = fallback
             return fallback

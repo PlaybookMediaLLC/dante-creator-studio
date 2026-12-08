@@ -737,6 +737,19 @@ actor PublishingBundleStore {
         cache[updated.scriptID] = updated
     }
 
+    /// Atomically loads, mutates, and persists a script's publishing bundle inside actor isolation
+    /// with zero suspension points between read and write, preventing lost updates across concurrent UI actions.
+    @discardableResult
+    func update(
+        scriptID: UUID,
+        _ mutate: @Sendable (inout ScriptPublishingBundle) -> Void
+    ) throws -> ScriptPublishingBundle {
+        var bundle = load(scriptID: scriptID)
+        mutate(&bundle)
+        try save(bundle)
+        return cache[scriptID] ?? bundle
+    }
+
     func delete(scriptID: UUID) {
         cache.removeValue(forKey: scriptID)
         try? FileManager.default.removeItem(at: fileURL(for: scriptID))

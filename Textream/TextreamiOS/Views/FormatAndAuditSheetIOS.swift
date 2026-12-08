@@ -31,7 +31,6 @@ struct FormatAndAuditSheetIOS: View {
     let snapshot: GeminiSettingsSnapshot
 
     @State private var selectedTab: FormatAndAuditTabIOS = .formats
-    @State private var selectedPreset: PlatformMediaPreset = .youtubeShorts9x16
     @State private var formatOutputs: [FormatConversionOutput] = []
 
     @State private var assetLedger: [MediaAssetLicenseEntry] = []
@@ -50,6 +49,7 @@ struct FormatAndAuditSheetIOS: View {
     @State private var statusMessage: String?
     @State private var errorMessage: String?
     @State private var activeTask: Task<Void, Never>?
+    @State private var ledgerPersistTask: Task<Void, Never>?
     @State private var requestGeneration: UInt64 = 0
 
     private let auditService = AuditAIService()
@@ -275,15 +275,23 @@ struct FormatAndAuditSheetIOS: View {
             .padding(10)
             .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
 
-            Button {
-                runBrandAudit()
-            } label: {
-                Label("Run 4-Pillar Brand Audit", systemImage: "paintpalette")
-                    .frame(maxWidth: .infinity)
+            HStack(spacing: 10) {
+                Button("Save Kit") {
+                    saveBrandKit()
+                }
+                .buttonStyle(.bordered)
+                .disabled(isBusy)
+
+                Button {
+                    runBrandAudit()
+                } label: {
+                    Label("Run 4-Pillar Brand Audit", systemImage: "paintpalette")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isBusy)
+                .accessibilityIdentifier("iosBrandAuditRunButton")
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(isBusy)
-            .accessibilityIdentifier("iosBrandAuditRunButton")
 
             if let report = brandAudit {
                 Text("Brand Score: \(report.scores.overallScore)/100")
@@ -337,10 +345,41 @@ struct FormatAndAuditSheetIOS: View {
     private func persistLedger() {
         let current = assetLedger
         let sID = scriptID
+        ledgerPersistTask?.cancel()
+        ledgerPersistTask = Task {
+            guard !Task.isCancelled else { return }
+            _ = try? await bundleStore.update(scriptID: sID) { bundle in
+                bundle.assetLicenseLedger = current
+            }
+        }
+    }
+
+    private func buildNormalizedBrandKit() -> BrandKitProfile {
+        BrandKitProfile(
+            id: brandKit.id,
+            name: brandKit.name.isEmpty ? "Default Brand Kit" : brandKit.name,
+            primaryHex: brandKit.primaryHex,
+            secondaryHex: brandKit.secondaryHex,
+            accentHex: brandKit.accentHex,
+            backgroundHex: brandKit.backgroundHex,
+            headlineFontName: brandKit.headlineFontName,
+            bodyFontName: brandKit.bodyFontName,
+            toneOfVoice: brandKit.toneOfVoice,
+            forbiddenTerms: forbiddenTermsText.split(separator: ",").map { String($0) },
+            requiredDisclaimers: requiredDisclaimersText.split(separator: ",").map { String($0) },
+            logoAssetID: brandKit.logoAssetID
+        )
+    }
+
+    private func saveBrandKit() {
+        let normalized = buildNormalizedBrandKit()
+        brandKit = normalized
         Task {
-            var bundle = await bundleStore.load(scriptID: sID)
-            bundle.assetLicenseLedger = current
-            try? await bundleStore.save(bundle)
+            do {
+                _ = try await brandKitStore.upsertKit(normalized, setActive: true)
+            } catch {
+                await MainActor.run { errorMessage = error.localizedDescription }
+            }
         }
     }
 
@@ -371,10 +410,10 @@ struct FormatAndAuditSheetIOS: View {
                     snapshot: snap
                 )
                 guard !Task.isCancelled else { return }
-                var bundle = await bundleStore.load(scriptID: sID)
-                bundle.assetLicenseLedger = ledger
-                bundle.copyrightAudit = report
-                try? await bundleStore.save(bundle)
+                _ = try? await bundleStore.update(scriptID: sID) { bundle in
+                    bundle.assetLicenseLedger = ledger
+                    bundle.copyrightAudit = report
+                }
                 await MainActor.run {
                     guard requestGeneration == expectedGen else { return }
                     copyrightAudit = report
@@ -403,20 +442,7 @@ struct FormatAndAuditSheetIOS: View {
     }
 
     private func runBrandAudit() {
-        let normalizedKit = BrandKitProfile(
-            id: brandKit.id,
-            name: brandKit.name.isEmpty ? "Default Brand Kit" : brandKit.name,
-            primaryHex: brandKit.primaryHex,
-            secondaryHex: brandKit.secondaryHex,
-            accentHex: brandKit.accentHex,
-            backgroundHex: brandKit.backgroundHex,
-            headlineFontName: brandKit.headlineFontName,
-            bodyFontName: brandKit.bodyFontName,
-            toneOfVoice: brandKit.toneOfVoice,
-            forbiddenTerms: forbiddenTermsText.split(separator: ",").map { String($0) },
-            requiredDisclaimers: requiredDisclaimersText.split(separator: ",").map { String($0) },
-            logoAssetID: brandKit.logoAssetID
-        )
+        let normalizedKit = buildNormalizedBrandKit()
         brandKit = normalizedKit
         requestGeneration &+= 1
         let expectedGen = requestGeneration
@@ -446,10 +472,10 @@ struct FormatAndAuditSheetIOS: View {
                     snapshot: snap
                 )
                 guard !Task.isCancelled else { return }
-                var bundle = await bundleStore.load(scriptID: sID)
-                bundle.brandKitID = normalizedKit.id
-                bundle.brandAudit = report
-                try? await bundleStore.save(bundle)
+                _ = try? await bundleStore.update(scriptID: sID) { bundle in
+                    bundle.brandKitID = normalizedKit.id
+                    bundle.brandAudit = report
+                }
                 await MainActor.run {
                     guard requestGeneration == expectedGen else { return }
                     brandAudit = report

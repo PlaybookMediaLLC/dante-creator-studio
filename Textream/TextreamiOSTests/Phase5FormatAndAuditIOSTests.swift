@@ -43,22 +43,45 @@ struct Phase5FormatAndAuditIOSTests {
         #expect(report.disclaimer == CopyrightAuditReport.mandatoryNonLegalDisclaimer)
     }
 
-    @Test("Deterministic brand compliance flags forbidden terms and low WCAG contrast")
-    func deterministicBrandCompliance() {
+    @Test("Deterministic brand compliance flags symbol-bounded forbidden terms, low contrast, and enforces offline <= 65 cap")
+    func deterministicBrandCompliance() async throws {
         let kit = BrandKitProfile(
             name: "Low Contrast Test",
             primaryHex: "#333333",
             backgroundHex: "#222222",
-            forbiddenTerms: ["get rich quick"],
-            requiredDisclaimers: ["Not financial advice"]
+            forbiddenTerms: ["get rich quick", "100%", "$1000"],
+            requiredDisclaimers: ["Not financial advice"],
+            logoAssetID: "../escape.png"
         )
+        #expect(kit.logoAssetID == nil)
+
         let findings = AuditAIService.evaluateLocalBrandCompliance(
             brandKit: kit,
-            scriptText: "Avoid any get rich quick scheme.",
+            scriptText: "Avoid any get rich quick scheme promising 100% return or $1000 overnight.",
             workingTitle: "Creator Business"
         )
         #expect(findings.contains(where: { $0.severity == .blocker && $0.summary.contains("get rich quick") }))
+        #expect(findings.contains(where: { $0.severity == .blocker && $0.summary.contains("100%") }))
+        #expect(findings.contains(where: { $0.severity == .blocker && $0.summary.contains("$1000") }))
         #expect(findings.contains(where: { $0.severity == .warning && $0.summary.contains("Not financial advice") }))
         #expect(findings.contains(where: { $0.pillar == "Color & Legibility" }))
+
+        let service = AuditAIService()
+        let offline = try await service.runBrandConsistencyAudit(
+            brandKit: BrandKitProfile(name: "Single Blocker", forbiddenTerms: ["100%"]),
+            scriptText: "This gives 100% guaranteed results.",
+            workingTitle: "Test",
+            snapshot: .disabledDefault
+        )
+        #expect(!offline.deterministicChecksPassed)
+        #expect(offline.scores.overallScore <= 65)
+    }
+
+    @Test("StudioMediaConverter rejects identical input and output paths")
+    func distinctInputOutputGuard() throws {
+        let same = URL(fileURLWithPath: "/tmp/dante-source-\(UUID().uuidString).mp4")
+        #expect(throws: StudioMediaConversionError.sameInputAndOutputURL) {
+            try StudioMediaConverter.assertDistinctInputAndOutput(inputURL: same, outputURL: same)
+        }
     }
 }

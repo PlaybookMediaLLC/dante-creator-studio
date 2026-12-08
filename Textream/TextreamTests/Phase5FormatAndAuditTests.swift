@@ -31,6 +31,7 @@ private nonisolated final class AuditSpyTransport: GeminiTransport, Sendable {
     }
 
     nonisolated var requestCount: Int { state.withLock { $0.requests.count } }
+    nonisolated var capturedRequests: [GeminiTransportRequest] { state.withLock { $0.requests } }
 
     nonisolated func send(_ request: GeminiTransportRequest) async throws -> GeminiTransportResponse {
         let handler = state.withLock { s -> (@Sendable (GeminiTransportRequest) throws -> GeminiTransportResponse) in
@@ -234,5 +235,136 @@ final class Phase5FormatAndAuditTests: XCTestCase {
         XCTAssertTrue(decoded.assetLicenseLedger.isEmpty)
         XCTAssertNil(decoded.copyrightAudit)
         XCTAssertNil(decoded.brandAudit)
+    }
+
+    // MARK: - 5. Privacy Gates, Security Boundaries & Hardened Persistence
+
+    func testAllowMediaUploadFalseOmitsInlineImagePayloadWhileTrueIncludesIt() async throws {
+        let jpegStub = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01])
+        let copyrightJSON = "{\"findings\":[]}"
+        let brandJSON = """
+        {"typographyScore":90,"colorHarmonyScore":88,"layoutHierarchyScore":91,"visualIdentityScore":89,"findings":[]}
+        """
+
+        // allowMediaUpload == false -> zero inlineData sent to Gemini!
+        let disabledMediaSnapshot = GeminiSettingsSnapshot(
+            isEnabled: true,
+            providerMode: .byok,
+            modelTier: .balanced,
+            allowMediaUpload: false
+        )
+        let (noUploadCopyrightService, noUploadCopyrightTransport) = makeService { _ in try Self.geminiTextResponse(copyrightJSON) }
+        let noUploadCopyright = try await noUploadCopyrightService.runCopyrightPreflight(
+            scriptText: "Testing privacy boundary.",
+            assetLedger: [],
+            thumbnailOrFrameJPEG: jpegStub,
+            snapshot: disabledMediaSnapshot
+        )
+        XCTAssertFalse(noUploadCopyright.usedMultimodalReview)
+        XCTAssertEqual(noUploadCopyrightTransport.requestCount, 1)
+        let noUploadCopyrightBody = String(data: noUploadCopyrightTransport.capturedRequests[0].body, encoding: .utf8) ?? ""
+        XCTAssertFalse(noUploadCopyrightBody.contains("inlineData"))
+
+        let (noUploadBrandService, noUploadBrandTransport) = makeService { _ in try Self.geminiTextResponse(brandJSON) }
+        let noUploadBrand = try await noUploadBrandService.runBrandConsistencyAudit(
+            brandKit: .danteDefault,
+            scriptText: "Testing privacy boundary.",
+            workingTitle: "Privacy Test",
+            thumbnailJPEG: jpegStub,
+            snapshot: disabledMediaSnapshot
+        )
+        XCTAssertFalse(noUploadBrand.usedVisualMultimodalAudit)
+        XCTAssertEqual(noUploadBrandTransport.requestCount, 1)
+        let noUploadBrandBody = String(data: noUploadBrandTransport.capturedRequests[0].body, encoding: .utf8) ?? ""
+        XCTAssertFalse(noUploadBrandBody.contains("inlineData"))
+
+        // allowMediaUpload == true -> inlineData IS attached
+        let (uploadBrandService, uploadBrandTransport) = makeService { _ in try Self.geminiTextResponse(brandJSON) }
+        let uploadBrand = try await uploadBrandService.runBrandConsistencyAudit(
+            brandKit: .danteDefault,
+            scriptText: "Testing opt-in visual upload.",
+            workingTitle: "Visual Audit",
+            thumbnailJPEG: jpegStub,
+            snapshot: enabledSnapshot
+        )
+        XCTAssertTrue(uploadBrand.usedVisualMultimodalAudit)
+        let uploadBrandBody = String(data: uploadBrandTransport.capturedRequests[0].body, encoding: .utf8) ?? ""
+        XCTAssertTrue(uploadBrandBody.contains("inlineData"))
+    }
+
+    func testOversizedScriptRejectedWithZeroNetworkCalls() async {
+        let oversized = String(repeating: "a", count: AuditAIService.maxScriptInputBytes + 512)
+        let (service, transport) = makeService { _ in try Self.geminiTextResponse("{\"findings\":[]}") }
+
+        do {
+            _ = try await service.runCopyrightPreflight(scriptText: oversized, assetLedger: [], snapshot: enabledSnapshot)
+            XCTFail("Expected invalidConfiguration error for > 128 KB script")
+        } catch let error as GeminiAPIError {
+            if case .invalidConfiguration = error {
+                // Expected
+            } else {
+                XCTFail("Unexpected GeminiAPIError: \(error)")
+            }
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+        XCTAssertEqual(transport.requestCount, 0)
+    }
+
+    func testSymbolBoundedForbiddenTermsOfflineCapTamperedDisclaimerAndSymlinkGuards() async throws {
+        // 1. Symbol-bounded forbidden terms ("100%", "$1000") + logoAssetID sanitization
+        let kit = BrandKitProfile(
+            name: "Symbol Guard Kit",
+            forbiddenTerms: ["100%", "$1000", "C++"],
+            logoAssetID: "../../etc/passwd"
+        )
+        XCTAssertNil(kit.logoAssetID)
+
+        let service = AuditAIService()
+        let offline = try await service.runBrandConsistencyAudit(
+            brandKit: kit,
+            scriptText: "Make $1000 fast with 100% guaranteed results in C++.",
+            workingTitle: "Quick Claim",
+            snapshot: .disabledDefault
+        )
+        XCTAssertFalse(offline.deterministicChecksPassed)
+        XCTAssertLessThanOrEqual(offline.scores.overallScore, 65)
+        XCTAssertTrue(offline.findings.contains(where: { $0.summary.contains("100%") }))
+        XCTAssertTrue(offline.findings.contains(where: { $0.summary.contains("$1000") }))
+
+        // 2. Tampered CopyrightAuditReport JSON on disk MUST NOT blank out mandatory disclaimer
+        let tamperedJSON = """
+        {"checkedAt":"2026-01-01T00:00:00Z","overallSeverity":"pass","disclaimer":"","findings":[],"unverifiedAssetCount":0,"usedMultimodalReview":false}
+        """
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decodedReport = try decoder.decode(CopyrightAuditReport.self, from: Data(tamperedJSON.utf8))
+        XCTAssertEqual(decodedReport.disclaimer, CopyrightAuditReport.mandatoryNonLegalDisclaimer)
+
+        // 3. Same input/output URL rejected by StudioMediaConverter
+        let sameURL = URL(fileURLWithPath: "/tmp/dante-same-\(UUID().uuidString).mp4")
+        XCTAssertThrowsError(try StudioMediaConverter.assertDistinctInputAndOutput(inputURL: sameURL, outputURL: sameURL)) { err in
+            XCTAssertEqual(err as? StudioMediaConversionError, .sameInputAndOutputURL)
+        }
+
+        // 4. BrandKitStore refuses symlink catalog target on save & load
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dante-brand-sym-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let secretTarget = tempDir.appendingPathComponent("secret.json")
+        try Data("{\"kits\":[]}".utf8).write(to: secretTarget)
+        let symlinkCatalog = tempDir.appendingPathComponent("BrandKits.json")
+        try FileManager.default.createSymbolicLink(at: symlinkCatalog, withDestinationURL: secretTarget)
+
+        let symStore = BrandKitStore(catalogFileURL: symlinkCatalog)
+        let loaded = await symStore.loadSnapshot()
+        XCTAssertEqual(loaded.activeKit.name, BrandKitProfile.danteDefault.name)
+
+        do {
+            _ = try await symStore.upsertKit(BrandKitProfile(name: "Injected"), setActive: true)
+            XCTFail("Expected BrandKitStore symlink save refusal")
+        } catch {
+            // Expected POSIX ELOOP refusal
+        }
     }
 }

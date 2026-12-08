@@ -61,6 +61,7 @@ struct FormatAndAuditSheet: View {
     @State private var statusMessage: String?
     @State private var errorMessage: String?
     @State private var activeTask: Task<Void, Never>?
+    @State private var ledgerPersistTask: Task<Void, Never>?
     @State private var requestGeneration: UInt64 = 0
 
     private let auditService = AuditAIService()
@@ -232,7 +233,7 @@ struct FormatAndAuditSheet: View {
             Button {
                 runFormatConversion()
             } label: {
-                Label("Convert & Export \(selectedPreset.displayName)", systemImage: "arrow.triangle.2.circlepath.video")
+                Label("Convert & Export \(selectedPreset.displayName)", systemImage: "film.stack")
             }
             .buttonStyle(.borderedProminent)
             .disabled(isBusy || selectedSourceVideoURL == nil)
@@ -501,11 +502,21 @@ struct FormatAndAuditSheet: View {
         }
     }
 
+    private static func sanitizedExportStem(_ raw: String) -> String {
+        let cleaned = raw
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .unicodeScalars
+            .filter { !CharacterSet.controlCharacters.contains($0) }
+        let stem = String(String.UnicodeScalarView(cleaned)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return stem.isEmpty ? "dante-export" : String(stem.prefix(80))
+    }
+
     private func runFormatConversion() {
         guard let inputURL = selectedSourceVideoURL else { return }
         let savePanel = NSSavePanel()
         savePanel.canCreateDirectories = true
-        let stem = inputURL.deletingPathExtension().lastPathComponent
+        let stem = Self.sanitizedExportStem(inputURL.deletingPathExtension().lastPathComponent)
         savePanel.nameFieldStringValue = "\(stem)-\(selectedPreset.id).\(selectedPreset.fileExtension)"
         if let utType = UTType(filenameExtension: selectedPreset.fileExtension) {
             savePanel.allowedContentTypes = [utType]
@@ -534,12 +545,16 @@ struct FormatAndAuditSheet: View {
                     enforceMaxDurationTrim: trim
                 )
                 guard !Task.isCancelled else { return }
-                var bundle = await bundleStore.load(scriptID: sID)
-                bundle.formatOutputs.insert(output, at: 0)
-                try? await bundleStore.save(bundle)
+                let updatedBundle = try? await bundleStore.update(scriptID: sID) { bundle in
+                    bundle.formatOutputs.insert(output, at: 0)
+                }
                 await MainActor.run {
                     guard requestGeneration == expectedGen else { return }
-                    formatOutputs = bundle.formatOutputs
+                    if let updatedBundle {
+                        formatOutputs = updatedBundle.formatOutputs
+                    } else {
+                        formatOutputs.insert(output, at: 0)
+                    }
                     isBusy = false
                     statusMessage = nil
                     activeTask = nil
@@ -590,10 +605,12 @@ struct FormatAndAuditSheet: View {
     private func persistLedger() {
         let current = assetLedger
         let sID = scriptID
-        Task {
-            var bundle = await bundleStore.load(scriptID: sID)
-            bundle.assetLicenseLedger = current
-            try? await bundleStore.save(bundle)
+        ledgerPersistTask?.cancel()
+        ledgerPersistTask = Task {
+            guard !Task.isCancelled else { return }
+            _ = try? await bundleStore.update(scriptID: sID) { bundle in
+                bundle.assetLicenseLedger = current
+            }
         }
     }
 
@@ -624,10 +641,10 @@ struct FormatAndAuditSheet: View {
                     snapshot: snap
                 )
                 guard !Task.isCancelled else { return }
-                var bundle = await bundleStore.load(scriptID: sID)
-                bundle.assetLicenseLedger = ledger
-                bundle.copyrightAudit = report
-                try? await bundleStore.save(bundle)
+                _ = try? await bundleStore.update(scriptID: sID) { bundle in
+                    bundle.assetLicenseLedger = ledger
+                    bundle.copyrightAudit = report
+                }
                 await MainActor.run {
                     guard requestGeneration == expectedGen else { return }
                     copyrightAudit = report
@@ -715,10 +732,10 @@ struct FormatAndAuditSheet: View {
                     snapshot: snap
                 )
                 guard !Task.isCancelled else { return }
-                var bundle = await bundleStore.load(scriptID: sID)
-                bundle.brandKitID = normalizedKit.id
-                bundle.brandAudit = report
-                try? await bundleStore.save(bundle)
+                _ = try? await bundleStore.update(scriptID: sID) { bundle in
+                    bundle.brandKitID = normalizedKit.id
+                    bundle.brandAudit = report
+                }
                 await MainActor.run {
                     guard requestGeneration == expectedGen else { return }
                     brandAudit = report

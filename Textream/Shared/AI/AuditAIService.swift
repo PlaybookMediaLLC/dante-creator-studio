@@ -150,6 +150,10 @@ nonisolated struct CopyrightAuditReport: Codable, Equatable, Hashable, Sendable 
     var unverifiedAssetCount: Int
     var usedMultimodalReview: Bool
 
+    private nonisolated enum CodingKeys: String, CodingKey {
+        case checkedAt, overallSeverity, disclaimer, findings, unverifiedAssetCount, usedMultimodalReview
+    }
+
     nonisolated init(
         checkedAt: Date = Date(),
         overallSeverity: AuditSeverity,
@@ -164,6 +168,16 @@ nonisolated struct CopyrightAuditReport: Codable, Equatable, Hashable, Sendable 
         self.findings = Array(findings.prefix(32))
         self.unverifiedAssetCount = max(0, unverifiedAssetCount)
         self.usedMultimodalReview = usedMultimodalReview
+    }
+
+    nonisolated init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.checkedAt = try c.decodeIfPresent(Date.self, forKey: .checkedAt) ?? Date()
+        self.overallSeverity = try c.decodeIfPresent(AuditSeverity.self, forKey: .overallSeverity) ?? .warning
+        self.disclaimer = CopyrightAuditReport.mandatoryNonLegalDisclaimer
+        self.findings = Array((try c.decodeIfPresent([CopyrightRiskFinding].self, forKey: .findings) ?? []).prefix(32))
+        self.unverifiedAssetCount = max(0, try c.decodeIfPresent(Int.self, forKey: .unverifiedAssetCount) ?? 0)
+        self.usedMultimodalReview = try c.decodeIfPresent(Bool.self, forKey: .usedMultimodalReview) ?? false
     }
 }
 
@@ -457,12 +471,16 @@ nonisolated struct AuditAIService: Sendable {
         let combinedCopy = "\(workingTitle)\n\(scriptText)"
         let lowerCopy = combinedCopy.lowercased()
 
-        // 1. Forbidden terms check (word-boundary / phrase match)
+        // 1. Forbidden terms check (word-boundary on word-char edges so symbol-bounded terms like "100%" or "$100k" match)
         for term in brandKit.forbiddenTerms {
             let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
             let escaped = NSRegularExpression.escapedPattern(for: trimmed)
-            let pattern = "\\b\(escaped)\\b"
+            let startsWithWord = trimmed.first.map { $0.isLetter || $0.isNumber || $0 == "_" } ?? false
+            let endsWithWord = trimmed.last.map { $0.isLetter || $0.isNumber || $0 == "_" } ?? false
+            let prefixBoundary = startsWithWord ? "\\b" : ""
+            let suffixBoundary = endsWithWord ? "\\b" : ""
+            let pattern = "\(prefixBoundary)\(escaped)\(suffixBoundary)"
             if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
                regex.firstMatch(in: combinedCopy, range: NSRange(combinedCopy.startIndex..., in: combinedCopy)) != nil {
                 findings.append(
@@ -567,7 +585,8 @@ nonisolated struct AuditAIService: Sendable {
         // Offline deterministic-only fallback when Gemini AI is disabled
         guard snapshot.isEnabled else {
             let penalty = localFindings.reduce(0) { acc, f in acc + (f.severity == .blocker ? 25 : 10) }
-            let baseScore = max(25, 95 - penalty)
+            let cap = deterministicPassed ? 100 : 65
+            let baseScore = min(cap, max(25, 95 - penalty))
             return BrandConsistencyReport(
                 brandKitName: brandKit.name,
                 scores: BrandConsistencyPillarScore(
