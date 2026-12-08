@@ -308,7 +308,9 @@ struct PublishApprovalViewIOS: View {
         }
         if thumbData == nil, let candID = loaded.selectedCandidate?.assetID {
             thumbData = await studioAssetStore.storedData(forAssetID: candID)
-                ?? thumbnailStore.storedData(forAssetID: candID)
+            if thumbData == nil {
+                thumbData = await thumbnailStore.storedData(forAssetID: candID)
+            }
         }
         guard !Task.isCancelled else { return }
         await MainActor.run {
