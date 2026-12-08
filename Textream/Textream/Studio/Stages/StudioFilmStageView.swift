@@ -34,6 +34,7 @@ nonisolated enum StudioFilmFramingGate {
         var showWhatMovedSheet: Bool = false
         var showFeatureGuideSheet: Bool = false
         var showPackagingThumbnailLightbox: Bool = false
+        var showAIScriptSheet: Bool = false
 
         var hasBlockingModal: Bool {
             showSettings
@@ -54,6 +55,7 @@ nonisolated enum StudioFilmFramingGate {
                 || showWhatMovedSheet
                 || showFeatureGuideSheet
                 || showPackagingThumbnailLightbox
+                || showAIScriptSheet
         }
     }
 

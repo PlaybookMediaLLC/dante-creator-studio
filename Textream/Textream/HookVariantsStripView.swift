@@ -22,6 +22,7 @@ struct HookVariantsStripView: View {
     let onUpdateVariant: (Int, String) -> Void
     let onRemoveVariant: (Int) -> Void
     var showEmptyPrompt: Bool = true
+    var onSuggestHooksWithAI: (() -> Void)? = nil
 
     @State private var pendingDeleteIndex: Int?
     @State private var isEditorExpanded = true
@@ -163,6 +164,26 @@ struct HookVariantsStripView: View {
                             .buttonStyle(.plain)
                             .accessibilityLabel("Add Hook Variant")
                             .help("Add \(HookVariantLabels.tabTitle(for: variants.count))")
+                        }
+                        if let onSuggestHooksWithAI, variants.count < DanteScript.maxHookVariantsCount {
+                            Button {
+                                isEditorExpanded = true
+                                onSuggestHooksWithAI()
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "sparkles")
+                                        .font(.system(size: 9, weight: .semibold))
+                                    Text("Suggest Hooks")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                }
+                                .foregroundStyle(palette.accentText)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 4)
+                                .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Suggest Hook Variants with Gemini AI")
+                            .help("Generate 3 opening hook variants from your script with Gemini AI")
                         }
                     }
                     .padding(2)

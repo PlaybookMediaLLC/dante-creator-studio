@@ -1232,6 +1232,48 @@ class NotchSettings {
         didSet { defaults.set(rambleLocalLLMModel, forKey: "dante.mac.rambleLocalLLMModel") }
     }
 
+    // MARK: - Optional Gemini AI Integration (Zero-Cloud-by-Default; Secrets in Keychain Only)
+
+    var geminiEnabled: Bool {
+        didSet { defaults.set(geminiEnabled, forKey: "dante.mac.geminiEnabled") }
+    }
+
+    var geminiProviderMode: GeminiProviderMode {
+        didSet { defaults.set(geminiProviderMode.rawValue, forKey: "dante.mac.geminiProviderMode") }
+    }
+
+    var geminiModelTier: GeminiModelTier {
+        didSet { defaults.set(geminiModelTier.rawValue, forKey: "dante.mac.geminiModelTier") }
+    }
+
+    var geminiHostedProxyBaseURL: String {
+        didSet { defaults.set(geminiHostedProxyBaseURL, forKey: "dante.mac.geminiHostedProxyBaseURL") }
+    }
+
+    var geminiAllowSearchGrounding: Bool {
+        didSet { defaults.set(geminiAllowSearchGrounding, forKey: "dante.mac.geminiAllowSearchGrounding") }
+    }
+
+    var geminiAllowMediaUpload: Bool {
+        didSet { defaults.set(geminiAllowMediaUpload, forKey: "dante.mac.geminiAllowMediaUpload") }
+    }
+
+    var geminiDisclosureAccepted: Bool {
+        didSet { defaults.set(geminiDisclosureAccepted, forKey: "dante.mac.geminiDisclosureAccepted") }
+    }
+
+    var geminiSettingsSnapshot: GeminiSettingsSnapshot {
+        GeminiSettingsSnapshot(
+            isEnabled: geminiEnabled,
+            providerMode: geminiProviderMode,
+            modelTier: geminiModelTier,
+            hostedProxyBaseURL: geminiHostedProxyBaseURL,
+            allowSearchGrounding: geminiAllowSearchGrounding,
+            allowMediaUpload: geminiAllowMediaUpload,
+            disclosureAccepted: geminiDisclosureAccepted
+        )
+    }
+
     // MARK: - Inline Camera / Continuity Camera Framing Preview (`#56`)
 
     /// Selected camera `AVCaptureDevice.uniqueID`; empty string means Automatic (System Preferred / Continuity Camera).
@@ -1580,6 +1622,18 @@ class NotchSettings {
         self.rambleLocalLLMAllowLAN = defaults.object(forKey: "dante.mac.rambleLocalLLMAllowLAN") as? Bool ?? false
         self.rambleLocalLLMEndpoint = defaults.string(forKey: "dante.mac.rambleLocalLLMEndpoint") ?? Self.defaultRambleLocalLLMEndpoint
         self.rambleLocalLLMModel = defaults.string(forKey: "dante.mac.rambleLocalLLMModel") ?? Self.defaultRambleLocalLLMModel
+        self.geminiEnabled = defaults.object(forKey: "dante.mac.geminiEnabled") as? Bool ?? false
+        self.geminiProviderMode = GeminiProviderMode(
+            rawValue: defaults.string(forKey: "dante.mac.geminiProviderMode") ?? ""
+        ) ?? .byok
+        self.geminiModelTier = GeminiModelTier(
+            rawValue: defaults.string(forKey: "dante.mac.geminiModelTier") ?? ""
+        ) ?? .balanced
+        self.geminiHostedProxyBaseURL = defaults.string(forKey: "dante.mac.geminiHostedProxyBaseURL")
+            ?? GeminiProxyEndpointValidator.defaultHostedProxyBaseURL
+        self.geminiAllowSearchGrounding = defaults.object(forKey: "dante.mac.geminiAllowSearchGrounding") as? Bool ?? false
+        self.geminiAllowMediaUpload = defaults.object(forKey: "dante.mac.geminiAllowMediaUpload") as? Bool ?? false
+        self.geminiDisclosureAccepted = defaults.object(forKey: "dante.mac.geminiDisclosureAccepted") as? Bool ?? false
         self.selectedCameraUID = defaults.string(forKey: "dante.mac.selectedCameraUID") ?? ""
         self.framingPreviewShowCrosshair = defaults.object(forKey: "dante.mac.framingPreviewShowCrosshair") as? Bool ?? true
         self.framingPreviewShowRuleOfThirds = defaults.object(forKey: "dante.mac.framingPreviewShowRuleOfThirds") as? Bool ?? true
@@ -1688,6 +1742,13 @@ class NotchSettings {
         rambleLocalLLMAllowLAN = false
         rambleLocalLLMEndpoint = Self.defaultRambleLocalLLMEndpoint
         rambleLocalLLMModel = Self.defaultRambleLocalLLMModel
+        geminiEnabled = false
+        geminiProviderMode = .byok
+        geminiModelTier = .balanced
+        geminiHostedProxyBaseURL = GeminiProxyEndpointValidator.defaultHostedProxyBaseURL
+        geminiAllowSearchGrounding = false
+        geminiAllowMediaUpload = false
+        geminiDisclosureAccepted = false
         selectedCameraUID = ""
         framingPreviewShowCrosshair = true
         framingPreviewShowRuleOfThirds = true

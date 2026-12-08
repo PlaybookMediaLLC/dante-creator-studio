@@ -378,6 +378,7 @@ struct SectionRuntimeBudgetBar: View, Equatable {
                 }
                 .padding(.vertical, 1)
             }
+            .fixedSize(horizontal: false, vertical: true)
             .onChange(of: activeSegmentID) { _, newID in
                 guard let newID else { return }
                 if reduceMotion {

@@ -758,6 +758,17 @@ struct RambleCaptureSheet: View {
                         }
                         .disabled(!isLocalLLMReady)
                     }
+
+                    if settings.geminiEnabled {
+                        Button {
+                            runGeminiTighten()
+                        } label: {
+                            Label(
+                                "Tighten with Gemini AI (\(settings.geminiProviderMode.shortLabel))",
+                                systemImage: "sparkles.rectangle.stack"
+                            )
+                        }
+                    }
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "sparkles")
@@ -1152,6 +1163,49 @@ struct RambleCaptureSheet: View {
                         refined,
                         label: "Local LLM Tighten",
                         source: .localLLM
+                    )
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    if refinementGeneration == expectedGen { isRefining = false }
+                }
+            } catch {
+                await MainActor.run {
+                    guard refinementGeneration == expectedGen else { return }
+                    isRefining = false
+                    refinementError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func runGeminiTighten() {
+        session.commitManualEditsIfNeeded()
+        refinementTask?.cancel()
+        refinementGeneration &+= 1
+        let expectedGen = refinementGeneration
+        let inputText = session.editableText
+        let format = session.format
+        let options = session.options
+        let snapshot = settings.geminiSettingsSnapshot
+        isRefining = true
+        refinementError = nil
+
+        refinementTask = Task {
+            do {
+                let refined = try await refinementService.tightenWithGemini(
+                    text: inputText,
+                    format: format,
+                    options: options,
+                    snapshot: snapshot
+                )
+                await MainActor.run {
+                    guard refinementGeneration == expectedGen else { return }
+                    isRefining = false
+                    _ = session.applyRefinedScript(
+                        refined,
+                        label: "Gemini AI Tighten",
+                        source: .gemini
                     )
                 }
             } catch is CancellationError {

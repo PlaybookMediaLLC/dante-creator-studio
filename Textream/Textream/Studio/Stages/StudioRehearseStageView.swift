@@ -40,6 +40,9 @@ struct StudioRehearseStageView: View {
     var thumbnailHydrationRevision: Int = 0
     var onEditPackaging: (() -> Void)? = nil
     var onRequestHydrateThumbnail: ((String) -> Void)? = nil
+    var onRewriteHardLinesWithAI: (() -> Void)? = nil
+    var onExtractPronunciationsWithAI: (() -> Void)? = nil
+    var onCritiquePacingWithAI: (() -> Void)? = nil
 
     var body: some View {
         ScrollView {
@@ -114,6 +117,42 @@ struct StudioRehearseStageView: View {
                                 .foregroundStyle(palette.textSecondary)
                         }
                         Spacer()
+                        if let onRewriteHardLinesWithAI {
+                            Button {
+                                onRewriteHardLinesWithAI()
+                            } label: {
+                                Label("Rewrite Hard Lines", systemImage: "sparkles")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(!hasPlayableContent)
+                            .accessibilityIdentifier("macRehearseAIRewriteButton")
+                            .help("Use Gemini AI to rewrite hard-to-say lines with a diff preview")
+                        }
+                        if let onExtractPronunciationsWithAI {
+                            Button {
+                                onExtractPronunciationsWithAI()
+                            } label: {
+                                Label("Extract Pronunciations", systemImage: "character.phonetic")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(!hasPlayableContent)
+                            .accessibilityIdentifier("macRehearseAIExtractPronunciationsButton")
+                            .help("Extract tricky brand names and jargon into your Pronunciation Dictionary")
+                        }
+                        if let onCritiquePacingWithAI {
+                            Button {
+                                onCritiquePacingWithAI()
+                            } label: {
+                                Label("Pacing Critique", systemImage: "metronome")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(!hasPlayableContent)
+                            .accessibilityIdentifier("macRehearseAIPacingCritiqueButton")
+                            .help("Get Gemini pre-shoot pacing and breath rhythm coaching notes")
+                        }
                         Button("Format for Teleprompter") {
                             onFormatForTeleprompter()
                         }

@@ -285,7 +285,49 @@ export function DocsPage() {
             and your bracket stage cues.
           </p>
 
-          <h2 id="shortcuts">10. Keyboard Shortcuts (macOS)</h2>
+          <h2 id="gemini-ai">10. Optional AI Copilot, Thumbnail Studio Pro &amp; Publish Approval</h2>
+          <p>
+            All cloud AI features are <strong>off by default</strong>. Enable
+            them in{' '}
+            <strong>Settings → Connections → AI Assistant (Gemini)</strong>{' '}
+            using either your own Gemini API key (stored device-only in Apple
+            Keychain) or the optional zero-retention Hosted Backend Proxy:
+          </p>
+          <ul>
+            <li>
+              <strong>Write &amp; Rehearse AI Copilot:</strong> Rewrite for
+              spoken cadence, trim to your target duration, generate A/B hook
+              variants, add bracket stage cues, and suggest phonetic guides or
+              pacing critiques — every edit supports genuine native Undo.
+            </li>
+            <li>
+              <strong>Thumbnail Studio Pro &amp; Anti-Clickbait Titles:</strong>{' '}
+              Upload up to 14 personal reference photos or Personas, compose
+              non-destructive layers with Apple Vision subject cutouts and
+              Text-Behind-Subject depth, evaluate thumbnails across 5 pillars
+              with one-click fixes, and generate script-grounded platform
+              titles.
+            </li>
+            <li>
+              <strong>Post-Shoot Publish Pack (Review <code>⌘4</code>):</strong>{' '}
+              Generate word-timed YouTube chapters (anchored at{' '}
+              <code>00:00</code>), descriptions with verified script source
+              links, timecode-locked multi-language <code>.srt</code> /{' '}
+              <code>.vtt</code> captions, and platform social captions.
+            </li>
+            <li>
+              <strong>Format Conversion, Audits &amp; Approval Dashboard:</strong>{' '}
+              Convert takes on-device via AVFoundation + Apple Vision
+              auto-reframe (16:9, 9:16 Shorts/Reels/TikTok, 4:5 LinkedIn,
+              Podcast M4A), run offline or multimodal Copyright Preflight (with
+              mandatory non-legal-advice disclaimer) and 4-pillar Brand
+              Consistency audits, lock approved revisions with a SHA-256
+              fingerprint, and export a complete Publish Bundle with a
+              standalone <code>approval-summary.html</code> dossier.
+            </li>
+          </ul>
+
+          <h2 id="shortcuts">11. Keyboard Shortcuts (macOS)</h2>
           <p>
             All studio shortcuts are available from the menu bar and via{' '}
             <strong>Help → Keyboard Shortcuts</strong> (<code>⌘/</code>). Configure

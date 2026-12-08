@@ -26,6 +26,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
     case director
     // Integrations
     case obs
+    case geminiAI
     case shortcuts
     // System
     case about
@@ -45,6 +46,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .browser:         return "Remote"
         case .director:        return "Director"
         case .obs:             return "OBS Studio"
+        case .geminiAI:        return "Gemini AI"
         case .shortcuts:       return "Shortcuts & Hardware"
         case .about:           return "About & Reset"
         }
@@ -74,6 +76,8 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
             return "Let a producer or iOS Studio Remote control scripts and live sessions over your network."
         case .obs:
             return "Sync teleprompter start and stop automatically with OBS Studio WebSocket v5."
+        case .geminiAI:
+            return "Optional opt-in Google Gemini API (BYOK Keychain or Hosted Proxy) for studio script, thumbnail, and publish workflows."
         case .shortcuts:
             return "Hands-free clickers, foot pedals, game controllers, and studio keyboard shortcuts."
         case .about:
@@ -94,6 +98,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .browser:         return "antenna.radiowaves.left.and.right"
         case .director:        return "megaphone"
         case .obs:             return "record.circle"
+        case .geminiAI:        return "sparkles"
         case .shortcuts:       return "keyboard"
         case .about:           return "info.circle"
         }
@@ -107,15 +112,15 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
             return .voiceAndAI
         case .external, .browser, .director:
             return .studio
-        case .obs, .shortcuts:
+        case .obs, .geminiAI, .shortcuts:
             return .integrations
         case .about:
             return .system
         }
     }
 
-    /// 5-category Settings consolidation (`#146` D21 / `SIMP-6` / `API-6`): keeps all 13
-    /// `SettingsTab` cases and 49 `SettingsSearchIndex` items intact while presenting a 5-item
+    /// 5-category Settings consolidation (`#146` D21 / `SIMP-6` / `API-6`): keeps all
+    /// `SettingsTab` cases and `SettingsSearchIndex` items intact while presenting a 5-item
     /// sidebar + horizontal segmented sub-tabs.
     var category: SettingsCategory {
         switch self {
@@ -125,7 +130,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
             return .prompter
         case .guidance, .models, .speechSynthesis:
             return .voice
-        case .browser, .director, .obs:
+        case .browser, .director, .obs, .geminiAI:
             return .connections
         case .shortcuts:
             return .shortcutsAndHardware
@@ -147,6 +152,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .browser:         return "Browser Monitor"
         case .director:        return "Director Console"
         case .obs:             return "OBS Studio"
+        case .geminiAI:        return "Gemini AI"
         case .shortcuts:       return "Shortcuts & Hardware"
         }
     }
@@ -186,7 +192,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .general:              return [.general, .appearance, .about]
         case .prompter:             return [.teleprompter, .reading, .external]
         case .voice:                return [.guidance, .models, .speechSynthesis]
-        case .connections:          return [.browser, .director, .obs]
+        case .connections:          return [.browser, .director, .obs, .geminiAI]
         case .shortcutsAndHardware: return [.shortcuts]
         }
     }
@@ -854,6 +860,26 @@ enum SettingsSearchIndex {
             subtitle: "Start and stop OBS recording from the teleprompter and anchor captions to 00:00:00:00.",
             keywords: ["obs", "two-way", "startrecord", "stoprecord", "trigger", "frame-aligned", "timecode", "captions", "markers", "sync"],
             icon: "arrow.left.arrow.right.circle"
+        ),
+
+        // Gemini AI
+        SettingsSearchItem(
+            id: "connections.geminiAI",
+            tab: .geminiAI,
+            section: "Cloud AI (Opt-In)",
+            title: "Gemini AI Studio Integration",
+            subtitle: "Enable optional Google Gemini API (BYOK Keychain or Hosted Backend Proxy) for script, thumbnail, and publish automation.",
+            keywords: ["gemini", "ai", "google", "api key", "byok", "keychain", "proxy", "hosted", "backend", "thumbnail", "nano banana", "chapters", "titles", "descriptions"],
+            icon: "sparkles"
+        ),
+        SettingsSearchItem(
+            id: "connections.geminiModels",
+            tab: .geminiAI,
+            section: "Model routing",
+            title: "Gemini Model Tier & Privacy",
+            subtitle: "Choose Economy, Balanced, or Studio Pro routing across Gemini 4 Hydrogen, Gemini 4 Neon, and Nano Banana 2.1.",
+            keywords: ["gemini", "model", "hydrogen", "neon", "carbon", "nano banana", "search grounding", "privacy", "usage"],
+            icon: "cpu"
         ),
 
         // Shortcuts & Hardware
