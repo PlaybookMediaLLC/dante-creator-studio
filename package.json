@@ -1,8 +1,9 @@
 {
   "name": "dante-for-creators-devx",
   "private": true,
-  "description": "DevX command entrypoints for Dante for Creators (PlaybookMediaLLC/textream)",
+  "description": "DevX command entrypoints for Dante for Creators (PlaybookMediaLLC/dante-creator-studio)",
   "scripts": {
+    "prepare": "bash scripts/install-git-hooks.sh || true",
     "devx:video-evidence": "python3 -B tooling/pr-video-evidence/cli.py",
     "devx:video-evidence:doctor": "python3 -B tooling/pr-video-evidence/cli.py doctor",
     "devx:video-evidence:validate": "python3 -B tooling/pr-video-evidence/cli.py validate",
@@ -10,7 +11,10 @@
     "web:build": "npm --prefix web run build",
     "web:preview": "npm --prefix web run preview",
     "web:typecheck": "npm --prefix web run typecheck",
+    "web:lint": "npm --prefix web run lint",
+    "web:depcruise": "npm --prefix web run depcruise",
     "web:test": "npm --prefix web run test",
+    "web:mutate": "npm --prefix web run mutate",
     "web:deploy": "npm --prefix web run deploy",
     "guardrails": "python3 -B tooling/guardrails/cli.py all",
     "guardrails:fast": "python3 -B tooling/guardrails/cli.py all --fast",
@@ -19,11 +23,13 @@
     "guardrails:arch": "python3 -B tooling/guardrails/cli.py arch",
     "guardrails:formal": "python3 -B tooling/guardrails/cli.py formal --require-tlc",
     "guardrails:impact": "python3 -B tooling/guardrails/cli.py impact --base-ref origin/master",
+    "guardrails:context": "python3 -B tooling/guardrails/cli.py context",
     "guardrails:mutate": "python3 -B tooling/guardrails/cli.py mutate",
     "guardrails:integrity": "python3 -B tooling/guardrails/cli.py integrity --base-ref origin/master",
     "guardrails:dashboard": "python3 -B tooling/guardrails/cli.py dashboard",
     "guardrails:perf": "npm --prefix web run build && python3 -B tooling/guardrails/cli.py web-budgets && npm --prefix web run test",
     "guardrails:e2e": "python3 -B tooling/guardrails/cli.py e2e --with-perf",
+    "guardrails:evals": "python3 -B tooling/agent-evals/runner.py --validate-datasets --run-graders",
     "guardrails:install-hooks": "bash scripts/install-git-hooks.sh"
   }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified CLI for Dante for Creators (`PlaybookMediaLLC/textream`) PR video evidence.
+"""Unified CLI for Dante for Creators (`PlaybookMediaLLC/dante-creator-studio`) PR video evidence.
 
 Subcommands:
   doctor    Verify ffmpeg, ffprobe, Playwright Chromium, and TTS backends.
@@ -95,7 +95,7 @@ def _detect_repository() -> str:
         if part.endswith(".git"):
             part = part[:-4]
         return part
-    return "PlaybookMediaLLC/textream"
+    return "PlaybookMediaLLC/dante-creator-studio"
 
 
 class _QuietStaticHandler(http.server.SimpleHTTPRequestHandler):
@@ -417,7 +417,7 @@ def cmd_record(args: argparse.Namespace) -> int:
 
     # 5. Build timed caption cues anchored to observed beat start times
     cues: list[CaptionCue] = []
-    for beat_rec, seg in zip(capture.beats, synthesized):
+    for beat_rec, seg in zip(capture.beats, synthesized, strict=True):
         cues.append(
             CaptionCue(
                 index=beat_rec.index,
@@ -477,6 +477,12 @@ def cmd_record(args: argparse.Namespace) -> int:
     if args.limitation:
         known_limitations.extend(args.limitation)
 
+    if not args.video_url:
+        print(
+            "[pr-video-evidence] WARNING: --video-url omitted; using placeholder 'attached-in-review-thread' "
+            "(valid locally, rejected by PR CI --pr-context unless replaced with an uploaded HTTPS URL).",
+            file=sys.stderr,
+        )
     manifest = build_manifest(
         repository=repository,
         branch=branch,

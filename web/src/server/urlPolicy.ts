@@ -103,9 +103,17 @@ export function isAllowedAppcastUrl(raw: string | undefined): boolean {
   if (host === 'github.com' && !GITHUB_REPO_PREFIXES.some((prefix) => parsed.pathname.startsWith(prefix))) {
     return false
   }
-  // Prevent self-recursion back onto the Worker's own appcast route (case & trailing/repeated-slash insensitive).
-  if (host === 'creators.usedante.app' && normPath.toLowerCase() === '/appcast.xml') {
-    return false
+  // Prevent self-recursion back onto the Worker's own appcast route (percent-decoded, case & slash insensitive).
+  if (host === 'creators.usedante.app') {
+    let decodedNormPath: string
+    try {
+      decodedNormPath = normalizePathname(decodeURIComponent(normPath)).toLowerCase()
+    } catch {
+      return false
+    }
+    if (decodedNormPath === '/appcast.xml') {
+      return false
+    }
   }
   return true
 }

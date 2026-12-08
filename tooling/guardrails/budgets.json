@@ -16,7 +16,52 @@
       "Textream/Benchmark.swift": 1,
       "TextreamiOS/Capture/CameraPreview.swift": 1
     },
-    "dispatch_main_sync": {}
+    "dispatch_main_sync": {},
+    "dante_synthesis_unchecked_sendable": {
+      "Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Core/AppleSpeechEngine.swift": 4,
+      "Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Core/FluidAudioSpeechEngine.swift": 1,
+      "Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Core/SpeechResourceArbiter.swift": 1
+    },
+    "nonisolated_unsafe": {
+      "Shared/ArchiveZipReader.swift": 2,
+      "Shared/HardwareControlBridge.swift": 1,
+      "Shared/LocalFileSyncCoordinator.swift": 1,
+      "Shared/Media/StudioMediaConverter.swift": 1,
+      "Shared/PreRollCountdown.swift": 1,
+      "Shared/ScriptImporter.swift": 28,
+      "Shared/ScriptLibrary.swift": 1,
+      "SharedSynthesis/Batch/ListeningPlaylistController.swift": 4,
+      "Textream/DictationManager.swift": 13,
+      "Textream/GlobalHotkeyMonitor.swift": 8,
+      "Textream/HighlightingTextEditor.swift": 2,
+      "Textream/NotchOverlayController.swift": 7,
+      "Textream/OBSWebSocketClient.swift": 4,
+      "Textream/Studio/Camera/AVFoundationCameraBackend.swift": 7,
+      "Textream/Studio/Camera/MacCameraPreviewSurfaceView.swift": 2,
+      "Textream/Studio/Camera/MacCameraSessionCoordinator.swift": 2,
+      "Textream/Studio/Coordinators/MacAudioMeterMonitor.swift": 5,
+      "TextreamiOS/Capture/CaptureController.swift": 21,
+      "TextreamiOS/Capture/MultiTakeVideoComposer.swift": 3,
+      "TextreamiOS/Capture/SavedRecordingsStore.swift": 3,
+      "TextreamiOS/Models/PreRollAudioCuePlayer.swift": 3,
+      "TextreamiOS/Speech/SpeechFollower.swift": 2
+    },
+    "xctest_env_branch": {
+      "Shared/ScriptSyncEngine.swift": 1,
+      "SharedSynthesis/Routing/AudioRoutePolicy.swift": 1,
+      "Textream/AppUpdateController.swift": 2,
+      "Textream/ContentView.swift": 2,
+      "Textream/DictationManager.swift": 1,
+      "Textream/GlobalHotkeyMonitor.swift": 1,
+      "Textream/SettingsView.swift": 2,
+      "Textream/SpeechRecognizer.swift": 1,
+      "Textream/Studio/Camera/AVFoundationCameraBackend.swift": 2,
+      "Textream/Studio/Coordinators/StudioWorkspaceCoordinator.swift": 1,
+      "Textream/TakeHistoryStore.swift": 1,
+      "Textream/TextreamApp.swift": 4,
+      "TextreamiOS/Models/PreRollAudioCuePlayer.swift": 1,
+      "TextreamiOS/Views/RootView.swift": 1
+    }
   },
   "repo_hygiene": {
     "max_tracked_file_bytes": 5242880,

@@ -18,6 +18,7 @@ Fail-closed design:
 
 from __future__ import annotations
 
+import ast
 from collections import deque
 import json
 from pathlib import Path
@@ -39,8 +40,6 @@ TS_MULTILINE_IMPORT_RE = re.compile(
     re.MULTILINE,
 )
 TS_DYNAMIC_IMPORT_RE = re.compile(r"""\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)""")
-PY_FROM_RE = re.compile(r"^\s*from\s+(\.*[\w.]*)\s+import\b", re.MULTILINE)
-PY_IMPORT_RE = re.compile(r"^\s*import\s+([\w.]+)", re.MULTILINE)
 
 DOC_ONLY_EXTENSIONS: frozenset[str] = frozenset({".md", ".txt", ".png", ".jpg", ".webp", ".svg", ".gif"})
 # Docs files that ARE coupled to application runtime or verification policy (never doc-only fast-path!)
@@ -164,7 +163,7 @@ def build_dependency_graph(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
                 if target:
                     _add_edge(src_rel, target)
 
-    # 2. Python imports in tooling/, scripts/, tests/
+    # 2. Python imports in tooling/, scripts/, tests/ (AST-parsed so comments/strings never create false edges)
     for base_rel in ("tooling", "scripts", "tests"):
         base_dir = repo_root / base_rel
         if not base_dir.is_dir():
@@ -173,14 +172,26 @@ def build_dependency_graph(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
             src_rel = f.relative_to(repo_root).as_posix()
             edges.setdefault(src_rel, set())
             text = f.read_text(encoding="utf-8", errors="ignore")
-            for m in PY_FROM_RE.finditer(text):
-                target = _resolve_py_import(f, m.group(1), repo_root)
-                if target:
-                    _add_edge(src_rel, target)
-            for m in PY_IMPORT_RE.finditer(text):
-                target = _resolve_py_import(f, m.group(1), repo_root)
-                if target:
-                    _add_edge(src_rel, target)
+            try:
+                tree = ast.parse(text)
+            except SyntaxError:
+                continue
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        target = _resolve_py_import(f, alias.name, repo_root)
+                        if target:
+                            _add_edge(src_rel, target)
+                elif isinstance(node, ast.ImportFrom):
+                    mod_spec = ("." * node.level) + (node.module or "")
+                    target = _resolve_py_import(f, mod_spec, repo_root)
+                    if target:
+                        _add_edge(src_rel, target)
+                    elif node.level > 0 and not node.module:
+                        for alias in node.names:
+                            sub_target = _resolve_py_import(f, ("." * node.level) + alias.name, repo_root)
+                            if sub_target:
+                                _add_edge(src_rel, sub_target)
 
     # 3. Registry-declared cross-module & Swift dependencies
     gp_doc = load_golden_paths(repo_root)
@@ -399,6 +410,8 @@ def analyze_impact(
     if tier == 3 or web_touched:
         commands.extend(
             [
+                "npm --prefix web run lint",
+                "npm --prefix web run depcruise",
                 "npm --prefix web run typecheck",
                 "npm --prefix web run test",
                 "npm --prefix web run build",
@@ -408,6 +421,11 @@ def analyze_impact(
         )
     if tier == 3 or python_touched:
         commands.append("python3 -B -m unittest discover -s tests -p 'test_*.py' -v")
+    if tier == 3 or any(
+        f in {"AGENTS.md", "CLAUDE.md"} or f.startswith(("tooling/agent-evals/", ".agents/skills/"))
+        for f in changed_files
+    ):
+        commands.append("python3 -B tooling/agent-evals/runner.py --validate-datasets --run-graders")
     if tier == 3 or bool({"GP-08", "GP-09", "GP-10", "GP-11", "GP-12"} & set(impacted_gps)):
         commands.append("python3 -B tooling/guardrails/cli.py mutate")
     if tier == 3 or go_touched:

@@ -14,11 +14,11 @@ Apple's [Developer ID guide](https://developer.apple.com/help/account/certificat
 
 ## Configure GitHub Actions secrets
 
-Use [this repository's Actions secrets](https://github.com/PlaybookMediaLLC/textream/settings/secrets/actions). Keep keys and passwords out of source files, chat, and command-line arguments. Upload the certificate through standard input, and enter passwords at the hidden prompts:
+Use [this repository's Actions secrets](https://github.com/PlaybookMediaLLC/dante-creator-studio/settings/secrets/actions). Keep keys and passwords out of source files, chat, and command-line arguments. Upload the certificate through standard input, and enter passwords at the hidden prompts:
 
 ```bash
-base64 -i /path/to/developer-id.p12 | gh secret set MACOS_CERT_P12_BASE64 -R PlaybookMediaLLC/textream
-gh secret set MACOS_CERT_PASSWORD -R PlaybookMediaLLC/textream
+base64 -i /path/to/developer-id.p12 | gh secret set MACOS_CERT_P12_BASE64 -R PlaybookMediaLLC/dante-creator-studio
+gh secret set MACOS_CERT_PASSWORD -R PlaybookMediaLLC/dante-creator-studio
 ```
 
 For notarization, configure **one** complete method:
@@ -33,8 +33,8 @@ The Apple Account method defaults to Team `T44K9669GA`; `APPLE_TEAM_ID` can over
 For the Apple Account method, open [account.apple.com](https://account.apple.com), choose Sign-In and Security > App-Specific Passwords, and generate a password named `Dante GitHub Releases`. Two-factor authentication is required. Store the generated password as `APPLE_APP_PASSWORD`, not your normal Apple Account password:
 
 ```bash
-gh secret set APPLE_ID -R PlaybookMediaLLC/textream
-gh secret set APPLE_APP_PASSWORD -R PlaybookMediaLLC/textream
+gh secret set APPLE_ID -R PlaybookMediaLLC/dante-creator-studio
+gh secret set APPLE_APP_PASSWORD -R PlaybookMediaLLC/dante-creator-studio
 ```
 
 Apple documents [app-specific passwords](https://support.apple.com/en-us/102654). Changing the main account password revokes existing app-specific passwords.

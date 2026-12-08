@@ -12,6 +12,8 @@ async function handleAppcastRequest(includeBody: boolean): Promise<Response> {
           'Content-Type': 'text/plain; charset=utf-8',
           'Cache-Control': 'public, max-age=60',
           'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "default-src 'none'; sandbox",
+          'Strict-Transport-Security': 'max-age=63072000; includeSubDomains',
         },
       },
     )
@@ -28,6 +30,8 @@ async function handleAppcastRequest(includeBody: boolean): Promise<Response> {
       'Content-Type': 'application/rss+xml; charset=utf-8',
       'Cache-Control': cacheControl,
       'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Strict-Transport-Security': 'max-age=63072000; includeSubDomains',
     },
   })
 }

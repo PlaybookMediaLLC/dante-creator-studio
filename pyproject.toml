@@ -1,0 +1,33 @@
+[tool.ruff]
+target-version = "py312"
+line-length = 140
+exclude = [".git", ".pr-evidence", "web/node_modules", "Textream"]
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "S"]
+ignore = [
+    "E501",   # Line length managed pragmatically across tables/regex literals
+    "S101",   # assert used in tests and invariants
+    "S107",   # test fixture default tokens in static harness helpers
+    "S108",   # tempfile / /tmp used in controlled test fixtures
+    "S110",   # deliberate fallbacks in optional tooling probes
+    "S310",   # validated HTTPS URLs verified by urlPolicy/generate_appcast
+    "S311",   # deterministic PRNGs in property-based tests (non-crypto)
+    "S314",   # ElementTree parsing after explicit DOCTYPE/ENTITY rejection
+    "S603",   # subprocess with explicit list argv (no shell=True)
+    "S607",   # standard PATH executables (git, node, java, python3)
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*.py" = ["S105", "S106", "S108", "B017"]
+"tooling/pr-video-evidence/*.py" = ["S105", "S106", "S602"]
+
+[tool.mypy]
+python_version = "3.12"
+explicit_package_bases = true
+exclude = ["^tooling/pr-video-evidence/"]
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true
+check_untyped_defs = true
+ignore_missing_imports = true

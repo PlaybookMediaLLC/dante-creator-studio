@@ -1,6 +1,6 @@
 # Pillar 06 — On-Device Speech Synthesis, Rehearsal Studio & Delivery Intelligence
 
-[← Pillar 05: Distribution, Platform Expansion & Monetization](./05-distribution-platform-expansion-monetization.md) · [Deep Wiki Index](./README.md) · [ADR-001](../adr/ADR-001-fluidaudio-kokoro-tts.md) · [ADR-002](../adr/ADR-002-broader-fluidaudio-evaluation.md)
+[← Pillar 05: Distribution, Platform Expansion & Monetization](./05-distribution-platform-expansion-monetization.md) · [Deep Wiki Index](./README.md) · [ADR-014](../adr/ADR-014-fluidaudio-kokoro-tts.md) · [ADR-015](../adr/ADR-015-broader-fluidaudio-evaluation.md)
 
 ---
 
@@ -97,7 +97,7 @@ flowchart TB
 
 ### Issue & Pillar Cross-Reference Map
 
-- **Pillar 06 Epic & Child Issues:** `#93` (Epic), `#94` (Engine & Capability Policy), `#95` (Offline Model Packs & Storage), `#96` (Table Read & Highlight Sync), `#97` (Pronunciation Dictionary & Planner), `#98` (Rehearsal Studio), `#99` (Audio-Informed Runtime & Delivery Profile), `#100` (Voiceover Studio & Mastering), `#101` (Audio Routing Safety & Producer Cues), `#102` (Multi-Speaker & Interview Q&A), `#103` (Multilingual Narration & CJK/RTL Captions), `#104` (Batch Queue, ZIP64 & Listening Playlists), `#105` (Audio-First NLE Handoff & Audio Descriptions), `#106` (Broader FluidAudio Evaluation, ADR-002 & Pillar 06 Wiki).
+- **Pillar 06 Epic & Child Issues:** `#93` (Epic), `#94` (Engine & Capability Policy), `#95` (Offline Model Packs & Storage), `#96` (Table Read & Highlight Sync), `#97` (Pronunciation Dictionary & Planner), `#98` (Rehearsal Studio), `#99` (Audio-Informed Runtime & Delivery Profile), `#100` (Voiceover Studio & Mastering), `#101` (Audio Routing Safety & Producer Cues), `#102` (Multi-Speaker & Interview Q&A), `#103` (Multilingual Narration & CJK/RTL Captions), `#104` (Batch Queue, ZIP64 & Listening Playlists), `#105` (Audio-First NLE Handoff & Audio Descriptions), `#106` (Broader FluidAudio Evaluation, ADR-015 & Pillar 06 Wiki).
 - **Extended Engineering Backlog Issues:** `#29` (Speakability), `#31` (Batch Shoot Queue), `#32` (Hook Variants), `#33` (NLE Markers), `#35` (Shot List), `#36` (Editor Handoff Pack), `#38` (WPM Calibration), `#39` (ASR Aliases), `#40` (Article Import), `#41` (Section Runtime Bar), `#43` (Locale Variants), `#45` (Audio Monitoring), `#46` (Speaker Roles), `#53` (Stage Cue Countdown), `#54` (Opt-In Delivery Telemetry), `#59` (`.transcript.json`), `#63` (Translated Subtitles), `#66` (Audio Export & Chapters), `#67` (Post-Take Pacing Audit), `#78` (Timed Scroll), `#86` (Accessibility).
 - **Cross-Pillar Synergies:** Feeds **Pillar 01** (linked studio capture + voiceover tracks), **Pillar 02** (FCPXML v1.10 / Resolve / Premiere native ingestion), **Pillar 03** (team role voiceovers & review), **Pillar 04** (pacing + personal delivery curve overlays), and **Pillar 05** (Pro/Studio value ladder & accessibility differentiation).
 
@@ -212,4 +212,4 @@ To measure whether Pillar 06 genuinely improves creator workflows **without** co
 | **27** | **Unified `ScriptQueue`, Crash-Safe `SynthesisJobQueue` & Streaming `Zip64ArchiveWriter`** | `ScriptQueue.swift`, `SynthesisJobQueue.swift`, `DanteSynthesisKit/DSP/Zip64ArchiveWriter.swift` | **Implemented** (`#104`) |
 | **28** | **Accessible `ListeningPlaylistController` with Resume Cursor & Capture Teardown** | `ListeningPlaylistController.swift` | **Implemented** *(iOS background audio mode deferred until UI surfaces)* (`#104`) |
 | **29** | **Rational `VideoTimebase`, DTD-Valid FCPXML v1.10 (`lane -1`/`-2`), DF EDL & `[AD:]` Stems** | `TakeExporters.swift`, `VoiceoverExporter.swift` | **Implemented** (`#105`) |
-| **30** | **5-Domain FluidAudio Benchmark Suite (`benchmarks/speech-synthesis/`) & ADR-002** | `benchmarks/speech-synthesis/run.go`, `docs/adr/ADR-002-broader-fluidaudio-evaluation.md` | **Implemented** (`#106`) |
+| **30** | **5-Domain FluidAudio Benchmark Suite (`benchmarks/speech-synthesis/`) & ADR-015** | `benchmarks/speech-synthesis/run.go`, `docs/adr/ADR-015-broader-fluidaudio-evaluation.md` | **Implemented** (`#106`) |

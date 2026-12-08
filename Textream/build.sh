@@ -232,6 +232,13 @@ if [ -n "${SIGNING_IDENTITY:-}" ]; then
     "$OUTPUT_APP"
 
   codesign --verify --deep --strict --verbose=2 "$OUTPUT_APP"
+  if [ -f "$COMPLIANCE_SCRIPT" ]; then
+    echo "🛡️  Verifying signed embedded entitlements…"
+    python3 -B "$COMPLIANCE_SCRIPT" \
+      --app-bundle "$OUTPUT_APP" \
+      --platform macos \
+      --require-signed
+  fi
 else
   echo "⚠️  SIGNING_IDENTITY is not set; creating a deeply ad-hoc signed build."
   sign_nested_code -

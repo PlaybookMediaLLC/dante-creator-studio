@@ -135,7 +135,7 @@ class PhaseDBenchmarksAndDocsTests(unittest.TestCase):
                 self.assertFalse(report["passed"], f"Expected passed=False for {label}")
 
     def test_adr_002_and_pillar_06_wiki_cross_links(self) -> None:
-        adr2_path = REPO_ROOT / "docs" / "adr" / "ADR-002-broader-fluidaudio-evaluation.md"
+        adr2_path = REPO_ROOT / "docs" / "adr" / "ADR-015-broader-fluidaudio-evaluation.md"
         wiki5_path = REPO_ROOT / "docs" / "wiki" / "05-distribution-platform-expansion-monetization.md"
         wiki6_path = REPO_ROOT / "docs" / "wiki" / "06-speech-synthesis-and-delivery-intelligence.md"
         wiki_readme_path = REPO_ROOT / "docs" / "wiki" / "README.md"
@@ -161,7 +161,7 @@ class PhaseDBenchmarksAndDocsTests(unittest.TestCase):
             "Validated",
             "Proposed / Gated",
             "Data Not Collected",
-            "ADR-002",
+            "ADR-015",
             "DanteSynthesisKit/Models/SynthesisModelManager.swift",
             "HighlightingTextEditor.swift",
             "BracketHighlightingTextEditor.swift",
@@ -173,7 +173,7 @@ class PhaseDBenchmarksAndDocsTests(unittest.TestCase):
         readme = wiki_readme_path.read_text(encoding="utf-8")
         self.assertIn("6 Pillars", readme)
         self.assertIn("06-speech-synthesis-and-delivery-intelligence.md", readme)
-        self.assertIn("ADR-002-broader-fluidaudio-evaluation.md", readme)
+        self.assertIn("ADR-015-broader-fluidaudio-evaluation.md", readme)
 
         # Verify all relative markdown links resolve to real files
         link_re = re.compile(r"\]\((\.\.?/[^)#\s]+)\)")

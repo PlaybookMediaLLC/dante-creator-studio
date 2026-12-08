@@ -1,8 +1,11 @@
 import { createServerFn } from '@tanstack/react-start'
+import { z } from 'zod'
 import { FALLBACK_RELEASE, SITE, type ReleaseInfo } from '../data/site'
 import { parseAllowedGitHubDownloadUrl, readBoundedText } from './urlPolicy'
 
-interface GitHubAsset {
+const SEMVER_TAG_RE = /^v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/
+
+interface GitHubAssetPayload {
   name?: string
   browser_download_url?: string
   size?: number
@@ -11,14 +14,40 @@ interface GitHubAsset {
 interface GitHubReleaseResponse {
   tag_name?: string
   html_url?: string
-  assets?: GitHubAsset[]
+  assets?: GitHubAssetPayload[]
+}
+
+let cachedReleaseSchema: z.ZodType<GitHubReleaseResponse> | null = null
+
+/**
+ * Lazily constructs the Zod schema on the server so module evaluation has zero top-level
+ * side effects and Vite tree-shakes `zod` (~76 KB + `Function('')` eval probe) out of
+ * the browser bundle.
+ */
+function getGitHubReleaseSchema(): z.ZodType<GitHubReleaseResponse> {
+  if (!cachedReleaseSchema) {
+    const assetSchema = z.object({
+      name: z.string().optional(),
+      browser_download_url: z.string().optional(),
+      size: z.number().finite().nonnegative().optional(),
+    })
+    cachedReleaseSchema = z.object({
+      tag_name: z
+        .string()
+        .max(64)
+        .transform((s) => s.trim())
+        .refine((s) => SEMVER_TAG_RE.test(s), 'Invalid semver tag_name'),
+      html_url: z.string().optional(),
+      assets: z.array(assetSchema).optional(),
+    })
+  }
+  return cachedReleaseSchema
 }
 
 const SUCCESS_CACHE_TTL_MS = 10 * 60 * 1000
 const FAILURE_BACKOFF_TTL_MS = 60 * 1000
 const FETCH_TIMEOUT_MS = 1500
 const MAX_RELEASE_JSON_BYTES = 512 * 1024
-const SEMVER_TAG_RE = /^v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/
 
 let cachedRelease: { value: ReleaseInfo; expiresAt: number } | null = null
 let inflightFetch: Promise<ReleaseInfo> | null = null
@@ -40,7 +69,7 @@ export function formatMegabytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB · Universal macOS`
 }
 
-export function mapGitHubRelease(payload: GitHubReleaseResponse): ReleaseInfo {
+export function mapGitHubRelease(payload: Partial<GitHubReleaseResponse>): ReleaseInfo {
   const rawTag = typeof payload.tag_name === 'string' ? payload.tag_name.trim() : undefined
   const safeTag = rawTag && SEMVER_TAG_RE.test(rawTag)
     ? rawTag
@@ -71,18 +100,6 @@ export function mapGitHubRelease(payload: GitHubReleaseResponse): ReleaseInfo {
     dmgUrl,
     sizeLabel: typeof dmgAsset?.size === 'number' ? formatMegabytes(dmgAsset.size) : FALLBACK_RELEASE.sizeLabel,
   }
-}
-
-function isValidReleasePayload(payload: unknown): payload is GitHubReleaseResponse {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    return false
-  }
-  const obj = payload as GitHubReleaseResponse
-  if (obj.assets !== undefined && !Array.isArray(obj.assets)) {
-    return false
-  }
-  const tag = obj.tag_name
-  return typeof tag === 'string' && SEMVER_TAG_RE.test(tag.trim())
 }
 
 export async function fetchLatestRelease(
@@ -141,15 +158,16 @@ export async function fetchLatestRelease(
         }
         return staleValue
       }
-      const parsed: unknown = JSON.parse(rawText)
-      if (!isValidReleasePayload(parsed)) {
+      const parsedJson: unknown = JSON.parse(rawText)
+      const validated = getGitHubReleaseSchema().safeParse(parsedJson)
+      if (!validated.success) {
         cachedRelease = {
           value: staleValue,
           expiresAt: Date.now() + FAILURE_BACKOFF_TTL_MS,
         }
         return staleValue
       }
-      const mapped = mapGitHubRelease(parsed)
+      const mapped = mapGitHubRelease(validated.data)
       cachedRelease = {
         value: mapped,
         expiresAt: Date.now() + SUCCESS_CACHE_TTL_MS,

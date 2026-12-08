@@ -149,6 +149,7 @@ on: [pull_request]
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - env:
           PR_TITLE: ${{ github.event.pull_request.title }}
@@ -194,6 +195,8 @@ jobs:
             self.assertIn("pull_request.title", joined)
             self.assertIn("/unsafe_script.yml", joined)
             self.assertIn("pull_request.head.ref", joined)
+            self.assertIn("missing mandatory `timeout-minutes:`", joined)
+            self.assertIn("floating action ref `actions/github-script@v7`", joined)
             self.assertNotIn("/safe.yml", joined)
 
     def test_secrets_hygiene_and_redos_guard_blocks_leaks_keys_conflicts_and_each_redos(self) -> None:

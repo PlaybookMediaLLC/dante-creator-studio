@@ -229,7 +229,7 @@ class _SimpleWebSocketServer:
                 return
             ws_key = key_match.group(1).strip()
             accept = base64.b64encode(
-                hashlib.sha1((ws_key + self.MAGIC).encode("utf-8")).digest()
+                hashlib.sha1((ws_key + self.MAGIC).encode("utf-8"), usedforsecurity=False).digest()
             ).decode("ascii")
             response = (
                 "HTTP/1.1 101 Switching Protocols\r\n"

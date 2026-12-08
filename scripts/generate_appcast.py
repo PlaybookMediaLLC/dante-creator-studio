@@ -139,8 +139,10 @@ def is_allowed_https_url(
         normalized_path += "/"
     if host == "github.com" and not normalized_path.startswith(GITHUB_REPO_PREFIXES):
         return False
-    if host == "creators.usedante.app" and normalized_path.rstrip("/").lower() == "/appcast.xml":
-        return False
+    if host == "creators.usedante.app":
+        decoded_path = posixpath.normpath(re.sub(r"/+", "/", unquote(normalized_path))).rstrip("/").lower()
+        if decoded_path == "/appcast.xml":
+            return False
     return True
 
 

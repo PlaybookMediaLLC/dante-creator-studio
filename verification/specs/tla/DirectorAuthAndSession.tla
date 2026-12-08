@@ -111,12 +111,18 @@ Next ==
     \/ DisableHTTP
     \/ EnableHTTP
 
-Spec == Init /\ [][Next]_vars
+Fairness ==
+    /\ WF_vars(ExpireLockout)
+
+Spec == Init /\ [][Next]_vars /\ Fairness
 
 \* ---- Safety Invariants ----
 WebTokenNeverExecutesPINCommands == ~pinOnlyByWeb
 UnauthenticatedNeverExecutesCommands == ~unauthCommandRan
 AuthenticatedPoolBounded == Cardinality(AuthClients) <= MaxAuth
 NoWebSessionWhenHTTPDisabled == (~httpIncluded) => (\A c \in Clients : clientTier[c] /= "webDirector")
+
+\* ---- Temporal Liveness Properties ----
+LockoutEventuallyExpires == pinLocked ~> ~pinLocked
 
 ====

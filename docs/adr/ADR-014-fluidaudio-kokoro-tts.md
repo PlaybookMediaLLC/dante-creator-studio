@@ -1,6 +1,6 @@
-# ADR-001: On-Device Neural Speech Synthesis via Pinned FluidAudio Kokoro v3
+# ADR-014: On-Device Neural Speech Synthesis via Pinned FluidAudio Kokoro v3
 
-- **Status:** Accepted (Phase A Implemented)
+- **Status:** Accepted (Phase A Implemented; renumbered from ADR-001 to eliminate numbering collision)
 - **Date:** 2026-11-29
 - **Epic / Issues:** `#93`, `#94`, `#95`, `#101`
 - **Owner:** Playbook Interactive Media LLC

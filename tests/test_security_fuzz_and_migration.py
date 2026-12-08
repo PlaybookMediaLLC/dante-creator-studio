@@ -253,5 +253,88 @@ class DirectorHarnessAuthAndConcurrencyTests(unittest.TestCase):
             self.assertEqual(harness.snapshot_commands(), [])
 
 
+class HypothesisPropertyAndDifferentialParityTests(unittest.TestCase):
+    def test_hypothesis_rejects_arbitrary_hostile_urls_and_malformed_ports(self) -> None:
+        """Hypothesis property-based test with automatic shrinking across hostile URL structures."""
+        from hypothesis import given, settings, strategies as st
+
+        @settings(max_examples=120, deadline=None, derandomize=True)
+        @given(
+            scheme=st.sampled_from(["http", "ftp", "javascript", "data", "file", "ws"]),
+            host=st.sampled_from(
+                ["evil.example", "github.com.evil.com", "127.0.0.1", "169.254.169.254", "[::1]", "localhost"]
+            ),
+            slug=st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789-_.", min_size=1, max_size=24),
+            bad_port=st.integers(min_value=1, max_value=65535).filter(lambda p: p != 443),
+        )
+        def _check(scheme: str, host: str, slug: str, bad_port: int) -> None:
+            for candidate in (
+                f"{scheme}://github.com/PlaybookMediaLLC/dante-creator-studio/{slug}",
+                f"https://{host}/PlaybookMediaLLC/dante-creator-studio/{slug}",
+                f"https://github.com:{bad_port}/PlaybookMediaLLC/dante-creator-studio/{slug}",
+                f"https://user:pass@github.com/PlaybookMediaLLC/dante-creator-studio/{slug}",
+                f"https://github.com/PlaybookMediaLLC/dante-creator-studio/../{slug}",
+            ):
+                self.assertFalse(generate_appcast.is_allowed_https_url(candidate), f"Rejected expected for {candidate!r}")
+
+        _check()
+
+    def test_cross_language_ts_python_url_policy_parity(self) -> None:
+        """Genuine differential parity check: executes real TS `urlPolicy.ts` and Python `generate_appcast.py` on identical corpus."""
+        import subprocess
+
+        corpus = [
+            "https://github.com/PlaybookMediaLLC/dante-creator-studio/releases/download/v1.20.0/Dante.app.zip",
+            "https://github.com/PlaybookMediaLLC/textream/releases/download/v1.8.0/Dante.app.zip",
+            "https://objects.githubusercontent.com/github-production-release-asset/1234/asset",
+            "https://release-assets.githubusercontent.com/github-production-release-asset/5678/asset",
+            "http://github.com/PlaybookMediaLLC/dante-creator-studio/releases/download/v1.0.0/a.zip",
+            "https://github.com/AttackerOrg/dante-creator-studio/releases/download/v1.0.0/a.zip",
+            "https://github.com/PlaybookMediaLLC/dante-creator-studio-evil/releases/download/v1.0.0/a.zip",
+            "https://github.com:8443/PlaybookMediaLLC/dante-creator-studio/releases/download/v1.0.0/a.zip",
+            "https://user:pass@github.com/PlaybookMediaLLC/dante-creator-studio/releases/download/v1.0.0/a.zip",
+            "https://github.com/PlaybookMediaLLC/dante-creator-studio/../../AttackerOrg/evil.zip",
+            "https://github.com/PlaybookMediaLLC/dante-creator-studio/%2e%2e/evil.zip",
+            "https://creators.usedante.app/appcast.xml",
+            "https://creators.usedante.app/%61ppcast.xml",
+            "https://169.254.169.254/latest/meta-data/",
+            "javascript:alert(1)",
+        ]
+        py_results = [generate_appcast.is_allowed_https_url(u) for u in corpus]
+        self.assertEqual(py_results[:4], [True, True, True, True])
+        self.assertEqual(py_results[4:], [False] * (len(corpus) - 4))
+
+        node_bin = shutil.which("node")
+        esbuild_entry = REPO_ROOT / "web/node_modules/esbuild/lib/main.js"
+        if node_bin and esbuild_entry.is_file():
+            js_runner = (
+                "const esbuild = require('./node_modules/esbuild');\n"
+                "const res = esbuild.buildSync({\n"
+                "  entryPoints: ['src/server/urlPolicy.ts'],\n"
+                "  bundle: true, write: false, format: 'cjs', platform: 'node'\n"
+                "});\n"
+                "const mod = { exports: {} };\n"
+                "new Function('exports', 'require', 'module', res.outputFiles[0].text)(mod.exports, require, mod);\n"
+                "const corpus = JSON.parse(process.argv[1]);\n"
+                "const out = corpus.map((u) => mod.exports.isAllowedAppcastUrl(u));\n"
+                "process.stdout.write(JSON.stringify(out));\n"
+            )
+            proc = subprocess.run(
+                [node_bin, "-e", js_runner, json.dumps(corpus)],
+                cwd=str(REPO_ROOT / "web"),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, f"TS urlPolicy differential runner failed: {proc.stderr}")
+            ts_results = json.loads(proc.stdout)
+            self.assertEqual(
+                ts_results,
+                py_results,
+                f"TS vs Python URL policy divergence:\n  TS={ts_results}\n  PY={py_results}",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

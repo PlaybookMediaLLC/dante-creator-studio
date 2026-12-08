@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "node_count": 162,
-  "edge_count": 481,
+  "node_count": 167,
+  "edge_count": 496,
   "dependencies": {
     "Textream/Shared/ArchiveZipReader.swift": [
       "Textream/Shared/ScriptLibrary.swift",
@@ -265,6 +265,10 @@
       "benchmarks/speech-tracking/Sources/bench/main.swift",
       "benchmarks/speech-tracking/run.go"
     ],
+    "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Core/SpeechResourceArbiter.swift": [
+      "scripts/verify_bundle_compliance.py",
+      "tooling/guardrails/static_guardrails.py"
+    ],
     "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Resources/SynthesisModelCatalog.json": [
       "scripts/verify_bundle_compliance.py",
       "tooling/guardrails/static_guardrails.py"
@@ -299,16 +303,19 @@
       "scripts/verify_bundle_compliance.py",
       "tooling/guardrails/static_guardrails.py"
     ],
+    "tests/test_agent_evals.py": [],
     "tests/test_appcast_generator.py": [],
     "tests/test_bundle_compliance.py": [],
     "tests/test_dictation.py": [],
     "tests/test_golden_path_protection.py": [
       "tooling/guardrails/architecture_rules.py",
       "tooling/guardrails/cli.py",
+      "tooling/guardrails/context.py",
       "tooling/guardrails/dashboard.py",
       "tooling/guardrails/formal_verifier.py",
       "tooling/guardrails/impact.py",
       "tooling/guardrails/registry.py",
+      "tooling/guardrails/static_guardrails.py",
       "tooling/guardrails/verification_integrity.py"
     ],
     "tests/test_guardrails.py": [
@@ -334,6 +341,10 @@
     "tests/test_synthesis_catalog_sync.py": [
       "scripts/verify_synthesis_catalog_sync.py"
     ],
+    "tooling/agent-evals/runner.py": [
+      "docs/adr/README.md",
+      "package.json"
+    ],
     "tooling/guardrails/__init__.py": [],
     "tooling/guardrails/architecture_rules.py": [
       "docs/adr/README.md",
@@ -345,6 +356,7 @@
       "docs/adr/README.md",
       "package.json",
       "tooling/guardrails/architecture_rules.py",
+      "tooling/guardrails/context.py",
       "tooling/guardrails/dashboard.py",
       "tooling/guardrails/e2e_and_perf.py",
       "tooling/guardrails/formal_verifier.py",
@@ -354,6 +366,13 @@
       "tooling/guardrails/static_guardrails.py",
       "tooling/guardrails/verification_integrity.py",
       "tooling/guardrails/web_budgets.py"
+    ],
+    "tooling/guardrails/context.py": [
+      "docs/adr/README.md",
+      "package.json",
+      "tooling/guardrails/impact.py",
+      "tooling/guardrails/registry.py",
+      "tooling/guardrails/static_guardrails.py"
     ],
     "tooling/guardrails/dashboard.py": [
       "docs/adr/README.md",
@@ -431,6 +450,10 @@
     "tooling/pr-video-evidence/scenarios/terminal_verification.py": [],
     "tooling/pr-video-evidence/tts.py": [],
     "tooling/pr-video-evidence/validator.py": [
+      "docs/adr/README.md",
+      "package.json"
+    ],
+    "verification/smt/verify_policies_and_timelines.py": [
       "docs/adr/README.md",
       "package.json"
     ],
@@ -736,6 +759,7 @@
       "web/src/components/sections/IosShowcaseSection.tsx",
       "web/src/components/sections/TrustSection.tsx",
       "web/src/data/navigation.ts",
+      "web/src/routes/__root.tsx",
       "web/src/routes/compare/$.ts",
       "web/src/routes/docs/index.tsx",
       "web/src/routes/ios.tsx",
@@ -1018,6 +1042,7 @@
     "Textream/Textream/TextreamService.swift": [],
     "Textream/TextreamiOS/Models/StudioRemoteClient.swift": [],
     "Textream/TextreamiOS/Speech/SpeechFollower.swift": [],
+    "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Core/SpeechResourceArbiter.swift": [],
     "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Resources/SynthesisModelCatalog.json": [],
     "Textream/build.sh": [],
     "Textream/scripts/resolve-spm.sh": [],
@@ -1042,8 +1067,10 @@
       "Textream/TextreamiOS/Speech/SpeechFollower.swift"
     ],
     "docs/adr/README.md": [
+      "tooling/agent-evals/runner.py",
       "tooling/guardrails/architecture_rules.py",
       "tooling/guardrails/cli.py",
+      "tooling/guardrails/context.py",
       "tooling/guardrails/dashboard.py",
       "tooling/guardrails/e2e_and_perf.py",
       "tooling/guardrails/formal_verifier.py",
@@ -1055,11 +1082,14 @@
       "tooling/guardrails/verification_integrity.py",
       "tooling/guardrails/verify_acceptance_scenarios.py",
       "tooling/guardrails/web_budgets.py",
-      "tooling/pr-video-evidence/validator.py"
+      "tooling/pr-video-evidence/validator.py",
+      "verification/smt/verify_policies_and_timelines.py"
     ],
     "package.json": [
+      "tooling/agent-evals/runner.py",
       "tooling/guardrails/architecture_rules.py",
       "tooling/guardrails/cli.py",
+      "tooling/guardrails/context.py",
       "tooling/guardrails/dashboard.py",
       "tooling/guardrails/e2e_and_perf.py",
       "tooling/guardrails/formal_verifier.py",
@@ -1071,7 +1101,8 @@
       "tooling/guardrails/verification_integrity.py",
       "tooling/guardrails/verify_acceptance_scenarios.py",
       "tooling/guardrails/web_budgets.py",
-      "tooling/pr-video-evidence/validator.py"
+      "tooling/pr-video-evidence/validator.py",
+      "verification/smt/verify_policies_and_timelines.py"
     ],
     "scripts/generate_appcast.py": [
       "Textream/build.sh",
@@ -1085,12 +1116,14 @@
       "Textream/Textream/ModelRepositoryStore.swift",
       "Textream/Textream/Resources/SpeechModelCatalog.json",
       "Textream/Textream/SpeechModelCatalog.swift",
+      "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Core/SpeechResourceArbiter.swift",
       "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Resources/SynthesisModelCatalog.json",
       "scripts/verify_synthesis_catalog_sync.py"
     ],
     "scripts/verify_synthesis_catalog_sync.py": [
       "tests/test_synthesis_catalog_sync.py"
     ],
+    "tests/test_agent_evals.py": [],
     "tests/test_appcast_generator.py": [],
     "tests/test_bundle_compliance.py": [],
     "tests/test_dictation.py": [],
@@ -1106,6 +1139,7 @@
     "tests/test_smart_text_fit.py": [],
     "tests/test_spm_resolution.py": [],
     "tests/test_synthesis_catalog_sync.py": [],
+    "tooling/agent-evals/runner.py": [],
     "tooling/guardrails/__init__.py": [],
     "tooling/guardrails/architecture_rules.py": [
       "tests/test_golden_path_protection.py",
@@ -1117,6 +1151,10 @@
     "tooling/guardrails/cli.py": [
       "tests/test_golden_path_protection.py",
       "tests/test_guardrails.py"
+    ],
+    "tooling/guardrails/context.py": [
+      "tests/test_golden_path_protection.py",
+      "tooling/guardrails/cli.py"
     ],
     "tooling/guardrails/dashboard.py": [
       "tests/test_golden_path_protection.py",
@@ -1141,6 +1179,7 @@
     "tooling/guardrails/impact.py": [
       "tests/test_golden_path_protection.py",
       "tooling/guardrails/cli.py",
+      "tooling/guardrails/context.py",
       "tooling/guardrails/dashboard.py",
       "tooling/guardrails/verify_acceptance_scenarios.py"
     ],
@@ -1157,6 +1196,7 @@
       "tests/test_golden_path_protection.py",
       "tooling/guardrails/architecture_rules.py",
       "tooling/guardrails/cli.py",
+      "tooling/guardrails/context.py",
       "tooling/guardrails/dashboard.py",
       "tooling/guardrails/impact.py",
       "tooling/guardrails/verify_acceptance_scenarios.py"
@@ -1166,11 +1206,14 @@
       "Textream/Textream/ModelRepositoryStore.swift",
       "Textream/Textream/Resources/SpeechModelCatalog.json",
       "Textream/Textream/SpeechModelCatalog.swift",
+      "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Core/SpeechResourceArbiter.swift",
       "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Resources/SynthesisModelCatalog.json",
       "scripts/verify_synthesis_catalog_sync.py",
+      "tests/test_golden_path_protection.py",
       "tests/test_guardrails.py",
       "tooling/guardrails/architecture_rules.py",
       "tooling/guardrails/cli.py",
+      "tooling/guardrails/context.py",
       "tooling/guardrails/dashboard.py",
       "tooling/guardrails/e2e_and_perf.py",
       "tooling/guardrails/formal_verifier.py",
@@ -1200,6 +1243,7 @@
     "tooling/pr-video-evidence/scenarios/terminal_verification.py": [],
     "tooling/pr-video-evidence/tts.py": [],
     "tooling/pr-video-evidence/validator.py": [],
+    "verification/smt/verify_policies_and_timelines.py": [],
     "web/src/components/features/EveryCreatorSection.tsx": [
       "web/src/routes/index.tsx",
       "web/tests/routes.test.tsx",
@@ -1384,7 +1428,8 @@
       "web/tests/frontend_ux_and_a11y.test.tsx"
     ],
     "web/src/routes/__root.tsx": [
-      "web/src/routeTree.gen.ts"
+      "web/src/routeTree.gen.ts",
+      "web/tests/routes.test.tsx"
     ],
     "web/src/routes/appcast[.]xml.ts": [
       "web/src/routeTree.gen.ts",

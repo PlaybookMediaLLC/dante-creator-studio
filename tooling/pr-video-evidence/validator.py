@@ -22,6 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
+import re
 import subprocess
 from typing import Any
 
@@ -157,6 +158,27 @@ def git_changed_files(repo_root: Path, base_ref: str, head_ref: str = "HEAD") ->
     return [entry for entry in raw.split("\0") if entry]
 
 
+def required_specialist_domains(changed_files: list[str]) -> dict[str, set[str]]:
+    """Map high-risk changed file paths to required domain specialist reviewer tokens."""
+    required: dict[str, set[str]] = {}
+    for raw_path in changed_files:
+        norm = re.sub(r"^(?:\./)+", "", raw_path.strip().replace("\\", "/")).lstrip("/")
+        if not norm:
+            continue
+        if (
+            norm.endswith((".entitlements", "PrivacyInfo.xcprivacy", "BrowserServer.swift", "DirectorServer.swift", "OBSWebSocketClient.swift", "DanteAppLinks.swift"))
+            or norm in {"Textream/build.sh", ".github/workflows/release.yml", "web/src/server/urlPolicy.ts", "web/src/server/appcast.ts"}
+        ):
+            required["networking/security/signing"] = {"security", "network", "signing", "privacy"}
+        if norm.endswith(("PromptMatcher.swift", "LocalSpeechEngine.swift", "SpeechRecognizer.swift", "SpeechFollower.swift")) or norm.startswith("benchmarks/speech-tracking/"):
+            required["speech/audio/performance"] = {"speech", "audio", "perf", "performance"}
+        if norm.startswith(("Textream/Textream/Studio/", "Textream/TextreamiOS/Views/")) or norm.endswith(("ContentView.swift", "RootView.swift")):
+            required["swiftui/ui/accessibility"] = {"swiftui", "ui", "a11y", "accessibility"}
+        if norm.startswith(("web/src/server/", "tooling/guardrails/", "tooling/pr-video-evidence/")):
+            required["web/docs/devx"] = {"web", "devx", "docs", "guardrails", "tooling"}
+    return required
+
+
 def validate_manifest(
     manifest: Any,
     *,
@@ -270,10 +292,14 @@ def validate_manifest(
             path_str = str(video.get("path") or "").strip()
             if pr_context:
                 if not url_str:
-                    errors.append("PR video metadata must include an accessible 'url' or delivered attachment marker.")
+                    errors.append("PR video metadata must include an accessible HTTPS 'url' (or CI artifact URL).")
                 elif url_str.startswith("file://"):
                     errors.append(
-                        "PR video 'url' must not be a local 'file://' path; provide an accessible link or 'attached-in-review-thread'."
+                        "PR video 'url' must not be a local 'file://' path; provide an accessible HTTPS link or CI artifact URL."
+                    )
+                elif url_str.lower() == "attached-in-review-thread" or not url_str.startswith("https://"):
+                    errors.append(
+                        f"PR video 'url' must be a verifiable 'https://' URL (got '{url_str}'); unverified placeholder strings are disallowed."
                     )
             else:
                 if not url_str and not path_str:
@@ -362,6 +388,14 @@ def validate_manifest(
                 errors.append(
                     f"Independent engineering review missing mandatory core reviewer(s): {', '.join(missing_core)}."
                 )
+            if changed_files:
+                required_specialists = required_specialist_domains(changed_files)
+                for domain_label, accepted_tokens in required_specialists.items():
+                    if not any(any(tok in r for tok in accepted_tokens) for r in normalized_reviewers):
+                        errors.append(
+                            f"Independent engineering review missing required {domain_label} specialist reviewer "
+                            f"(expected reviewer identity matching one of {sorted(accepted_tokens)})."
+                        )
 
         reviewed_sha = str(review.get("reviewed_commit_sha") or "").strip()
         target_sha = (expected_sha or manifest_sha).strip()

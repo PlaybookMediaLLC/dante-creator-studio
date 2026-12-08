@@ -1,4 +1,4 @@
-"""Executable mechanical enforcement of Core Architectural ADRs (`ADR-001` – `ADR-013`).
+"""Executable mechanical enforcement of Core Architectural ADRs (`ADR-001` – `ADR-015`).
 
 Every violation reports:
   [RULE-ID / ADR-NNN] <file>:<line>: <reason> | Remediation: <expected fix>
@@ -6,10 +6,10 @@ Every violation reports:
 
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 import re
-from typing import Any
 
 from .registry import load_golden_paths, load_invariants
 from .static_guardrails import CheckOutcome, REPO_ROOT
@@ -23,7 +23,25 @@ TS_MULTILINE_IMPORT_RE = re.compile(
     re.MULTILINE,
 )
 TS_DYNAMIC_IMPORT_RE = re.compile(r"""\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)""")
-PY_IMPORT_RE = re.compile(r"^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))", re.MULTILINE)
+
+
+def _iter_python_imports(text: str) -> list[tuple[int, str]]:
+    """Extract (lineno, module_spec) pairs from Python source via ast.parse (ignores comments/docstrings)."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                found.append((node.lineno, alias.name))
+        elif isinstance(node, ast.ImportFrom):
+            prefix = "." * node.level
+            mod = f"{prefix}{node.module or ''}"
+            if mod:
+                found.append((node.lineno, mod))
+    return found
 
 
 def _fmt_violation(rule_id: str, adr: str, location: str, reason: str, remediation: str) -> str:
@@ -320,10 +338,8 @@ def check_arch_003_module_boundaries(repo_root: Path = REPO_ROOT) -> list[str]:
         for py_file in sorted(guardrails_dir.rglob("*.py")):
             rel = py_file.relative_to(repo_root).as_posix()
             text = py_file.read_text(encoding="utf-8", errors="ignore")
-            for match in PY_IMPORT_RE.finditer(text):
-                mod = match.group(1) or match.group(2) or ""
+            for lineno, mod in _iter_python_imports(text):
                 if mod == "tests" or mod.startswith("tests."):
-                    lineno = text[: match.start()].count("\n") + 1
                     errors.append(
                         _fmt_violation(
                             "ARCH-003",
@@ -337,7 +353,7 @@ def check_arch_003_module_boundaries(repo_root: Path = REPO_ROOT) -> list[str]:
 
 
 def check_arch_004_security_boundaries_and_type_safety(repo_root: Path = REPO_ROOT) -> list[str]:
-    """ARCH-004 (ADR-004, ADR-008): Enforce security headers on every route Response and ban type/lint bypasses in web/src/server/."""
+    """ARCH-004 (ADR-004, ADR-008): Enforce security headers on every route Response and ban type/lint bypasses across web/src/."""
     repo_root = repo_root.resolve()
     errors: list[str] = []
 
@@ -360,16 +376,19 @@ def check_arch_004_security_boundaries_and_type_safety(repo_root: Path = REPO_RO
                         )
                     )
 
-    server_dir = repo_root / "web/src/server"
+    web_src_dir = repo_root / "web/src"
     forbidden_ts_bypasses: tuple[tuple[str, re.Pattern[str]], ...] = (
         ("@ts-ignore", re.compile(r"@ts-ignore\b")),
         ("@ts-expect-error", re.compile(r"@ts-expect-error\b")),
         ("@ts-nocheck", re.compile(r"@ts-nocheck\b")),
         ("eslint-disable", re.compile(r"eslint-disable")),
+        ("biome-ignore", re.compile(r"biome-ignore")),
         ("as any", re.compile(r"\bas\s+any\b")),
     )
-    if server_dir.is_dir():
-        for ts_file in sorted(server_dir.rglob("*.ts*")):
+    if web_src_dir.is_dir():
+        for ts_file in sorted(web_src_dir.rglob("*.ts*")):
+            if ts_file.name == "routeTree.gen.ts":
+                continue
             rel = ts_file.relative_to(repo_root).as_posix()
             for lineno, line in enumerate(ts_file.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
                 for label, pat in forbidden_ts_bypasses:
@@ -379,8 +398,8 @@ def check_arch_004_security_boundaries_and_type_safety(repo_root: Path = REPO_RO
                                 "ARCH-004",
                                 "ADR-008",
                                 f"{rel}:{lineno}",
-                                f"Forbidden type/lint suppression `{label}` in security-critical server module.",
-                                "Fix the underlying type contract instead of suppressing compiler checks.",
+                                f"Forbidden type/lint suppression `{label}` in web source module.",
+                                "Fix the underlying type contract instead of suppressing compiler/linter checks.",
                             )
                         )
     return errors
@@ -464,17 +483,28 @@ def check_arch_006_cross_language_contract_parity(repo_root: Path = REPO_ROOT) -
                     )
                 )
 
-    sparkle_script = repo_root / "scripts/provision-sparkle-keys.sh"
-    if sparkle_script.is_file():
-        sp_text = sparkle_script.read_text(encoding="utf-8", errors="ignore")
-        if "PlaybookMediaLLC/textream}" in sp_text:
+    stale_repo_targets = (
+        "AGENTS.md",
+        "CLAUDE.md",
+        "package.json",
+        ".agents/skills/pr-video-evidence/SKILL.md",
+        "docs/MACOS_RELEASE_SIGNING.md",
+        "scripts/provision-sparkle-keys.sh",
+        "tooling/pr-video-evidence/cli.py",
+    )
+    for rel in stale_repo_targets:
+        target_path = repo_root / rel
+        if not target_path.is_file():
+            continue
+        sp_text = target_path.read_text(encoding="utf-8", errors="ignore")
+        if "PlaybookMediaLLC/textream" in sp_text:
             errors.append(
                 _fmt_violation(
                     "ARCH-006",
                     "ADR-010",
-                    "scripts/provision-sparkle-keys.sh",
-                    "Stale default GitHub repository `PlaybookMediaLLC/textream` found.",
-                    "Default `REPO` to `PlaybookMediaLLC/dante-creator-studio`.",
+                    rel,
+                    "Stale GitHub repository name `PlaybookMediaLLC/textream` found.",
+                    "Use canonical repository slug `PlaybookMediaLLC/dante-creator-studio` (keep legacy `textream` only in explicit download/migration allowlists).",
                 )
             )
     return errors

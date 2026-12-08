@@ -12,7 +12,6 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -165,7 +164,6 @@ def run_all_acceptance_scenarios(repo_root: Path = _REPO_ROOT) -> dict[str, Any]
         _record(8, "Introduce an unsafe database migration", "Migration verification fails", rc != 0, f"Historical appcast migration suite failed (rc={rc})")
 
         # 9. Introduce a meaningful performance regression -> Performance verification detects it
-        bud_path = sandbox / "tooling/guardrails/budgets.json"
         # Verify real desktop benchmark compare() + web perf guardrail reject regressions
         bench_dir = repo_root / "benchmarks/desktop"
         rc_go, out_go = _run_cmd(["go", "test", "-v", "-run", "TestCompareFailsOnDroppedOrWeakenedGatedMetric", "run.go", "download_test.go"], bench_dir)

@@ -126,7 +126,7 @@
       "golden_path": "GP-11",
       "location": "Textream/Textream.xcodeproj/project.pbxproj:777",
       "title": "Textream target AppStore configuration references Info.plist instead of Info-AppStore.plist",
-      "status": "open-macos-verified-followup",
+      "status": "fixed",
       "incident_id": null
     },
     {

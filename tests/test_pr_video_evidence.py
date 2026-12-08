@@ -143,9 +143,26 @@ class PRVideoEvidenceValidatorTests(unittest.TestCase):
         self.assertEqual(extracted["commit_sha"], sha)
         self.assertEqual(extracted["video"]["path"], "evidence.mp4")
 
-        res = validate_pr_body(md, expected_sha=sha, changed_files=["AGENTS.md", "docs/index.html"])
+        # Sanitized local file:// becomes placeholder, which MUST fail strict PR validation (pr_context=True)
+        res_placeholder = validate_pr_body(md, expected_sha=sha, changed_files=["AGENTS.md", "docs/index.html"])
+        self.assertFalse(res_placeholder.passed)
+        self.assertTrue(any("verifiable 'https://' URL" in e for e in res_placeholder.errors))
+
+        # Verifiable HTTPS artifact URL passes PR validation cleanly
+        manifest["video"]["url"] = "https://github.com/PlaybookMediaLLC/dante-creator-studio/actions/runs/98765"
+        md_https = render_pr_markdown(manifest)
+        res = validate_pr_body(md_https, expected_sha=sha, changed_files=["AGENTS.md", "docs/index.html"])
         self.assertTrue(res.passed, res.errors)
         self.assertEqual(res.errors, [])
+
+        # High-risk security file change requires security specialist reviewer
+        res_missing_spec = validate_pr_body(
+            md_https,
+            expected_sha=sha,
+            changed_files=["Textream/Textream/DirectorServer.swift"],
+        )
+        self.assertFalse(res_missing_spec.passed)
+        self.assertTrue(any("specialist" in e.lower() for e in res_missing_spec.errors))
 
     def test_stale_commit_sha_is_rejected(self) -> None:
         manifest = _sample_manifest(commit_sha="a" * 40)
@@ -508,7 +525,7 @@ class PRVideoEvidenceValidatorTests(unittest.TestCase):
                 return _FakeFloatArray([v * scalar for v in self.vals], dtype="float64")
 
             def __add__(self, other: "_FakeFloatArray"):
-                return _FakeFloatArray([a + b for a, b in zip(self.vals, other.vals)], dtype="float64")
+                return _FakeFloatArray([a + b for a, b in zip(self.vals, other.vals, strict=True)], dtype="float64")
 
             def astype(self, dtype: str, copy: bool = False):
                 return _FakeFloatArray(list(self.vals), dtype=dtype)
@@ -606,8 +623,8 @@ class PRVideoEvidenceValidatorTests(unittest.TestCase):
                         def __exit__(self, *args):
                             return False
 
-                    def _fake_urlopen(req, timeout=60):
-                        sent_body.update(json.loads(req.data.decode("utf-8")))
+                    def _fake_urlopen(req, timeout=60, _sent=sent_body):
+                        _sent.update(json.loads(req.data.decode("utf-8")))
                         return _FakeResp(b"RIFF")
 
                     with mock.patch.object(tts.urllib.request, "urlopen", side_effect=_fake_urlopen):
@@ -952,6 +969,7 @@ class AudioBeatCompositionTests(unittest.TestCase):
                         "--output-dir", str(out_dir),
                         "--review-report", str(review_path),
                         "--commit-sha", sha,
+                        "--video-url", "https://github.com/PlaybookMediaLLC/dante-creator-studio/actions/runs/12345",
                         "--width", "1920",
                         "--height", "1080",
                         "--no-burn-captions",

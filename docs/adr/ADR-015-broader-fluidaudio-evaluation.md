@@ -1,8 +1,8 @@
-# ADR-002: Broader FluidAudio Module Evaluation & Measured Platform Expansion
+# ADR-015: Broader FluidAudio Module Evaluation & Measured Platform Expansion
 
-- **Status:** Accepted (Phase D `#106` — Governance & Evaluation Record; **Zero Production Replacements**)
+- **Status:** Accepted (Phase D `#106` — Governance & Evaluation Record; renumbered from ADR-002 to eliminate numbering collision; **Zero Production Replacements**)
 - **Date:** 2026-11-30
-- **Epic / Issues:** `#93`, `#106` (extends [ADR-001](./ADR-001-fluidaudio-kokoro-tts.md))
+- **Epic / Issues:** `#93`, `#106` (extends [ADR-014](./ADR-014-fluidaudio-kokoro-tts.md))
 - **Owner:** Playbook Interactive Media LLC
 - **Pinned Fork Reference:** `PlaybookMediaLLC/FluidAudio`, branch `dante-clean-tts`, SHA `a522d9ad9a4f2222a7a9a172873840e122c5d6e8`
 - **Reproducible Evaluation Spec:** [`benchmarks/speech-synthesis/fixtures/evaluation_matrix.json`](../../benchmarks/speech-synthesis/fixtures/evaluation_matrix.json) (`cd benchmarks/speech-synthesis && go run run.go -check evaluate`)
@@ -77,7 +77,7 @@ This ADR records independent **Retain / Extend / Replace** decisions for all fiv
   - Kokoro v3 delivers broadcast-grade 24 kHz Apache-2.0 stock voices with deterministic phoneme/token timings (`DanteTimingProvenance.providerTokenDurations`).
   - Evaluating smaller permissive backends (`PocketTTS`, `PocketTtsSmall`, `Paradee-8M`) and Kokoro `.v3` folded vs. base variants establishes objective data for future low-RAM iPhone graduation (`< 100 MB` pack footprint).
   - **SwiftPM 6.2 package traits** are **already checked in** via `Textream/Vendor/DanteSynthesisKit/Package@swift-6.2.swift` (pinning `a522d9ad9a4f2222a7a9a172873840e122c5d6e8` with `traits: ["TTS", "NemoTextProcessing"]`); this benchmark track measures `.app`/`.ipa` binary-size deltas between Swift 6.0 and Swift 6.2 trait builds and evaluates further trait narrowing before retiring the `Package.swift` fallback.
-- **Hardware Graduation Thresholds (Inherited from ADR-001):** `100/100` crash-free soak, `RTF < 1.0`, cold `TTFA < 1500 ms`, warm `TTFA < 350 ms`, peak RSS delta `<= 450 MB`, sustained thermal `< .serious`, and `100%` permissive license verification.
+- **Hardware Graduation Thresholds (Inherited from ADR-014):** `100/100` crash-free soak, `RTF < 1.0`, cold `TTFA < 1500 ms`, warm `TTFA < 350 ms`, peak RSS delta `<= 450 MB`, sustained thermal `< .serious`, and `100%` permissive license verification.
 
 ---
 

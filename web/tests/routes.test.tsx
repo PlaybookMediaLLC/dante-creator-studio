@@ -96,6 +96,23 @@ describe('Server route handlers (/compare/*, /sitemap.xml, /llms.txt)', () => {
     expect(text).toContain('Coming later')
     expect(text).not.toContain('/compare/')
   })
+
+  it('sets strict HSTS and CSP headers (without unsafe-eval) on the root HTML document route', async () => {
+    const { Route: RootRoute } = await import('../src/routes/__root')
+    const headersFn = RootRoute.options.headers as (() => Record<string, string>) | undefined
+    expect(typeof headersFn).toBe('function')
+    const headers = headersFn!()
+    expect(headers['Strict-Transport-Security']).toContain('max-age=63072000')
+    expect(headers['X-Frame-Options']).toBe('DENY')
+    expect(headers['X-Content-Type-Options']).toBe('nosniff')
+    const csp = headers['Content-Security-Policy'] ?? ''
+    expect(csp).toContain("default-src 'self'")
+    expect(csp).toContain("base-uri 'none'")
+    expect(csp).toContain("object-src 'none'")
+    expect(csp).toContain("frame-ancestors 'none'")
+    expect(csp).not.toContain('unsafe-eval')
+    expect(csp).not.toContain('upgrade-insecure-requests')
+  })
 })
 
 describe('Hash-link integrity & rendered-DOM content guards', () => {

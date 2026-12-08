@@ -21,6 +21,10 @@
         "RedirectHopBound",
         "CacheImpliesValidated"
       ],
+      "required_properties": [
+        "InflightEventuallyCompletes",
+        "CoalescedWaitersEventuallyReleased"
+      ],
       "buggy_models": [
         {
           "tla_file": "verification/specs/tla/AppcastProxyCache_Buggy.tla",
@@ -60,6 +64,9 @@
         "AuthenticatedPoolBounded",
         "NoWebSessionWhenHTTPDisabled"
       ],
+      "required_properties": [
+        "LockoutEventuallyExpires"
+      ],
       "buggy_models": [
         {
           "tla_file": "verification/specs/tla/DirectorAuthAndSession_Buggy.tla",
@@ -97,12 +104,17 @@
         "DisconnectClearsSyncedState",
         "FailClosedDesktopAudio"
       ],
+      "required_properties": [
+        "AwaitingStartEventuallyResolves",
+        "CancellingEventuallyResolves",
+        "AwaitingStopEventuallyResolves"
+      ],
       "buggy_models": [
         {
           "tla_file": "verification/specs/tla/OBSSyncStateMachine_Buggy.tla",
           "cfg_file": "verification/specs/tla/OBSSyncStateMachine_Buggy.cfg",
           "expected_violated_invariant": "NoDuplicateOBSStart",
-          "expected_counterexample_summary": "After entering syncedRecording (obsRecording=TRUE), BuggyReLaunchWhileSynced re-enters awaitingOBSStart and issues a duplicate StartRecord."
+          "expected_counterexample_summary": "After entering syncedRecording (obsRecording=TRUE), BeginPrompterLaunchBuggy re-enters awaitingOBSStart and issues a duplicate StartRecord."
         }
       ],
       "protected_implementation_files": [
@@ -134,6 +146,9 @@
         "PurgedContentAlwaysScrubbed",
         "NoStaleResurrection"
       ],
+      "required_properties": [
+        "PurgedEventuallyPropagates"
+      ],
       "buggy_models": [
         {
           "tla_file": "verification/specs/tla/ScriptTrashAndSync_Buggy.tla",
@@ -155,7 +170,163 @@
         "Bounded to 2 devices, 2 scripts, and logical clock 0..4.",
         "Assumes tombstone retention window covers all offline devices; >30-day offline resurrection is documented as an explicit bounded assumption and tracked in risk-inventory.json."
       ],
-      "last_reviewed_commit_note": "Models >=1 active script floor, scrubbed purge content clearing, and tombstone dominance."
+      "last_reviewed_commit_note": "Models >=1 active script floor, scrubbed purge content clearing, tombstone dominance, and purge propagation liveness."
+    },
+    {
+      "id": "SPEC-LOCAL-FILE-SYNC",
+      "name": "Local Markdown File Sync Watcher, S-6 No Remote Write-Back & Conflict Preservation",
+      "golden_paths": ["GP-03"],
+      "invariants": ["INV-09"],
+      "tla_file": "verification/specs/tla/LocalFileSync.tla",
+      "cfg_file": "verification/specs/tla/LocalFileSync.cfg",
+      "min_distinct_states": 50,
+      "required_invariants": [
+        "TypeOK",
+        "SingleActiveWatcher",
+        "NoRemoteWriteBack",
+        "NoSilentConflictOverwrite"
+      ],
+      "required_properties": [
+        "PendingDiskChangeEventuallyResolves"
+      ],
+      "buggy_models": [
+        {
+          "tla_file": "verification/specs/tla/LocalFileSync_Buggy.tla",
+          "cfg_file": "verification/specs/tla/LocalFileSync_Buggy.cfg",
+          "expected_violated_invariant": "NoRemoteWriteBack",
+          "expected_counterexample_summary": "FlushRemoteEditBuggy omits the origin = \"local\" guard and writes a remote CloudKit sync merge back to local disk, violating S-6 NoRemoteWriteBack."
+        }
+      ],
+      "protected_implementation_files": [
+        "Textream/Shared/LocalFileSyncCoordinator.swift"
+      ],
+      "conformance_tests": [
+        "Textream/TextreamTests/LocalFileSyncTests.swift"
+      ],
+      "bounds_and_assumptions": [
+        "Bounded to single linked file with revision horizon 0..3 and up to 3 conflict copies.",
+        "Abstracts FSEvents/DispatchSource debounce window into atomic ExternalDiskEdit and ReconcileDiskChange steps."
+      ],
+      "last_reviewed_commit_note": "Added in mistake-proofing audit to enforce S-6 no remote write-back, single watcher, and conflict preservation."
+    },
+    {
+      "id": "SPEC-SPEECH-ARBITER",
+      "name": "Speech Resource Arbiter 5-Tier Priority Gating, Preemption & OS Watchdogs",
+      "golden_paths": ["GP-08"],
+      "invariants": ["INV-13", "INV-14"],
+      "tla_file": "verification/specs/tla/SpeechResourceArbiter.tla",
+      "cfg_file": "verification/specs/tla/SpeechResourceArbiter.cfg",
+      "min_distinct_states": 400,
+      "required_invariants": [
+        "TypeOK",
+        "NoUnpreemptedSynthesisDuringHighPriority",
+        "BatchBlockedUnderMemoryOrThermalWatchdog",
+        "ProactiveUnloadOnRecordingOrMemoryPressure"
+      ],
+      "required_properties": [
+        "PreemptedBatchEventuallyReleases",
+        "PreemptedMidEventuallyReleases"
+      ],
+      "buggy_models": [
+        {
+          "tla_file": "verification/specs/tla/SpeechResourceArbiter_Buggy.tla",
+          "cfg_file": "verification/specs/tla/SpeechResourceArbiter_Buggy.cfg",
+          "expected_violated_invariant": "BatchBlockedUnderMemoryOrThermalWatchdog",
+          "expected_counterexample_summary": "AcquireBatchIgnoringWatchdogsBuggy admits .batchSynthesis while memoryPressure or serious/critical thermalState is active, violating BatchBlockedUnderMemoryOrThermalWatchdog."
+        }
+      ],
+      "protected_implementation_files": [
+        "Textream/Vendor/DanteSynthesisKit/Sources/DanteSynthesisKit/Core/SpeechResourceArbiter.swift"
+      ],
+      "conformance_tests": [
+        "Textream/Vendor/DanteSynthesisKit/Tests/DanteSynthesisKitTests/DanteSynthesisKitTests.swift"
+      ],
+      "bounds_and_assumptions": [
+        "Models all 5 SpeechResourcePriority tiers (batchSynthesis=20, interactiveAudition=40, rehearsalTurn=60, liveASR=80, recording=100), concurrent liveASR+recording coexistence, proactiveUnloadHandlers, and OS memory-pressure/thermal watchdogs.",
+        "Assumes registered synthesis preemption handlers eventually invoke releaseLease (verified by DanteSynthesisKitTests)."
+      ],
+      "last_reviewed_commit_note": "Remodeled faithfully against SpeechResourceArbiter.swift multi-lease priority lattice and OS watchdogs."
+    },
+    {
+      "id": "SPEC-MODEL-DOWNLOAD",
+      "name": "Speech Model Download Atomic SHA-256 Install & Single-Resume Continuation",
+      "golden_paths": ["GP-08"],
+      "invariants": ["INV-13"],
+      "tla_file": "verification/specs/tla/ModelDownloadLifecycle.tla",
+      "cfg_file": "verification/specs/tla/ModelDownloadLifecycle.cfg",
+      "min_distinct_states": 5,
+      "required_invariants": [
+        "TypeOK",
+        "InstallRequiresSHA256",
+        "NoDoubleContinuationResume",
+        "NoPartialFileWhenSettled"
+      ],
+      "required_properties": [
+        "ActiveDownloadEventuallySettles"
+      ],
+      "buggy_models": [
+        {
+          "tla_file": "verification/specs/tla/ModelDownloadLifecycle_Buggy.tla",
+          "cfg_file": "verification/specs/tla/ModelDownloadLifecycle_Buggy.cfg",
+          "expected_violated_invariant": "InstallRequiresSHA256",
+          "expected_counterexample_summary": "InstallWithoutSHA256Buggy promotes .part download directly into installed state before SHA-256 verification completes."
+        }
+      ],
+      "protected_implementation_files": [
+        "Textream/Textream/ModelDownloadManager.swift"
+      ],
+      "conformance_tests": [
+        "Textream/TextreamTests/DanteComplianceTests.swift"
+      ],
+      "bounds_and_assumptions": [
+        "Models a single speech model pack download slot and its associated CheckedContinuation + .part file lifecycle.",
+        "Assumes SHA-256 digest computation over downloaded bytes is collision-resistant."
+      ],
+      "last_reviewed_commit_note": "Added in mistake-proofing audit to enforce atomic SHA-256 install, cleanup, and single-resume continuation safety."
+    },
+    {
+      "id": "SPEC-TAKE-PERSISTENCE",
+      "name": "Take History Sidecar-Before-Index Crash-Safe Persistence",
+      "golden_paths": ["GP-07"],
+      "invariants": ["INV-11"],
+      "tla_file": "verification/specs/tla/TakePersistenceCrashSafety.tla",
+      "cfg_file": "verification/specs/tla/TakePersistenceCrashSafety.cfg",
+      "min_distinct_states": 15,
+      "required_invariants": [
+        "TypeOK",
+        "NoDanglingIndexEntry"
+      ],
+      "required_properties": [
+        "CrashEventuallyRecovers"
+      ],
+      "buggy_models": [
+        {
+          "tla_file": "verification/specs/tla/TakePersistenceCrashSafety_Buggy.tla",
+          "cfg_file": "verification/specs/tla/TakePersistenceCrashSafety_Buggy.cfg",
+          "expected_violated_invariant": "NoDanglingIndexEntry",
+          "expected_counterexample_summary": "WriteIndexBeforeSidecarBuggy updates index.json before durably writing the take sidecar, leaving a dangling index entry."
+        }
+      ],
+      "protected_implementation_files": [
+        "Textream/Textream/TakeHistoryStore.swift"
+      ],
+      "conformance_tests": [
+        "Textream/TextreamTests/TakeExportTests.swift"
+      ],
+      "bounds_and_assumptions": [
+        "Bounded to 2 take slots {t1, t2} with arbitrary crash points before/after every filesystem operation.",
+        "Assumes POSIX atomic rename for index.json updates."
+      ],
+      "last_reviewed_commit_note": "Added in mistake-proofing audit to prove sidecar-before-index write and index-before-sidecar delete crash safety."
     }
-  ]
+  ],
+  "trace_validation": {
+    "id": "TRACE-APPCAST-CACHE",
+    "tla_file": "verification/specs/tla/AppcastProxyCache_Trace.tla",
+    "cfg_file": "verification/specs/tla/AppcastProxyCache_Trace.cfg",
+    "emitter_test": "web/tests/golden_paths_properties.test.ts"
+  },
+  "smt_proofs": {
+    "script": "verification/smt/verify_policies_and_timelines.py"
+  }
 }

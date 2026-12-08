@@ -358,12 +358,63 @@ def verify_universal_macho(app_bundle: Path) -> list[str]:
     return errors
 
 
+def verify_embedded_codesign_entitlements(
+    app_bundle: Path,
+    *,
+    platform: str,
+    app_store: bool,
+    allow_entitlements: set[str],
+) -> tuple[list[str], list[str]]:
+    """On macOS, fail-closed inspect actual embedded signature entitlements via `codesign -d --entitlements :-`."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    if sys.platform != "darwin":
+        return errors, warnings
+    codesign = shutil.which("codesign")
+    if not codesign:
+        errors.append("codesign not available on darwin; cannot verify required embedded signature entitlements.")
+        return errors, warnings
+
+    proc = subprocess.run(
+        [codesign, "-d", "--entitlements", ":-", str(app_bundle)],
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        errors.append(
+            "Signed bundle verification requested (--require-signed), but bundle has no readable embedded codesign entitlements blob."
+        )
+        return errors, warnings
+
+    xml_start = proc.stdout.find(b"<?xml")
+    plist_bytes = proc.stdout[xml_start:] if xml_start != -1 else proc.stdout
+    try:
+        data = plistlib.loads(plist_bytes)
+    except Exception as exc:  # noqa: BLE001
+        return [f"Failed to parse embedded codesign entitlements plist: {exc}"], warnings
+    if not isinstance(data, dict):
+        return [f"Embedded codesign entitlements root must be a dictionary (got {type(data).__name__})."], warnings
+
+    for key in FORBIDDEN_ENTITLEMENTS:
+        if key in allow_entitlements:
+            continue
+        if key in data:
+            val = data[key]
+            enabled = val is True or (not isinstance(val, bool) and bool(val))
+            if enabled:
+                errors.append(f"Forbidden embedded codesign entitlement enabled on signed bundle: '{key}'")
+    if app_store and platform == "macos" and data.get("com.apple.security.app-sandbox") is not True:
+        errors.append("Signed Mac App Store bundle must embed 'com.apple.security.app-sandbox = true'.")
+    return errors, warnings
+
+
 def verify_bundle(
     app_bundle: Path,
     *,
     platform: str,
     app_store: bool = False,
     require_universal: bool = False,
+    require_signed: bool = False,
     entitlements_path: Path | None = None,
     required_privacy_reasons: list[tuple[str, str]] | None = None,
     allow_entitlements: set[str] | None = None,
@@ -399,7 +450,7 @@ def verify_bundle(
         errors.extend(s_errs)
         warnings.extend(s_warns)
 
-    # 4. Entitlements validation
+    # 4. Entitlements validation (source plist + fail-closed embedded signature audit when --require-signed)
     if entitlements_path is not None:
         checks_run.append("entitlements")
         errors.extend(
@@ -410,6 +461,16 @@ def verify_bundle(
                 allow_entitlements=allow_entitlements or set(),
             )
         )
+    if require_signed and sys.platform == "darwin":
+        checks_run.append("embedded_codesign_entitlements")
+        e_errs, e_warns = verify_embedded_codesign_entitlements(
+            app_bundle,
+            platform=platform,
+            app_store=app_store,
+            allow_entitlements=allow_entitlements or set(),
+        )
+        errors.extend(e_errs)
+        warnings.extend(e_warns)
 
     # 5. Universal arm64 + x86_64 verification
     if require_universal:
@@ -438,6 +499,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--require-universal",
         action="store_true",
         help="Verify every Mach-O binary inside the bundle contains both arm64 and x86_64 slices",
+    )
+    parser.add_argument(
+        "--require-signed",
+        action="store_true",
+        help="On macOS, fail closed if embedded codesign entitlements are missing, invalid, or unsafe",
     )
     parser.add_argument("--entitlements", default=None, help="Optional path to entitlements plist to audit")
     parser.add_argument(
@@ -471,6 +537,7 @@ def main(argv: list[str] | None = None) -> int:
         platform=args.platform,
         app_store=args.app_store,
         require_universal=args.require_universal,
+        require_signed=args.require_signed,
         entitlements_path=Path(args.entitlements).resolve() if args.entitlements else None,
         required_privacy_reasons=required_reasons,
         allow_entitlements=set(args.allow_entitlement),

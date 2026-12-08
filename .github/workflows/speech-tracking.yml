@@ -29,15 +29,20 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: speech-tracking-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
 jobs:
   benchmark:
     runs-on: macos-26
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0 # the legacy matcher is read from git history for comparison
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: '1.25'
 
@@ -50,7 +55,7 @@ jobs:
           echo "version=$XCODE_KEY" >> "$GITHUB_OUTPUT"
 
       - name: Cache SwiftPM CLI artifacts (speech-tracking)
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ${{ runner.temp }}/spm-cli-cache
@@ -70,7 +75,7 @@ jobs:
 
       - name: Upload results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: speech-tracking-results
           path: benchmarks/speech-tracking/results/

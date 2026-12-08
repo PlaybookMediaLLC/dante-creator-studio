@@ -1,16 +1,35 @@
+import { existsSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 import { searchForWorkspaceRoot } from 'vite'
 import react from '@vitejs/plugin-react'
 
-// src/data/changelog.ts imports ../CHANGELOG.md?raw from outside web/.
-// Vitest's module runner rejects single-file allow entries for ?raw ids, so
-// allow the repository root here (tests only — no network-facing server uses
-// this config). Plain node:fs reads in tests are not affected by fs.allow.
-const repoRoot = fileURLToPath(new URL('..', import.meta.url))
+// src/data/changelog.ts imports ../../../CHANGELOG.md?raw from outside web/.
+// Walk up from this config so both direct runs and StrykerJS sandboxes (.stryker-tmp/sandbox-*/)
+// resolve the repository root CHANGELOG.md cleanly.
+function findRepoRoot(startDir: string): string {
+  let current = startDir
+  for (let i = 0; i < 6; i += 1) {
+    if (existsSync(resolve(current, 'CHANGELOG.md'))) {
+      return current
+    }
+    const parent = dirname(current)
+    if (parent === current) break
+    current = parent
+  }
+  return resolve(startDir, '..')
+}
+
+const repoRoot = findRepoRoot(dirname(fileURLToPath(import.meta.url)))
 
 export default defineConfig({
   plugins: [react()],
+  resolve: {
+    alias: {
+      '../../../CHANGELOG.md?raw': `${resolve(repoRoot, 'CHANGELOG.md')}?raw`,
+    },
+  },
   server: {
     fs: {
       allow: [searchForWorkspaceRoot(process.cwd()), repoRoot],
