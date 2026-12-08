@@ -30,25 +30,17 @@ struct AIPronunciationSuggestionsSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: "character.phonetic")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(palette.accentText)
-                    .frame(width: 30, height: 30)
-                    .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Extract Pronunciations with Gemini")
-                        .font(.headline.weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
-                    Text("Detect tricky names, brands, and technical terms so Table Read and Smart Follow stay accurate.")
-                        .font(.caption)
-                        .foregroundStyle(palette.textSecondary)
+            DanteStudioSheetHeader(
+                icon: "character.phonetic",
+                title: "Extract Pronunciations",
+                subtitle: "Detect tricky names, brands, and jargon so Table Read and Smart Follow stay accurate.",
+                palette: palette,
+                onClose: {
+                    requestGeneration &+= 1
+                    activeTask?.cancel()
+                    dismiss()
                 }
-                Spacer()
-            }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 14)
-            .background(palette.surface)
+            )
 
             Divider().overlay(palette.borderSubtle)
 
@@ -61,7 +53,7 @@ struct AIPronunciationSuggestionsSheet: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let errorMessage {
-                VStack(spacing: 10) {
+                VStack(spacing: 12) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.title2)
                         .foregroundStyle(palette.statusDanger)
@@ -69,8 +61,9 @@ struct AIPronunciationSuggestionsSheet: View {
                         .font(.callout)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 420)
-                    Button("Retry") { runExtraction() }
-                        .buttonStyle(.bordered)
+                    DanteStudioButton("Retry", icon: "arrow.clockwise", style: .secondary, compact: true, palette: palette) {
+                        runExtraction()
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding()
@@ -86,7 +79,7 @@ struct AIPronunciationSuggestionsSheet: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 8) {
+                    VStack(spacing: 8) {
                         ForEach(suggestions) { item in
                             suggestionRow(item)
                         }
@@ -97,26 +90,29 @@ struct AIPronunciationSuggestionsSheet: View {
 
             Divider().overlay(palette.borderSubtle)
 
-            HStack {
+            HStack(spacing: 10) {
                 Text("\(selectedIDs.count) of \(suggestions.count) selected")
-                    .font(.caption)
+                    .font(.system(size: 11.5))
                     .foregroundStyle(palette.textSecondary)
                 Spacer()
-                Button("Cancel") {
+                DanteStudioButton("Cancel", style: .secondary, palette: palette) {
                     requestGeneration &+= 1
                     activeTask?.cancel()
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
 
-                Button("Add Selected to Dictionary") {
+                DanteStudioButton(
+                    "Add Selected to Dictionary",
+                    icon: "plus",
+                    style: .primary,
+                    isDisabled: selectedIDs.isEmpty || isLoading || errorMessage != nil,
+                    palette: palette
+                ) {
                     let chosen = suggestions.filter { selectedIDs.contains($0.id) }
                     onImportEntries(chosen)
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(palette.accent)
-                .disabled(selectedIDs.isEmpty || isLoading || errorMessage != nil)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)

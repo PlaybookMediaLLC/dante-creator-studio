@@ -183,53 +183,63 @@ struct ApprovalDashboardView: View {
 
     private var readinessHeaderCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 12) {
+            HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         Text("Publish Readiness: \(bundle.approvalState.approvedCount)/\(bundle.approvalState.totalGates) Approved")
-                            .font(.headline)
+                            .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
                         lockStatusPill
                     }
                     Text("SHA-256 fingerprint: \(currentHashPrefix) · All 8 publishing assets reviewed in one place before upload.")
-                        .font(.caption)
+                        .font(.system(size: 11.5))
                         .foregroundStyle(palette.textSecondary)
                 }
                 Spacer()
 
-                Button {
+                DanteStudioButton(
+                    {
+                        switch lockStatus {
+                        case .unlocked:      return "Lock Revision"
+                        case .lockedValid:   return "Unlock Revision"
+                        case .staleModified: return "Re-Lock Revision"
+                        }
+                    }(),
+                    icon: {
+                        switch lockStatus {
+                        case .unlocked:      return "lock.fill"
+                        case .lockedValid:   return "lock.open"
+                        case .staleModified: return "lock.rotation"
+                        }
+                    }(),
+                    style: .secondary,
+                    compact: true,
+                    palette: palette
+                ) {
                     toggleRevisionLock()
-                } label: {
-                    switch lockStatus {
-                    case .unlocked:
-                        Label("Lock Revision", systemImage: "lock.fill")
-                    case .lockedValid:
-                        Label("Unlock Revision", systemImage: "lock.open")
-                    case .staleModified:
-                        Label("Re-Lock Revision", systemImage: "lock.rotation")
-                    }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
                 .accessibilityIdentifier("macApprovalRevisionLockButton")
 
-                Button {
+                DanteStudioButton(
+                    "Copy Summary",
+                    icon: "doc.on.doc",
+                    style: .secondary,
+                    compact: true,
+                    palette: palette
+                ) {
                     copyMarkdownSummary()
-                } label: {
-                    Label("Copy Summary", systemImage: "doc.on.doc")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
 
-                Button {
+                DanteStudioButton(
+                    isExporting ? "Exporting…" : "Export Publish Bundle…",
+                    icon: "square.and.arrow.up",
+                    style: .primary,
+                    compact: true,
+                    isDisabled: isExporting,
+                    palette: palette
+                ) {
                     exportPublishBundle()
-                } label: {
-                    Label(isExporting ? "Exporting…" : "Export Publish Bundle…", systemImage: "square.and.arrow.up")
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(palette.accent)
-                .controlSize(.small)
-                .disabled(isExporting)
                 .accessibilityIdentifier("macApprovalExportBundleButton")
             }
 
@@ -247,20 +257,25 @@ struct ApprovalDashboardView: View {
             }
 
             HStack(spacing: 12) {
-                ProgressView(value: Double(bundle.approvalState.approvedCount), total: Double(bundle.approvalState.totalGates))
-                    .tint(bundle.approvalState.approvedCount == bundle.approvalState.totalGates ? palette.statusSuccess : palette.accentText)
+                DanteStudioThinProgressBar(
+                    progress: Double(bundle.approvalState.approvedCount) / Double(max(1, bundle.approvalState.totalGates)),
+                    tint: bundle.approvalState.approvedCount == bundle.approvalState.totalGates ? palette.statusSuccess : palette.accent,
+                    palette: palette,
+                    height: 5.5
+                )
 
                 #if canImport(CloudKit)
                 if CloudKitScriptSyncTransport.hasCloudKitEntitlement() {
-                    Button {
+                    DanteStudioButton(
+                        isSyncingCloud ? "Syncing…" : "Sync iCloud Approval",
+                        icon: "icloud.and.arrow.up",
+                        style: .secondary,
+                        compact: true,
+                        isDisabled: isSyncingCloud,
+                        palette: palette
+                    ) {
                         syncApprovalToICloud()
-                    } label: {
-                        Label(isSyncingCloud ? "Syncing…" : "Sync iCloud Approval", systemImage: "icloud.and.arrow.up")
-                            .font(.caption)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .disabled(isSyncingCloud)
                 }
                 #endif
             }
@@ -524,11 +539,9 @@ struct ApprovalDashboardView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(palette.textPrimary)
                 Spacer()
-                Button("Save Notes") {
+                DanteStudioButton("Save Notes", icon: "checkmark", style: .secondary, compact: true, palette: palette) {
                     saveReviewerNotes()
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
                 .accessibilityIdentifier("macApprovalSaveNotesButton")
             }
             TextEditor(text: $reviewerNotesDraft)
@@ -565,14 +578,12 @@ struct ApprovalDashboardView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Label("\(number). \(title)", systemImage: systemImage)
-                    .font(.caption.weight(.semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
                 Spacer()
                 if let actionTitle, let onAction {
-                    Button(actionTitle, action: onAction)
-                        .buttonStyle(.link)
-                        .font(.caption)
+                    DanteStudioButton(actionTitle, style: .ghost, compact: true, palette: palette, action: onAction)
                 }
             }
 

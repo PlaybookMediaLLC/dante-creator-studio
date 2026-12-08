@@ -166,16 +166,20 @@ struct GeminiSettingsView: View {
                     }(),
                     palette: palette
                 ) {
-                    TextField(GeminiProxyEndpointValidator.defaultHostedProxyBaseURL, text: $proxyURLDraft)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12, design: .monospaced))
-                        .frame(width: 260)
-                        .accessibilityLabel("Hosted backend proxy URL")
-                        .onChange(of: proxyURLDraft) { _, updated in
-                            settings.geminiHostedProxyBaseURL = updated.trimmingCharacters(in: .whitespacesAndNewlines)
-                            probeMessage = nil
-                            probeQuota = nil
-                        }
+                    DanteStudioInputField(
+                        placeholder: GeminiProxyEndpointValidator.defaultHostedProxyBaseURL,
+                        text: $proxyURLDraft,
+                        icon: "globe",
+                        isMonospaced: true,
+                        accessibilityLabel: "Hosted backend proxy URL",
+                        palette: palette
+                    )
+                    .frame(width: 260)
+                    .onChange(of: proxyURLDraft) { _, updated in
+                        settings.geminiHostedProxyBaseURL = updated.trimmingCharacters(in: .whitespacesAndNewlines)
+                        probeMessage = nil
+                        probeQuota = nil
+                    }
                 }
             }
         }
@@ -222,29 +226,35 @@ struct GeminiSettingsView: View {
                 palette: palette
             ) {
                 HStack(spacing: 8) {
-                    SecureField(
-                        isBYOK ? "AIza…" : "Bearer token…",
-                        text: isBYOK ? $apiKeyDraft : $proxyTokenDraft
+                    DanteStudioInputField(
+                        placeholder: isBYOK ? "AIza…" : "Bearer token…",
+                        text: isBYOK ? $apiKeyDraft : $proxyTokenDraft,
+                        isMonospaced: true,
+                        isSecure: true,
+                        accessibilityLabel: activeAccount.label,
+                        palette: palette
                     )
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12, design: .monospaced))
-                    .frame(width: 170)
-                    .accessibilityLabel(activeAccount.label)
+                    .frame(width: 180)
 
-                    SettingsActionButton(
+                    DanteStudioButton(
                         "Save",
                         icon: "lock.fill",
+                        style: .primary,
+                        compact: true,
                         palette: palette
                     ) {
                         saveDraftCredential(for: activeAccount)
                     }
 
                     if preview != nil {
-                        Button("Remove") {
+                        DanteStudioButton(
+                            "Remove",
+                            style: .danger,
+                            compact: true,
+                            palette: palette
+                        ) {
                             removeCredential(for: activeAccount)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                         .accessibilityLabel("Remove \(activeAccount.label)")
                     }
                 }

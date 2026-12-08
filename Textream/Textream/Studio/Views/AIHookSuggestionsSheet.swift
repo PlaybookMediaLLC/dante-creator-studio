@@ -55,33 +55,28 @@ struct AIHookSuggestionsSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(palette.accentText)
-                    .frame(width: 30, height: 30)
-                    .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Suggest Opening Hooks with Gemini")
-                        .font(.headline.weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
-                    Text("Generate three grounded opening angles to test as Hook A, B, and C.")
-                        .font(.caption)
-                        .foregroundStyle(palette.textSecondary)
+            DanteStudioSheetHeader(
+                icon: "sparkles",
+                title: "Suggest Opening Hooks",
+                subtitle: "Three grounded opening angles to test as Hook A, B, and C.",
+                palette: palette,
+                onClose: {
+                    requestGeneration &+= 1
+                    activeTask?.cancel()
+                    dismiss()
                 }
-                Spacer()
-                Button {
+            ) {
+                DanteStudioButton(
+                    "Regenerate",
+                    icon: "arrow.clockwise",
+                    style: .secondary,
+                    compact: true,
+                    isDisabled: isLoading,
+                    palette: palette
+                ) {
                     runGeneration()
-                } label: {
-                    Label("Regenerate", systemImage: "arrow.clockwise")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(isLoading)
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 14)
-            .background(palette.surface)
 
             Divider().overlay(palette.borderSubtle)
 
@@ -94,7 +89,7 @@ struct AIHookSuggestionsSheet: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let errorMessage {
-                VStack(spacing: 10) {
+                VStack(spacing: 12) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.title2)
                         .foregroundStyle(palette.statusDanger)
@@ -102,50 +97,54 @@ struct AIHookSuggestionsSheet: View {
                         .font(.callout)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 420)
-                    Button("Try Again") { runGeneration() }
-                        .buttonStyle(.bordered)
+                    DanteStudioButton("Try Again", icon: "arrow.clockwise", style: .secondary, compact: true, palette: palette) {
+                        runGeneration()
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding()
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 10) {
+                    VStack(spacing: 10) {
                         ForEach(hooks) { hook in
                             hookCard(hook)
                         }
                     }
-                    .padding(16)
+                    .padding(18)
                 }
             }
 
             Divider().overlay(palette.borderSubtle)
 
-            HStack {
+            HStack(spacing: 10) {
                 Text("Adds selected variants to your A/B Hook Strip (up to \(DanteScript.maxHookVariantsCount) total).")
-                    .font(.caption)
+                    .font(.system(size: 11.5))
                     .foregroundStyle(palette.textTertiary)
                 Spacer()
-                Button("Cancel") {
+                DanteStudioButton("Cancel", style: .secondary, palette: palette) {
                     requestGeneration &+= 1
                     activeTask?.cancel()
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
 
-                Button("Add Selected Hooks") {
+                DanteStudioButton(
+                    "Add Selected Hooks (\(selectedIDs.count))",
+                    icon: "plus",
+                    style: .primary,
+                    isDisabled: selectedIDs.isEmpty || isLoading || errorMessage != nil,
+                    palette: palette
+                ) {
                     let chosen = hooks.filter { selectedIDs.contains($0.id) }.map(\.hookText)
                     onInsertHooks(chosen)
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(palette.accent)
-                .disabled(selectedIDs.isEmpty || isLoading || errorMessage != nil)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
             .background(palette.surface)
         }
-        .frame(width: 620, height: 470)
+        .frame(width: 640, height: 480)
         .background(palette.canvasBackground)
         .onAppear {
             if !hasPreviewHooks {

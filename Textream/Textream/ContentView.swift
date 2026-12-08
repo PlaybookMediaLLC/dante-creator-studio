@@ -4248,7 +4248,8 @@ struct ContentView: View {
                     Text(relativeDateLabel(for: script.updatedAt))
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(palette.textTertiary)
-                        .frame(width: 44, alignment: .trailing)
+                        .lineLimit(1)
+                        .frame(minWidth: 52, alignment: .trailing)
                 }
                 .contentShape(Rectangle())
             }
@@ -6401,6 +6402,7 @@ struct ContentView: View {
     }
 
     private func relativeDateLabel(for date: Date) -> String {
+        if date <= DanteScript.welcomeSeedEpoch { return "Starter" }
         let interval = max(0, Date().timeIntervalSince(date))
         if interval < 60 { return "now" }
         let minutes = Int(interval / 60)

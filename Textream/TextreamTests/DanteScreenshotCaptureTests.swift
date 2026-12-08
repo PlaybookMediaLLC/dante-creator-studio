@@ -501,10 +501,11 @@ final class DanteScreenshotCaptureTests: XCTestCase {
                 initialPreviewHooks: seededHooks,
                 onInsertHooks: { _ in }
             ).preferredColorScheme(.dark),
-            size: NSSize(width: 620, height: 470),
+            size: NSSize(width: 640, height: 480),
             appearanceName: .darkAqua
         )
         try hooksPNG.write(to: outputDir.appendingPathComponent("macos-gemini-phase2-hooks-dark.png"))
+        XCTAssertGreaterThan(hooksPNG.count, 30_000)
 
         // Phase 3A: Thumbnail Studio Pro with real CoreGraphics composite + 5-Pillar Evaluator (Dark)
         let thumbDoc = ThumbnailCanvasDocument(

@@ -74,33 +74,28 @@ struct AITitleGeneratorSheet: View {
     }
 
     private var headerBar: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "text.badge.star")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(palette.accentText)
-                .frame(width: 30, height: 30)
-                .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Anti-Clickbait Title Generator")
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(palette.textPrimary)
-                Text("Platform-tailored titles grounded in verifiable excerpts from your script.")
-                    .font(.caption)
-                    .foregroundStyle(palette.textSecondary)
+        DanteStudioSheetHeader(
+            icon: "text.badge.star",
+            title: "Anti-Clickbait Title Generator",
+            subtitle: "Platform-tailored titles grounded in verifiable excerpts from your script.",
+            palette: palette,
+            onClose: {
+                requestGeneration &+= 1
+                activeTask?.cancel()
+                dismiss()
             }
-            Spacer()
-            Button {
+        ) {
+            DanteStudioButton(
+                isLoading ? "Generating…" : "Regenerate",
+                icon: "sparkles",
+                style: .secondary,
+                compact: true,
+                isDisabled: isLoading || selectedPlatforms.isEmpty,
+                palette: palette
+            ) {
                 runGeneration()
-            } label: {
-                Label(isLoading ? "Generating…" : "Regenerate", systemImage: "sparkles")
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(isLoading || selectedPlatforms.isEmpty)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 14)
-        .background(palette.surface)
     }
 
     private var platformSelectorBar: some View {
@@ -253,26 +248,29 @@ struct AITitleGeneratorSheet: View {
     }
 
     private var footerBar: some View {
-        HStack {
+        HStack(spacing: 10) {
             Text("Adds selected titles to Working Titles (up to \(ScriptPackaging.maxWorkingTitlesCount) total).")
-                .font(.caption)
+                .font(.system(size: 11.5))
                 .foregroundStyle(palette.textTertiary)
             Spacer()
-            Button("Cancel") {
+            DanteStudioButton("Cancel", style: .secondary, palette: palette) {
                 requestGeneration &+= 1
                 activeTask?.cancel()
                 dismiss()
             }
             .keyboardShortcut(.cancelAction)
 
-            Button("Add Selected (\(selectedIDs.count))") {
+            DanteStudioButton(
+                "Add Selected (\(selectedIDs.count))",
+                icon: "plus",
+                style: .primary,
+                isDisabled: selectedIDs.isEmpty || isLoading || errorMessage != nil,
+                palette: palette
+            ) {
                 let chosen = titles.filter { selectedIDs.contains($0.id) }.map(\.title)
                 onAddWorkingTitles(chosen)
                 dismiss()
             }
-            .buttonStyle(.borderedProminent)
-            .tint(palette.accent)
-            .disabled(selectedIDs.isEmpty || isLoading || errorMessage != nil)
             .accessibilityIdentifier("macAITitleGeneratorAddButton")
         }
         .padding(.horizontal, 18)

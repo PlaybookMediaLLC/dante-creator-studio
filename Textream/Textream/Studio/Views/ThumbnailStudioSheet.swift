@@ -186,61 +186,49 @@ struct ThumbnailStudioSheet: View {
     // MARK: - Top Bar
 
     private var topToolbar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Image(systemName: "photo.stack.fill")
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(palette.accentText)
                 .frame(width: 28, height: 28)
                 .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            Text("Thumbnail Studio Pro")
-                .font(.headline.weight(.semibold))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(palette.accentText.opacity(0.22), lineWidth: 1))
+
+            Text("Thumbnail Studio")
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(palette.textPrimary)
 
-            Picker("Workflow", selection: $workflow) {
-                ForEach(ThumbnailCreationWorkflow.allCases) { wf in
-                    Text(wf.displayName).tag(wf)
-                }
+            Divider().frame(height: 16).overlay(palette.borderSubtle).padding(.horizontal, 2)
+
+            DanteStudioMenuPill(icon: workflow.systemImage, options: ThumbnailCreationWorkflow.allCases, selection: $workflow, palette: palette, maxLabelWidth: 126, labelForOption: \.displayName)
+            DanteStudioMenuPill(icon: "aspectratio", options: ThumbnailAspectPreset.allCases, selection: $document.aspectPreset, palette: palette, maxLabelWidth: 108, labelForOption: \.displayName)
+            DanteStudioMenuPill(icon: "rectangle.on.rectangle", options: ThumbnailPreviewSurface.allCases, selection: $previewSurface, palette: palette, maxLabelWidth: 108, labelForOption: \.displayName)
+            DanteStudioMenuPill(icon: "eye", options: ThumbnailDiagnosticMode.allCases, selection: $document.diagnosticMode, palette: palette, maxLabelWidth: 96, labelForOption: \.displayName)
+
+            Spacer(minLength: 6)
+
+            HStack(spacing: 5) {
+                Circle().fill(palette.statusSuccess).frame(width: 5.5, height: 5.5).accessibilityHidden(true)
+                Text(snapshot.resolvedModelID(for: .thumbnailGeneration))
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
-            .labelsHidden()
-            .controlSize(.small)
-            .frame(width: 155)
+            .padding(.horizontal, 8.5)
+            .padding(.vertical, 4)
+            .background(palette.canvasBackground, in: Capsule())
+            .overlay(Capsule().strokeBorder(palette.borderSubtle, lineWidth: 1))
 
-            Picker("Aspect", selection: $document.aspectPreset) {
-                ForEach(ThumbnailAspectPreset.allCases) { preset in
-                    Text(preset.displayName).tag(preset)
-                }
+            Button { cancelAllTasks(); dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(palette.textSecondary)
+                    .frame(width: 26, height: 26)
+                    .contentShape(Rectangle())
             }
-            .labelsHidden()
-            .controlSize(.small)
-            .frame(width: 130)
-
-            Picker("Preview", selection: $previewSurface) {
-                ForEach(ThumbnailPreviewSurface.allCases) { surface in
-                    Text(surface.displayName).tag(surface)
-                }
-            }
-            .labelsHidden()
-            .controlSize(.small)
-            .frame(width: 145)
-
-            Picker("Diagnostics", selection: $document.diagnosticMode) {
-                ForEach(ThumbnailDiagnosticMode.allCases) { mode in
-                    Text(mode.displayName).tag(mode)
-                }
-            }
-            .labelsHidden()
-            .controlSize(.small)
-            .frame(width: 140)
-
-            Spacer()
-
-            Text(snapshot.resolvedModelID(for: .thumbnailGeneration))
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                .foregroundStyle(palette.textSecondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(palette.canvasBackground, in: Capsule())
-                .overlay(Capsule().strokeBorder(palette.borderSubtle, lineWidth: 1))
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close Thumbnail Studio")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -252,42 +240,46 @@ struct ThumbnailStudioSheet: View {
     private var referenceAssetsRail: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Personal Refs (\(selectedReferenceAssetIDs.count)/\(GeminiModelCatalog.maxReferenceImages))")
-                    .font(.caption.weight(.semibold))
+                Text("Personal Refs")
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
+                Text("\(selectedReferenceAssetIDs.count)/\(GeminiModelCatalog.maxReferenceImages)")
+                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(palette.textTertiary)
                 Spacer()
-                Button {
+                DanteStudioButton(
+                    "Add",
+                    icon: "plus",
+                    style: .secondary,
+                    compact: true,
+                    palette: palette
+                ) {
                     uploadReferenceImage()
-                } label: {
-                    Image(systemName: "plus")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
                 .help("Upload personal headshot, prop, or brand logo reference")
             }
 
-            Text("Select selfies, props, or style refs to fuse directly into Gemini thumbnails.")
-                .font(.caption2)
-                .foregroundStyle(palette.textSecondary)
+            Text("Fuse selfies, props, or channel style refs directly into Gemini thumbnails.")
+                .font(.system(size: 11))
+                .foregroundStyle(palette.textTertiary)
 
-            Button {
+            DanteStudioButton(
+                subjectCutoutPNGData == nil ? "1-Click Vision Cutout" : "Cutout Active",
+                icon: subjectCutoutPNGData == nil ? "person.and.background.dotted" : "checkmark.circle.fill",
+                style: .secondary,
+                compact: true,
+                fullWidth: true,
+                isDisabled: baseImageData == nil || isBusy,
+                palette: palette
+            ) {
                 runVisionSubjectCutout()
-            } label: {
-                Label(
-                    subjectCutoutPNGData == nil ? "1-Click Vision Cutout" : "Cutout Active ✓",
-                    systemImage: "person.and.background.dotted"
-                )
-                .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(baseImageData == nil || isBusy)
             .help("Run on-device Apple Vision subject cutout for Text-Behind-Subject depth masking")
 
             ScrollView {
-                LazyVStack(spacing: 6) {
+                VStack(spacing: 6) {
                     if referenceAssets.isEmpty {
-                        Text("No personal refs yet. Click + to upload your face, product, or channel style.")
+                        Text("No personal refs yet. Click Add to upload your face, product, or channel style.")
                             .font(.caption2)
                             .foregroundStyle(palette.textTertiary)
                             .padding(.vertical, 12)
@@ -299,23 +291,28 @@ struct ThumbnailStudioSheet: View {
                             } label: {
                                 HStack(spacing: 8) {
                                     Image(systemName: isSelected ? "checkmark.circle.fill" : asset.role.systemImage)
-                                        .font(.caption)
+                                        .font(.system(size: 12.5, weight: .medium))
                                         .foregroundStyle(isSelected ? palette.accentText : palette.textSecondary)
-                                    VStack(alignment: .leading, spacing: 1) {
+                                    VStack(alignment: .leading, spacing: 1.5) {
                                         Text(asset.label)
-                                            .font(.caption.weight(.medium))
+                                            .font(.system(size: 11.5, weight: .medium))
                                             .foregroundStyle(palette.textPrimary)
                                             .lineLimit(1)
                                         Text(asset.role.displayName)
-                                            .font(.caption2)
+                                            .font(.system(size: 10))
                                             .foregroundStyle(palette.textTertiary)
                                     }
                                     Spacer()
                                 }
-                                .padding(7)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 7)
                                 .background(
                                     isSelected ? palette.accentSubtle : palette.canvasBackground,
-                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(isSelected ? palette.accentText.opacity(0.4) : palette.borderSubtle, lineWidth: 1)
                                 )
                             }
                             .buttonStyle(.plain)
@@ -325,20 +322,26 @@ struct ThumbnailStudioSheet: View {
             }
         }
         .padding(12)
-        .frame(width: 210)
+        .frame(width: 214)
         .background(palette.surface.opacity(0.45))
     }
 
     // MARK: - Center Stage: Live Canvas, Simulator, Remix Prompt & 3-Pack Filmstrip
 
     private var centerCanvasStage: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.black.opacity(0.88))
+                    .fill(palette.sidebarBackground)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
 
                 if let renderedPreviewImage {
                     previewStageBody(image: renderedPreviewImage)
+                        .padding(16)
+                        .shadow(color: Color.black.opacity(palette.isDark ? 0.55 : 0.16), radius: 18, y: 8)
                 } else {
                     VStack(spacing: 8) {
                         Image(systemName: "sparkles.rectangle.stack")
@@ -378,34 +381,35 @@ struct ThumbnailStudioSheet: View {
                 .padding(.horizontal, 14)
             }
 
-            // Conversational Edit / Remix / Inpaint Bar
+            // Capy-Style Unified Conversational Remix Composer Bar
             HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "wand.and.stars")
-                        .font(.caption)
-                        .foregroundStyle(palette.textTertiary)
-                    TextField(
-                        "Conversational edit, FaceSwap expression, or layout remix prompt…",
-                        text: $editPromptText
-                    )
-                    .textFieldStyle(.plain)
-                    .font(.caption)
-                    .foregroundStyle(palette.textPrimary)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
+                Image(systemName: "wand.and.stars")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.accentText)
+                TextField(
+                    "Describe an edit, FaceSwap expression, or layout remix…",
+                    text: $editPromptText
+                )
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .foregroundStyle(palette.textPrimary)
 
-                Button {
+                DanteStudioButton(
+                    "Remix",
+                    icon: "arrow.up",
+                    style: .primary,
+                    compact: true,
+                    isDisabled: isBusy || editPromptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    palette: palette
+                ) {
                     runConversationalRemix()
-                } label: {
-                    Label("Remix", systemImage: "wand.and.stars")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(isBusy || editPromptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            .padding(.leading, 12)
+            .padding(.trailing, 5)
+            .padding(.vertical, 5)
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
             .padding(.horizontal, 14)
 
             // 3-Candidate Filmstrip
@@ -416,24 +420,30 @@ struct ThumbnailStudioSheet: View {
                         Button {
                             selectCandidate(candidate)
                         } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 4) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
                                     Text(candidate.label)
-                                        .font(.caption.weight(.semibold))
+                                        .font(.system(size: 11.5, weight: .semibold))
                                         .foregroundStyle(palette.textPrimary)
                                     if let eval = candidate.evaluation {
                                         Text("\(eval.compositeScore)")
-                                            .font(.caption2.monospacedDigit().weight(.bold))
-                                            .foregroundStyle(palette.accentText)
+                                            .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                                            .foregroundStyle(eval.compositeScore >= 85 ? palette.statusSuccess : palette.accentText)
+                                            .padding(.horizontal, 5.5)
+                                            .padding(.vertical, 1.5)
+                                            .background(
+                                                (eval.compositeScore >= 85 ? palette.statusSuccess : palette.accentText).opacity(0.14),
+                                                in: Capsule()
+                                            )
                                     }
                                 }
                                 Text(candidate.conceptAngle)
-                                    .font(.caption2)
+                                    .font(.system(size: 10.5))
                                     .foregroundStyle(palette.textSecondary)
                                     .lineLimit(1)
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 7)
                             .background(isCurrent ? palette.accentSubtle : palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -446,7 +456,7 @@ struct ThumbnailStudioSheet: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 10)
             }
-            .frame(height: 52)
+            .frame(height: 56)
         }
     }
 
@@ -465,43 +475,49 @@ struct ThumbnailStudioSheet: View {
 
     private var footerBar: some View {
         HStack(spacing: 10) {
-            Button {
+            DanteStudioButton(
+                "Generate 3 Candidates",
+                icon: "sparkles",
+                style: .primary,
+                isDisabled: isBusy,
+                palette: palette
+            ) {
                 runGenerateThreeCandidates()
-            } label: {
-                Label("Generate 3 Candidates", systemImage: "sparkles")
             }
-            .buttonStyle(.borderedProminent)
-            .tint(palette.accent)
-            .disabled(isBusy)
             .accessibilityIdentifier("macThumbnailStudioGenerateButton")
 
-            Button {
+            DanteStudioButton(
+                "5-Pillar Evaluate",
+                icon: "checkmark.shield",
+                style: .secondary,
+                isDisabled: isBusy || isEvaluating || baseImageData == nil,
+                palette: palette
+            ) {
                 inspectorTab = .evaluate
                 runFivePillarEvaluation()
-            } label: {
-                Label("5-Pillar Evaluate", systemImage: "checkmark.shield")
             }
-            .buttonStyle(.bordered)
-            .disabled(isBusy || isEvaluating || baseImageData == nil)
 
             Spacer()
 
-            Button("Cancel") {
+            DanteStudioButton("Cancel", style: .secondary, palette: palette) {
                 cancelAllTasks()
                 dismiss()
             }
             .keyboardShortcut(.cancelAction)
 
-            Button("Use as Winning Thumbnail") {
+            DanteStudioButton(
+                "Use as Winning Thumbnail",
+                icon: "checkmark",
+                style: .primary,
+                isDisabled: isBusy || (baseImageData == nil && !(hasPreviewSeed && renderedPreviewImage != nil)),
+                palette: palette
+            ) {
                 commitWinningThumbnail()
             }
-            .buttonStyle(.borderedProminent)
-            .tint(palette.accent)
-            .disabled(isBusy || baseImageData == nil)
             .accessibilityIdentifier("macThumbnailStudioApplyButton")
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 11)
         .background(palette.surface)
     }
 

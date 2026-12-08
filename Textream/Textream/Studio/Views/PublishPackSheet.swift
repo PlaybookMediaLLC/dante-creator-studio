@@ -172,23 +172,20 @@ struct PublishPackSheet: View {
     // MARK: - Header & Footer
 
     private var headerBar: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "sparkles.rectangle.stack")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(palette.accentText)
-                .frame(width: 30, height: 30)
-                .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-                Text("AI Post-Shoot Publish Pack")
-                    .font(.headline)
-                    .foregroundStyle(palette.textPrimary)
-                Text(resolvedTakeRecord != nil
-                     ? "Word-timed take attached — timestamps & caption timecodes stay locked."
-                     : "No recorded take for this script yet — chapters use estimated WPM.")
-                    .font(.caption)
-                    .foregroundStyle(palette.textSecondary)
+        DanteStudioSheetHeader(
+            icon: "sparkles.rectangle.stack",
+            title: "Post-Shoot Publish Pack",
+            subtitle: resolvedTakeRecord != nil
+                ? "Word-timed take attached — timestamps & caption timecodes stay locked."
+                : "No recorded take for this script yet — chapters use estimated WPM.",
+            palette: palette,
+            onClose: {
+                requestGeneration &+= 1
+                activeTask?.cancel()
+                activeTask = nil
+                dismiss()
             }
-            Spacer()
+        ) {
             if isBusy {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
@@ -198,20 +195,15 @@ struct PublishPackSheet: View {
                 }
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
-        .background(palette.surface)
     }
 
     private var footerBar: some View {
         HStack {
             if let copiedLabel {
-                Label("Copied \(copiedLabel)", systemImage: "checkmark.circle.fill")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(palette.statusSuccess)
+                DanteStudioStatusPill(label: "Copied \(copiedLabel)", color: palette.statusSuccess)
             }
             Spacer()
-            Button("Close") {
+            DanteStudioButton("Close", style: .secondary, palette: palette) {
                 requestGeneration &+= 1
                 activeTask?.cancel()
                 activeTask = nil
@@ -220,78 +212,84 @@ struct PublishPackSheet: View {
             .keyboardShortcut(.cancelAction)
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 10)
+        .padding(.vertical, 11)
         .background(palette.surface)
     }
 
     // MARK: - Chapters Tab
 
     private var chaptersTabView: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Button {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                DanteStudioButton(
+                    "Generate YouTube Chapters",
+                    icon: "list.number",
+                    style: .primary,
+                    isDisabled: isBusy,
+                    palette: palette
+                ) {
                     runGenerateChapters()
-                } label: {
-                    Label("Generate YouTube Chapters", systemImage: "list.number")
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(palette.accent)
-                .disabled(isBusy)
                 .accessibilityIdentifier("macPublishPackGenerateChaptersButton")
 
                 if let pack = chapterPack {
-                    Button {
+                    DanteStudioButton(
+                        "Copy Chapters",
+                        icon: "doc.on.doc",
+                        style: .secondary,
+                        palette: palette
+                    ) {
                         copyToPasteboard(pack.formattedCopyBlock, label: "YouTube Chapters")
-                    } label: {
-                        Label("Copy Chapters", systemImage: "doc.on.doc")
                     }
-                    .buttonStyle(.bordered)
                 }
                 Spacer()
             }
 
             if let pack = chapterPack {
                 HStack(spacing: 8) {
-                    statusPill(
-                        pack.groundedInWordTimings ? "Word-Timed Take" : "Estimated WPM",
-                        isPositive: pack.groundedInWordTimings
+                    DanteStudioStatusPill(
+                        label: pack.groundedInWordTimings ? "Word-Timed Take" : "Estimated WPM",
+                        color: pack.groundedInWordTimings ? palette.statusSuccess : palette.statusWarningText
                     )
-                    statusPill(
-                        pack.meetsYouTubeRules ? "YouTube Rules Valid" : "Needs >= 3 Chapters",
-                        isPositive: pack.meetsYouTubeRules
+                    DanteStudioStatusPill(
+                        label: pack.meetsYouTubeRules ? "YouTube Rules Valid" : "Needs >= 3 Chapters",
+                        color: pack.meetsYouTubeRules ? palette.statusSuccess : palette.statusWarningText
                     )
                 }
 
                 ForEach(pack.validationNotes, id: \.self) { note in
                     Text("• \(note)")
-                        .font(.caption)
+                        .font(.system(size: 11.5))
                         .foregroundStyle(palette.textSecondary)
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
                     let forceHours = (pack.chapters.last?.startSeconds ?? 0) >= 3600
                     ForEach(pack.chapters) { chapter in
-                        HStack(alignment: .top, spacing: 10) {
+                        HStack(alignment: .top, spacing: 12) {
                             Text(chapter.formattedTimestamp(forceHours: forceHours))
-                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(palette.accentText)
-                                .frame(width: 64, alignment: .leading)
-                            VStack(alignment: .leading, spacing: 2) {
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
+                                .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(palette.accentText.opacity(0.24), lineWidth: 1))
+                            VStack(alignment: .leading, spacing: 3) {
                                 Text(chapter.title)
-                                    .font(.callout.weight(.semibold))
+                                    .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(palette.textPrimary)
                                 if !chapter.summary.isEmpty {
                                     Text(chapter.summary)
-                                        .font(.caption)
+                                        .font(.system(size: 11.5))
                                         .foregroundStyle(palette.textSecondary)
                                 }
                             }
                             Spacer()
                         }
-                        .padding(10)
-                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .padding(11)
+                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
                                 .strokeBorder(palette.borderSubtle, lineWidth: 1)
                         )
                     }
@@ -307,17 +305,17 @@ struct PublishPackSheet: View {
     // MARK: - Description & Sources Tab
 
     private var descriptionTabView: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 5) {
                 Text("Creator Reference Links (one https:// URL per line — verified automatically)")
-                    .font(.caption.weight(.semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(palette.textSecondary)
                 TextEditor(text: $creatorLinksInput)
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(palette.textPrimary)
                     .scrollContentBackground(.hidden)
                     .frame(height: 60)
-                    .padding(6)
+                    .padding(7)
                     .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -325,24 +323,27 @@ struct PublishPackSheet: View {
                     )
             }
 
-            HStack {
-                Button {
+            HStack(spacing: 10) {
+                DanteStudioButton(
+                    "Generate Description & Sources",
+                    icon: "doc.richtext",
+                    style: .primary,
+                    isDisabled: isBusy,
+                    palette: palette
+                ) {
                     runGenerateDescription()
-                } label: {
-                    Label("Generate Description & Sources", systemImage: "doc.richtext")
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(palette.accent)
-                .disabled(isBusy)
                 .accessibilityIdentifier("macPublishPackGenerateDescriptionButton")
 
                 if let pack = descriptionPack {
-                    Button {
+                    DanteStudioButton(
+                        "Copy Description",
+                        icon: "doc.on.doc",
+                        style: .secondary,
+                        palette: palette
+                    ) {
                         copyToPasteboard(pack.fullDescription, label: "Description")
-                    } label: {
-                        Label("Copy Description", systemImage: "doc.on.doc")
                     }
-                    .buttonStyle(.bordered)
                 }
                 Spacer()
             }

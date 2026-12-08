@@ -255,78 +255,96 @@ struct ThumbnailStudioInspectorPanel: View {
 
     @ViewBuilder
     private var evaluateSection: some View {
-        Button {
+        DanteStudioButton(
+            isEvaluating ? "Evaluating…" : "Run 5-Pillar Evaluation",
+            icon: "checkmark.shield",
+            style: .primary,
+            compact: true,
+            fullWidth: true,
+            isDisabled: isEvaluating,
+            palette: palette
+        ) {
             onRunEvaluate()
-        } label: {
-            Label(isEvaluating ? "Evaluating…" : "Run 5-Pillar Evaluation", systemImage: "checkmark.shield")
-                .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.borderedProminent)
-        .tint(palette.accent)
-        .controlSize(.small)
-        .disabled(isEvaluating)
 
         if let eval = evaluation {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(eval.compositeScore) / 100")
-                        .font(.title3.monospacedDigit().weight(.bold))
-                        .foregroundStyle(palette.textPrimary)
-                    Text(eval.gradeLabel)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(eval.compositeScore >= 75 ? palette.statusSuccess : palette.statusWarningText)
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text("\(eval.compositeScore)")
+                            .font(.system(size: 24, weight: .bold).monospacedDigit())
+                            .foregroundStyle(palette.textPrimary)
+                        Text("/ 100")
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            .foregroundStyle(palette.textTertiary)
+                    }
+                    DanteStudioStatusPill(
+                        label: eval.gradeLabel,
+                        color: eval.compositeScore >= 75 ? palette.statusSuccess : palette.statusWarningText
+                    )
                 }
                 Spacer()
                 if eval.safeZoneCollisionDetected {
-                    Label("Badge Overlap", systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(palette.statusWarningText)
+                    DanteStudioStatusPill(label: "Badge Overlap", color: palette.statusWarningText, showDot: false)
                 }
             }
-            .padding(10)
-            .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .padding(11)
+            .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .strokeBorder(palette.borderSubtle, lineWidth: 1)
             )
 
-            pillarRow("Legibility (168px)", score: eval.legibilityScore)
-            pillarRow("Visual Hierarchy", score: eval.visualHierarchyScore)
-            pillarRow("Scroll-Stop Energy", score: eval.scrollStopEnergyScore)
-            pillarRow("Brand Consistency", score: eval.brandConsistencyScore)
-            pillarRow("Argument Alignment", score: eval.argumentAlignmentScore)
+            VStack(spacing: 9) {
+                pillarRow("Legibility (168px)", score: eval.legibilityScore)
+                pillarRow("Visual Hierarchy", score: eval.visualHierarchyScore)
+                pillarRow("Scroll-Stop Energy", score: eval.scrollStopEnergyScore)
+                pillarRow("Brand Consistency", score: eval.brandConsistencyScore)
+                pillarRow("Argument Alignment", score: eval.argumentAlignmentScore)
+            }
+            .padding(11)
+            .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
 
             Text(eval.overallVerdict)
-                .font(.caption)
+                .font(.system(size: 11.5))
                 .foregroundStyle(palette.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
 
             if !eval.mobile168pxNotes.isEmpty {
                 Text("168px Mobile: \(eval.mobile168pxNotes)")
-                    .font(.caption2)
+                    .font(.system(size: 10.5))
                     .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if !eval.fixSuggestions.isEmpty {
-                Text("One-Click Fixes")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.textSecondary)
+                Text("ONE-CLICK FIXES")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.textTertiary)
+                    .tracking(0.5)
                 ForEach(eval.fixSuggestions) { fix in
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 6) {
                         Text(fix.title)
-                            .font(.caption.weight(.semibold))
+                            .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
                         Text(fix.rationale)
-                            .font(.caption2)
+                            .font(.system(size: 10.5))
                             .foregroundStyle(palette.textSecondary)
-                        Button(fix.actionType == .refineWithGeminiPrompt ? "Queue Gemini Edit" : "Apply Native Fix") {
+                        DanteStudioButton(
+                            fix.actionType == .refineWithGeminiPrompt ? "Queue Gemini Edit" : "Apply Native Fix",
+                            icon: "wand.and.stars",
+                            style: .secondary,
+                            compact: true,
+                            palette: palette
+                        ) {
                             onApplyFix(fix)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
                     }
-                    .padding(8)
+                    .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
                 }
             }
         } else if !isEvaluating {
@@ -337,18 +355,23 @@ struct ThumbnailStudioInspectorPanel: View {
     }
 
     private func pillarRow(_ label: String, score: Int) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        let barTint = score >= 85 ? palette.statusSuccess : (score >= 65 ? palette.accentText : palette.statusWarningText)
+        return VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(label)
-                    .font(.caption2)
+                    .font(.system(size: 11))
                     .foregroundStyle(palette.textSecondary)
                 Spacer()
                 Text("\(score)")
-                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
                     .foregroundStyle(palette.textPrimary)
             }
-            ProgressView(value: Double(score), total: 100)
-                .tint(score >= 80 ? palette.statusSuccess : (score >= 60 ? palette.accentText : palette.statusDanger))
+            DanteStudioThinProgressBar(
+                progress: Double(score) / 100.0,
+                tint: barTint,
+                palette: palette,
+                height: 4.5
+            )
         }
     }
 

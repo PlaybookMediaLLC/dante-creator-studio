@@ -175,21 +175,18 @@ struct FormatAndAuditSheet: View {
     // MARK: - Header & Footer
 
     private var headerBar: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "slider.horizontal.below.rectangle")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(palette.accentText)
-                .frame(width: 30, height: 30)
-                .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Format Conversion, Copyright & Brand Audits")
-                    .font(.headline)
-                    .foregroundStyle(palette.textPrimary)
-                Text("On-device Apple Vision reframe & AVFoundation export + deterministic & Gemini publishing preflight.")
-                    .font(.caption)
-                    .foregroundStyle(palette.textSecondary)
+        DanteStudioSheetHeader(
+            icon: "slider.horizontal.below.rectangle",
+            title: "Formats, Copyright & Brand Audits",
+            subtitle: "On-device Apple Vision reframe & AVFoundation export + deterministic & Gemini publishing preflight.",
+            palette: palette,
+            onClose: {
+                requestGeneration &+= 1
+                activeTask?.cancel()
+                activeTask = nil
+                dismiss()
             }
-            Spacer()
+        ) {
             if isBusy {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
@@ -199,18 +196,20 @@ struct FormatAndAuditSheet: View {
                 }
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
-        .background(palette.surface)
     }
 
     private var footerBar: some View {
         HStack {
-            Text(snapshot.isEnabled ? "Gemini AI + Local Deterministic Checks Active" : "Local On-Device Mode (Enable Gemini AI in Settings for Multimodal Audits)")
-                .font(.caption)
-                .foregroundStyle(palette.textSecondary)
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(snapshot.isEnabled ? palette.statusSuccess : palette.textTertiary)
+                    .frame(width: 6, height: 6)
+                Text(snapshot.isEnabled ? "Gemini AI + Local Deterministic Checks Active" : "Local On-Device Mode (Enable Gemini AI in Settings for Multimodal Audits)")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.textSecondary)
+            }
             Spacer()
-            Button("Close") {
+            DanteStudioButton("Close", style: .secondary, palette: palette) {
                 requestGeneration &+= 1
                 activeTask?.cancel()
                 activeTask = nil
@@ -219,74 +218,99 @@ struct FormatAndAuditSheet: View {
             .keyboardShortcut(.cancelAction)
         }
         .padding(.horizontal, 18)
-        .padding(.vertical, 10)
+        .padding(.vertical, 11)
         .background(palette.surface)
     }
 
     // MARK: - 1. Formats Tab
 
     private var formatsTabView: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Button {
-                    chooseSourceVideo()
-                } label: {
-                    Label(
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    DanteStudioButton(
                         selectedSourceVideoURL == nil ? "Choose Source Video (.mov / .mp4)" : (selectedSourceVideoURL?.lastPathComponent ?? "Video Selected"),
-                        systemImage: "film"
-                    )
-                }
-                .buttonStyle(.bordered)
-
-                Picker("Target Format", selection: $selectedPreset) {
-                    ForEach(PlatformMediaPreset.allPresets) { preset in
-                        Text("\(preset.displayName) · \(preset.resolutionLabel)").tag(preset)
+                        icon: "film",
+                        style: .secondary,
+                        palette: palette
+                    ) {
+                        chooseSourceVideo()
                     }
+
+                    DanteStudioMenuPill(
+                        icon: "rectangle.portrait.and.arrow.right",
+                        options: PlatformMediaPreset.allPresets,
+                        selection: $selectedPreset,
+                        palette: palette,
+                        compact: false
+                    ) { preset in
+                        "\(preset.displayName) · \(preset.resolutionLabel)"
+                    }
+
+                    Spacer()
                 }
-                .frame(width: 280)
 
-                Spacer()
-            }
+                HStack(spacing: 16) {
+                    Toggle("Apple Vision Auto-Reframe (Keep Speaker Centered)", isOn: $enableAutoReframe)
+                        .disabled(selectedPreset.isAudioOnly)
+                    Toggle("Trim to Platform Max Duration", isOn: $enforceDurationTrim)
+                        .disabled(selectedPreset.maxDurationSeconds == nil)
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(palette.textSecondary)
 
-            HStack(spacing: 16) {
-                Toggle("Apple Vision Auto-Reframe (Keep Speaker Centered)", isOn: $enableAutoReframe)
-                    .disabled(selectedPreset.isAudioOnly)
-                Toggle("Trim to Platform Max Duration", isOn: $enforceDurationTrim)
-                    .disabled(selectedPreset.maxDurationSeconds == nil)
+                DanteStudioButton(
+                    "Convert & Export \(selectedPreset.displayName)",
+                    icon: "film.stack",
+                    style: .primary,
+                    isDisabled: isBusy || selectedSourceVideoURL == nil,
+                    palette: palette
+                ) {
+                    runFormatConversion()
+                }
+                .accessibilityIdentifier("macFormatConvertRunButton")
             }
-            .font(.caption)
-
-            Button {
-                runFormatConversion()
-            } label: {
-                Label("Convert & Export \(selectedPreset.displayName)", systemImage: "film.stack")
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(palette.accent)
-            .disabled(isBusy || selectedSourceVideoURL == nil)
-            .accessibilityIdentifier("macFormatConvertRunButton")
+            .padding(14)
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
 
             if !formatOutputs.isEmpty {
-                Text("Converted Outputs (\(formatOutputs.count))")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.textSecondary)
+                Text("CONVERTED OUTPUTS (\(formatOutputs.count))")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(palette.textTertiary)
+                    .tracking(0.5)
                 ForEach(formatOutputs) { output in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(output.platformName)
-                                .font(.callout.weight(.semibold))
-                                .foregroundStyle(palette.textPrimary)
-                            Text("\(output.outputFilename) · \(output.width > 0 ? "\(output.width)×\(output.height)" : "Audio M4A") · \(Int(output.durationSeconds.rounded()))s\(output.autoReframed ? " · Auto-Reframed" : "")")
-                                .font(.caption)
+                    HStack(spacing: 12) {
+                        Image(systemName: output.width > 0 ? "film.fill" : "waveform")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(palette.accentText)
+                            .frame(width: 30, height: 30)
+                            .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(output.platformName)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(palette.textPrimary)
+                                if output.autoReframed {
+                                    DanteStudioStatusPill(label: "Auto-Reframed", color: palette.accentText, showDot: false)
+                                }
+                            }
+                            Text("\(output.outputFilename) · \(output.width > 0 ? "\(output.width)×\(output.height)" : "Audio M4A") · \(Int(output.durationSeconds.rounded()))s")
+                                .font(.system(size: 11.5))
                                 .foregroundStyle(palette.textSecondary)
                         }
                         Spacer()
                         Text(ByteCountFormatter.string(fromByteCount: output.fileSizeBytes, countStyle: .file))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(palette.textTertiary)
+                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(palette.textSecondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(palette.canvasBackground, in: Capsule())
+                            .overlay(Capsule().strokeBorder(palette.borderSubtle, lineWidth: 1))
                     }
-                    .padding(10)
-                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .padding(11)
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
                 }
             }
         }
@@ -295,62 +319,87 @@ struct FormatAndAuditSheet: View {
     // MARK: - 2. Copyright Tab
 
     private var copyrightTabView: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 9) {
                 Image(systemName: "info.circle.fill")
                     .foregroundStyle(palette.statusWarningText)
                 Text(CopyrightAuditReport.mandatoryNonLegalDisclaimer)
-                    .font(.caption)
+                    .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(palette.textPrimary)
             }
-            .padding(10)
+            .padding(11)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(palette.statusWarningText.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(palette.statusWarningText.opacity(0.11), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(palette.statusWarningText.opacity(0.3), lineWidth: 1))
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Add Music, Stock Clip, Image, or Font to Provenance Ledger")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.textSecondary)
-                HStack(spacing: 8) {
-                    TextField("Asset name (e.g., Lo-Fi Beat #4)", text: $newAssetName)
-                        .textFieldStyle(.roundedBorder)
-                    Picker("Kind", selection: $newAssetKind) {
-                        ForEach(MediaAssetKind.allCases) { kind in
-                            Text(kind.displayName).tag(kind)
-                        }
+            VStack(alignment: .leading, spacing: 10) {
+                Text("PROVENANCE LEDGER ENTRY")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(palette.textTertiary)
+                    .tracking(0.5)
+                HStack(alignment: .bottom, spacing: 8) {
+                    DanteStudioInputField(
+                        label: "Asset Name",
+                        placeholder: "e.g., Lo-Fi Beat #4",
+                        text: $newAssetName,
+                        palette: palette
+                    )
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Kind")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(palette.textTertiary)
+                        DanteStudioMenuPill(
+                            options: MediaAssetKind.allCases,
+                            selection: $newAssetKind,
+                            palette: palette,
+                            compact: false,
+                            labelForOption: \.displayName
+                        )
                     }
-                    .frame(width: 150)
-                    Picker("License", selection: $newAssetStatus) {
-                        ForEach(AssetLicenseStatus.allCases) { status in
-                            Text(status.displayName).tag(status)
-                        }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("License")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(palette.textTertiary)
+                        DanteStudioMenuPill(
+                            options: AssetLicenseStatus.allCases,
+                            selection: $newAssetStatus,
+                            palette: palette,
+                            compact: false,
+                            labelForOption: \.displayName
+                        )
                     }
-                    .frame(width: 190)
                 }
-                HStack(spacing: 8) {
-                    TextField("Provider (e.g., Epidemic Sound)", text: $newAssetProvider)
-                        .textFieldStyle(.roundedBorder)
-                    TextField("License ID / URL", text: $newAssetLicenseRef)
-                        .textFieldStyle(.roundedBorder)
-                    TextField("Attribution (if CC)", text: $newAssetAttribution)
-                        .textFieldStyle(.roundedBorder)
-                    Button("Add") { addAssetToLedger() }
-                        .buttonStyle(.bordered)
-                        .disabled(newAssetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                HStack(alignment: .bottom, spacing: 8) {
+                    DanteStudioInputField(label: "Provider", placeholder: "Epidemic Sound", text: $newAssetProvider, palette: palette)
+                    DanteStudioInputField(label: "License ID / URL", placeholder: "ES-2026-88412", text: $newAssetLicenseRef, isMonospaced: true, palette: palette)
+                    DanteStudioInputField(label: "Attribution (if CC)", placeholder: "Optional credit", text: $newAssetAttribution, palette: palette)
+                    DanteStudioButton(
+                        "Add",
+                        icon: "plus",
+                        style: .secondary,
+                        isDisabled: newAssetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                        palette: palette
+                    ) {
+                        addAssetToLedger()
+                    }
                 }
             }
-            .padding(10)
-            .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .padding(14)
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
 
             if !assetLedger.isEmpty {
                 ForEach(assetLedger) { entry in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(entry.assetName) (\(entry.kind.displayName))")
-                                .font(.callout.weight(.semibold))
-                                .foregroundStyle(palette.textPrimary)
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(entry.assetName)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(palette.textPrimary)
+                                DanteStudioStatusPill(label: entry.kind.displayName, color: palette.accentText, showDot: false)
+                            }
                             Text("\(entry.licenseStatus.displayName)\(entry.sourceProvider.isEmpty ? "" : " · \(entry.sourceProvider)")\(entry.licenseReference.isEmpty ? "" : " · Ref: \(entry.licenseReference)")")
-                                .font(.caption)
+                                .font(.system(size: 11.5))
                                 .foregroundStyle(palette.textSecondary)
                         }
                         Spacer()
@@ -358,54 +407,58 @@ struct FormatAndAuditSheet: View {
                             removeAssetFromLedger(entry.id)
                         } label: {
                             Image(systemName: "trash")
+                                .font(.system(size: 12))
                                 .foregroundStyle(palette.textTertiary)
                         }
                         .buttonStyle(.plain)
                     }
-                    .padding(8)
-                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
+                    .padding(11)
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
                 }
             }
 
-            Button {
+            DanteStudioButton(
+                "Run Copyright Verification Preflight",
+                icon: "checkmark.shield",
+                style: .primary,
+                isDisabled: isBusy,
+                palette: palette
+            ) {
                 runCopyrightAudit()
-            } label: {
-                Label("Run Copyright Verification Preflight", systemImage: "checkmark.shield")
             }
-            .buttonStyle(.borderedProminent)
-            .tint(palette.accent)
-            .disabled(isBusy)
             .accessibilityIdentifier("macCopyrightPreflightButton")
 
             if let report = copyrightAudit {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("Preflight Result: \(report.overallSeverity.displayLabel)")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(severityColor(report.overallSeverity))
+                        DanteStudioStatusPill(
+                            label: "Preflight Result: \(report.overallSeverity.displayLabel)",
+                            color: severityColor(report.overallSeverity)
+                        )
                         Spacer()
                         Text("\(report.unverifiedAssetCount) unverified asset(s)")
-                            .font(.caption)
+                            .font(.system(size: 11.5))
                             .foregroundStyle(palette.textSecondary)
                     }
                     ForEach(report.findings) { finding in
-                        VStack(alignment: .leading, spacing: 3) {
+                        VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Text("[\(finding.severity.displayLabel.uppercased())] \(finding.category)")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(severityColor(finding.severity))
+                                DanteStudioStatusPill(
+                                    label: "\(finding.severity.displayLabel) · \(finding.category)",
+                                    color: severityColor(finding.severity)
+                                )
                                 Spacer()
                                 Text(finding.isDeterministicLocal ? "Local Rule" : "Gemini Preflight")
-                                    .font(.caption2)
+                                    .font(.system(size: 10.5))
                                     .foregroundStyle(palette.textTertiary)
                             }
-                            Text(finding.summary).font(.callout).foregroundStyle(palette.textPrimary)
-                            Text(finding.recommendedAction).font(.caption).foregroundStyle(palette.textSecondary)
+                            Text(finding.summary).font(.system(size: 12.5)).foregroundStyle(palette.textPrimary)
+                            Text(finding.recommendedAction).font(.system(size: 11.5)).foregroundStyle(palette.textSecondary)
                         }
-                        .padding(10)
-                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
+                        .padding(11)
+                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
                     }
                 }
             }
@@ -415,85 +468,117 @@ struct FormatAndAuditSheet: View {
     // MARK: - 3. Brand Consistency Tab
 
     private var brandAuditTabView: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Active Channel Brand Kit")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.textSecondary)
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("ACTIVE CHANNEL BRAND KIT")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(palette.textTertiary)
+                    .tracking(0.5)
                 HStack(spacing: 8) {
-                    TextField("Brand Kit Name", text: $brandKit.name)
-                        .textFieldStyle(.roundedBorder)
-                    TextField("Primary #HEX", text: $brandKit.primaryHex)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 110)
-                    TextField("Accent #HEX", text: $brandKit.accentHex)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 110)
-                    TextField("Bg #HEX", text: $brandKit.backgroundHex)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 110)
+                    DanteStudioInputField(label: "Brand Kit Name", placeholder: "Channel Brand Kit", text: $brandKit.name, palette: palette)
+                    DanteStudioInputField(label: "Primary", placeholder: "#FFFFFF", text: $brandKit.primaryHex, colorSwatchHex: brandKit.primaryHex, isMonospaced: true, palette: palette)
+                        .frame(width: 116)
+                    DanteStudioInputField(label: "Accent", placeholder: "#38BDF8", text: $brandKit.accentHex, colorSwatchHex: brandKit.accentHex, isMonospaced: true, palette: palette)
+                        .frame(width: 116)
+                    DanteStudioInputField(label: "Background", placeholder: "#0B1120", text: $brandKit.backgroundHex, colorSwatchHex: brandKit.backgroundHex, isMonospaced: true, palette: palette)
+                        .frame(width: 116)
                 }
                 HStack(spacing: 8) {
-                    TextField("Headline Font", text: $brandKit.headlineFontName)
-                        .textFieldStyle(.roundedBorder)
-                    TextField("Tone of Voice", text: $brandKit.toneOfVoice)
-                        .textFieldStyle(.roundedBorder)
+                    DanteStudioInputField(label: "Headline Font", placeholder: "HelveticaNeue-CondensedBlack", text: $brandKit.headlineFontName, palette: palette)
+                    DanteStudioInputField(label: "Tone of Voice", placeholder: "Direct, trustworthy, high-signal", text: $brandKit.toneOfVoice, palette: palette)
                 }
                 HStack(spacing: 8) {
-                    TextField("Forbidden terms (comma-separated)", text: $forbiddenTermsText)
-                        .textFieldStyle(.roundedBorder)
-                    TextField("Required disclaimers (comma-separated)", text: $requiredDisclaimersText)
-                        .textFieldStyle(.roundedBorder)
+                    DanteStudioInputField(label: "Forbidden Terms", placeholder: "Comma-separated", text: $forbiddenTermsText, palette: palette)
+                    DanteStudioInputField(label: "Required Disclaimers", placeholder: "Comma-separated", text: $requiredDisclaimersText, palette: palette)
                 }
-                HStack {
-                    Button("Save Brand Kit") { saveBrandKit() }
-                        .buttonStyle(.bordered)
-                    Button {
-                        runBrandAudit()
-                    } label: {
-                        Label("Run 4-Pillar Brand Audit", systemImage: "paintpalette")
+                HStack(spacing: 10) {
+                    DanteStudioButton("Save Brand Kit", icon: "tray.and.arrow.down", style: .secondary, palette: palette) {
+                        saveBrandKit()
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(palette.accent)
-                    .disabled(isBusy)
+                    DanteStudioButton(
+                        "Run 4-Pillar Brand Audit",
+                        icon: "paintpalette",
+                        style: .primary,
+                        isDisabled: isBusy,
+                        palette: palette
+                    ) {
+                        runBrandAudit()
+                    }
                     .accessibilityIdentifier("macBrandAuditRunButton")
                     Spacer()
                 }
             }
-            .padding(10)
-            .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
+            .padding(14)
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
 
             if let report = brandAudit {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Brand Consistency Score: \(report.scores.overallScore)/100")
-                            .font(.headline)
-                            .foregroundStyle(palette.textPrimary)
-                        Spacer()
-                        Text("Typo \(report.scores.typographyScore) · Color \(report.scores.colorHarmonyScore) · Layout \(report.scores.layoutHierarchyScore) · Identity \(report.scores.visualIdentityScore)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(palette.textSecondary)
-                    }
-                    ForEach(report.findings) { finding in
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack {
-                                Text("[\(finding.severity.displayLabel.uppercased())] \(finding.pillar)")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(severityColor(finding.severity))
-                                Spacer()
-                                Text(finding.isDeterministicLocal ? "Local Rule" : "Gemini Audit")
-                                    .font(.caption2)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .center, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Brand Consistency Score")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.textSecondary)
+                            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                                Text("\(report.scores.overallScore)")
+                                    .font(.system(size: 24, weight: .bold).monospacedDigit())
+                                    .foregroundStyle(palette.textPrimary)
+                                Text("/ 100")
+                                    .font(.system(size: 12, weight: .medium).monospacedDigit())
                                     .foregroundStyle(palette.textTertiary)
                             }
-                            Text(finding.summary).font(.callout).foregroundStyle(palette.textPrimary)
-                            Text(finding.remediation).font(.caption).foregroundStyle(palette.textSecondary)
                         }
-                        .padding(10)
-                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                        Spacer()
+
+                        HStack(spacing: 14) {
+                            brandMiniPillar("Typography", score: report.scores.typographyScore)
+                            brandMiniPillar("Color", score: report.scores.colorHarmonyScore)
+                            brandMiniPillar("Layout", score: report.scores.layoutHierarchyScore)
+                            brandMiniPillar("Identity", score: report.scores.visualIdentityScore)
+                        }
+                    }
+                    .padding(12)
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
+
+                    ForEach(report.findings) { finding in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                DanteStudioStatusPill(
+                                    label: "\(finding.severity.displayLabel) · \(finding.pillar)",
+                                    color: severityColor(finding.severity)
+                                )
+                                Spacer()
+                                Text(finding.isDeterministicLocal ? "Local Rule" : "Gemini Audit")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(palette.textTertiary)
+                            }
+                            Text(finding.summary).font(.system(size: 12.5)).foregroundStyle(palette.textPrimary)
+                            Text(finding.remediation).font(.system(size: 11.5)).foregroundStyle(palette.textSecondary)
+                        }
+                        .padding(11)
+                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
                     }
                 }
             }
+        }
+    }
+
+    private func brandMiniPillar(_ title: String, score: Int) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(title).font(.system(size: 10.5)).foregroundStyle(palette.textSecondary)
+                Text("\(score)").font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(palette.textPrimary)
+            }
+            DanteStudioThinProgressBar(
+                progress: Double(score) / 100.0,
+                tint: score >= 85 ? palette.statusSuccess : palette.accentText,
+                palette: palette,
+                height: 4
+            )
+            .frame(width: 84)
         }
     }
 
