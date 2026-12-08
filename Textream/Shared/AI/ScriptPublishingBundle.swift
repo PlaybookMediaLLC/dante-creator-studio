@@ -13,6 +13,9 @@ import Foundation
 #if canImport(Darwin)
 import Darwin
 #endif
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
 
 // MARK: - Publishing Platforms
 
