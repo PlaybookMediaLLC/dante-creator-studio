@@ -5089,25 +5089,36 @@ struct FloatingOverlayView: View {
                                             height: fitResult.safeZoneRect.height
                                         )
                                         .clipped()
+                                        .mask {
+                                            VStack(spacing: 0) {
+                                                Color.white
+                                                LinearGradient(
+                                                    colors: [.white, .clear],
+                                                    startPoint: .top,
+                                                    endPoint: .bottom
+                                                )
+                                                .frame(height: 24)
+                                            }
+                                        }
                                         .offset(x: fitResult.safeZoneRect.minX, y: fitResult.safeZoneRect.minY)
                                         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: fitResult)
                                 } else {
                                     scrollView
                                         .padding(.top, 10)
+                                        .mask {
+                                            VStack(spacing: 0) {
+                                                Color.white
+                                                LinearGradient(
+                                                    colors: [.white, .clear],
+                                                    startPoint: .top,
+                                                    endPoint: .bottom
+                                                )
+                                                .frame(height: 24)
+                                            }
+                                        }
                                 }
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                            .mask {
-                                VStack(spacing: 0) {
-                                    Color.white
-                                    LinearGradient(
-                                        colors: [.white, .clear],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
-                                    .frame(height: 24)
-                                }
-                            }
 
                             if let fitResult, settings.smartTextFitShowGuide, !content.isPreRollActive {
                                 CameraSafeZoneGuideOverlay(

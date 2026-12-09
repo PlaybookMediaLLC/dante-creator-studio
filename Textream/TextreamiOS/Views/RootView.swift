@@ -361,37 +361,74 @@ struct RootView: View {
                         filmPreflightStageView
                     case .review:
                         VStack(spacing: 0) {
-                            HStack(spacing: 8) {
-                                Picker("Review Mode", selection: $iosReviewShowsApproval) {
-                                    Text("Takes").tag(false)
-                                    Text("Approval").tag(true)
-                                }
-                                .pickerStyle(.segmented)
-                                .labelsHidden()
-                                .frame(maxWidth: 180)
-                                .accessibilityIdentifier("iosReviewSubmodePicker")
-                                Spacer()
-                                DanteIOSButton(
-                                    "Audits",
-                                    icon: "slider.horizontal.below.rectangle",
-                                    style: .secondary,
-                                    compact: true,
-                                    palette: palette
-                                ) {
-                                    isShowingFormatsAndAudits = true
-                                }
-                                .accessibilityIdentifier("iosReviewOpenFormatsAndAuditsButton")
-                                if model.geminiEnabled {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 8) {
+                                    Picker("Review Mode", selection: $iosReviewShowsApproval) {
+                                        Text("Takes").tag(false)
+                                        Text("Approval").tag(true)
+                                    }
+                                    .pickerStyle(.segmented)
+                                    .labelsHidden()
+                                    .frame(minWidth: 140, maxWidth: 180)
+                                    .accessibilityIdentifier("iosReviewSubmodePicker")
+                                    Spacer(minLength: 4)
                                     DanteIOSButton(
-                                        "Publish Pack",
-                                        icon: "sparkles.rectangle.stack",
-                                        style: .primary,
+                                        "Audits",
+                                        icon: "slider.horizontal.below.rectangle",
+                                        style: .secondary,
                                         compact: true,
                                         palette: palette
                                     ) {
-                                        isShowingPublishPack = true
+                                        isShowingFormatsAndAudits = true
                                     }
-                                    .accessibilityIdentifier("iosReviewOpenPublishPackButton")
+                                    .accessibilityIdentifier("iosReviewOpenFormatsAndAuditsButton")
+                                    if model.geminiEnabled {
+                                        DanteIOSButton(
+                                            "Publish Pack",
+                                            icon: "sparkles.rectangle.stack",
+                                            style: .primary,
+                                            compact: true,
+                                            palette: palette
+                                        ) {
+                                            isShowingPublishPack = true
+                                        }
+                                        .accessibilityIdentifier("iosReviewOpenPublishPackButton")
+                                    }
+                                }
+                                VStack(spacing: 8) {
+                                    Picker("Review Mode", selection: $iosReviewShowsApproval) {
+                                        Text("Takes").tag(false)
+                                        Text("Approval").tag(true)
+                                    }
+                                    .pickerStyle(.segmented)
+                                    .labelsHidden()
+                                    .accessibilityIdentifier("iosReviewSubmodePicker")
+                                    HStack(spacing: 8) {
+                                        DanteIOSButton(
+                                            "Audits",
+                                            icon: "slider.horizontal.below.rectangle",
+                                            style: .secondary,
+                                            compact: true,
+                                            fullWidth: true,
+                                            palette: palette
+                                        ) {
+                                            isShowingFormatsAndAudits = true
+                                        }
+                                        .accessibilityIdentifier("iosReviewOpenFormatsAndAuditsButton")
+                                        if model.geminiEnabled {
+                                            DanteIOSButton(
+                                                "Publish Pack",
+                                                icon: "sparkles.rectangle.stack",
+                                                style: .primary,
+                                                compact: true,
+                                                fullWidth: true,
+                                                palette: palette
+                                            ) {
+                                                isShowingPublishPack = true
+                                            }
+                                            .accessibilityIdentifier("iosReviewOpenPublishPackButton")
+                                        }
+                                    }
                                 }
                             }
                             .padding(.horizontal, 16)
@@ -3658,6 +3695,8 @@ struct RootView: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(mode.label)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("followMode_\(mode.rawValue)")
     }
 }

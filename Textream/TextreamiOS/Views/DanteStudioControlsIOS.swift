@@ -29,6 +29,8 @@ struct DanteIOSButton: View {
     let palette: DantePalette
     let action: () -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     init(
         _ title: String,
         icon: String? = nil,
@@ -62,7 +64,8 @@ struct DanteIOSButton: View {
                 if !title.isEmpty {
                     Text(title)
                         .font((compact ? Font.footnote : Font.subheadline).weight(.semibold))
-                        .lineLimit(1)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                        .multilineTextAlignment(.center)
                         .minimumScaleFactor(0.85)
                 }
             }
@@ -76,7 +79,7 @@ struct DanteIOSButton: View {
                     .strokeBorder(borderColor, lineWidth: 1)
             )
             // Always preserve Apple's 44×44pt minimum HIG touch target even for compact visual pills.
-            .frame(minWidth: title.isEmpty ? 44 : nil, minHeight: 44)
+            .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

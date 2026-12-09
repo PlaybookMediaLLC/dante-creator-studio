@@ -384,10 +384,14 @@ struct SpeechSynthesisSettingsView: View {
                     height: 4.5
                 )
                 .frame(width: 68)
+                .accessibilityHidden(true)
                 Text("\(percent)%")
                     .font(.system(size: 11).monospacedDigit())
                     .foregroundStyle(palette.textSecondary)
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Download progress")
+            .accessibilityValue("\(percent)%")
         case .verifying:
             Text("Verifying SHA-256…")
                 .font(.system(size: 11.5, weight: .medium))

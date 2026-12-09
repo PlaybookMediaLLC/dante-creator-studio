@@ -41,7 +41,7 @@ enum FollowMode: String, CaseIterable, Identifiable, Codable {
     var shortLabel: String {
         switch self {
         case .wordTracking: "Smart Follow"
-        case .classic: "Classic"
+        case .classic: "Auto-Scroll"
         case .voiceActivated: "Voice"
         }
     }
