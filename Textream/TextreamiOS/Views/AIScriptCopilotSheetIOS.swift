@@ -122,6 +122,8 @@ struct AIScriptCopilotSheetIOS: View {
 
             if action == .draftFromBrief {
                 TextEditor(text: $briefText)
+                    .scrollContentBackground(.hidden)
+                    .foregroundStyle(palette.textPrimary)
                     .frame(minHeight: 96)
                     .padding(6)
                     .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -142,14 +144,16 @@ struct AIScriptCopilotSheetIOS: View {
                 Toggle("Include [stage cues]", isOn: $includeStageCues)
                     .font(.subheadline)
 
-                Button {
+                DanteIOSButton(
+                    isGenerating ? "Drafting…" : "Generate Draft",
+                    icon: "sparkles",
+                    style: .primary,
+                    fullWidth: true,
+                    isDisabled: isGenerating || briefText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    palette: palette
+                ) {
                     runGeneration()
-                } label: {
-                    Label(isGenerating ? "Drafting…" : "Generate Draft", systemImage: "sparkles")
-                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(isGenerating || briefText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             } else {
                 if action == .tightenToBudget || action == .shortsCutdown {
                     let range = action == .shortsCutdown ? 80...180 : 50...2500
@@ -172,18 +176,22 @@ struct AIScriptCopilotSheetIOS: View {
                         }
                         .pickerStyle(.segmented)
                     }
-                    Button {
+                    DanteIOSButton(
+                        isGenerating ? "Running…" : (result == nil ? "Run Gemini" : "Regenerate"),
+                        icon: "sparkles",
+                        style: .secondary,
+                        compact: true,
+                        isDisabled: isGenerating,
+                        palette: palette
+                    ) {
                         runGeneration()
-                    } label: {
-                        Label(isGenerating ? "Running…" : (result == nil ? "Run Gemini" : "Regenerate"), systemImage: "sparkles")
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(isGenerating)
                 }
             }
         }
         .padding(14)
         .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
     }
 
     @ViewBuilder
@@ -207,8 +215,9 @@ struct AIScriptCopilotSheetIOS: View {
                 Text(errorMessage)
                     .font(.subheadline)
                     .multilineTextAlignment(.center)
-                Button("Try Again") { runGeneration() }
-                    .buttonStyle(.bordered)
+                DanteIOSButton("Try Again", style: .secondary, palette: palette) {
+                    runGeneration()
+                }
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 24)

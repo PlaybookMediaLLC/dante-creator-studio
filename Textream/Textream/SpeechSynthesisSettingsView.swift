@@ -375,11 +375,18 @@ struct SpeechSynthesisSettingsView: View {
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(palette.textSecondary)
         case .downloading(let progress, _, _):
+            let percent = progress.isFinite ? Int((min(1, max(0, progress)) * 100).rounded()) : 0
             HStack(spacing: 6) {
-                ProgressView(value: progress)
-                    .frame(width: 64)
-                Text("\(Int(progress * 100))%")
+                DanteStudioThinProgressBar(
+                    progress: progress,
+                    tint: palette.accent,
+                    palette: palette,
+                    height: 4.5
+                )
+                .frame(width: 68)
+                Text("\(percent)%")
                     .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(palette.textSecondary)
             }
         case .verifying:
             Text("Verifying SHA-256…")

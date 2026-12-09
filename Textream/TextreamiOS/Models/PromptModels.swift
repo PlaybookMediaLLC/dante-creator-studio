@@ -32,24 +32,24 @@ enum FollowMode: String, CaseIterable, Identifiable, Codable {
 
     var label: String {
         switch self {
-        case .wordTracking: "Word Tracking"
-        case .classic: "Classic"
+        case .wordTracking: "Smart Follow"
+        case .classic: "Classic Auto-Scroll"
         case .voiceActivated: "Voice-Activated"
         }
     }
 
     var shortLabel: String {
         switch self {
-        case .wordTracking: "Follow"
-        case .classic: "Auto"
+        case .wordTracking: "Smart Follow"
+        case .classic: "Classic"
         case .voiceActivated: "Voice"
         }
     }
 
     var description: String {
         switch self {
-        case .wordTracking: "Follows and highlights the words you say."
-        case .classic: "Scrolls at a constant speed without the microphone."
+        case .wordTracking: "Voice-synced scrolling that follows and highlights the words you say."
+        case .classic: "Fixed-pace scrolling without the microphone."
         case .voiceActivated: "Scrolls while you speak and pauses in silence."
         }
     }

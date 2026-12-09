@@ -179,14 +179,16 @@ struct TakesHistoryView: View {
                     }
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                    )
+                    .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .fixedSize()
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
                 .accessibilityLabel("Export frame rate")
                 .accessibilityValue("\(settings.takeExportFrameRate) frames per second")
                 .help("Timecode frame rate for FCPXML, DaVinci EDL, and Premiere CSV exports")
@@ -650,15 +652,16 @@ struct TakesHistoryView: View {
                 .foregroundStyle(palette.textPrimary)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3.5)
-                .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
+                .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+            .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+            )
             .accessibilityLabel("Export Take \(takeNumber) Transcript JSON")
             .accessibilityHint("Choose Clean Pass JSON, Full Take JSON, or Premiere Pro Static Transcript JSON")
             .help("Export exact-spelling word-aligned transcript (.json)")
@@ -691,15 +694,16 @@ struct TakesHistoryView: View {
                 .foregroundStyle(palette.accentText)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3.5)
-                .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
+                .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+            .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+            )
             .accessibilityLabel("Export Take \(takeNumber) Rough Cut")
             .accessibilityHint("Choose Final Cut Pro XML, Final Cut Pro XML with disabled retakes, or CMX 3600 EDL")
             .help("Export pre-cut Rough Cut timeline (.fcpxml or .edl) at \(settings.takeExportFrameRate) fps")

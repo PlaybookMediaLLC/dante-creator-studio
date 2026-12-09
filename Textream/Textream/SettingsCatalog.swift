@@ -43,8 +43,8 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .models:          return "Speech Models"
         case .speechSynthesis: return "Speech Synthesis"
         case .external:        return "External Display"
-        case .browser:         return "Remote"
-        case .director:        return "Director"
+        case .browser:         return "Browser Monitor"
+        case .director:        return "Director Console"
         case .obs:             return "OBS Studio"
         case .geminiAI:        return "Gemini AI"
         case .shortcuts:       return "Shortcuts & Hardware"
@@ -55,7 +55,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
     var subtitle: String {
         switch self {
         case .general:
-            return "Workspace defaults, creator presets, cloud sync, and live session preferences."
+            return "Workspace defaults, creator presets, cloud sync, and live take preferences."
         case .appearance:
             return "Workspace theme mode, teleprompter typography, and highlight color styling."
         case .teleprompter:
@@ -73,7 +73,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .browser:
             return "Mirror and control your live prompt from any phone, tablet, or TV browser on Wi-Fi."
         case .director:
-            return "Let a producer or iOS Studio Remote control scripts and live sessions over your network."
+            return "Let a producer or iOS Studio Remote control scripts and live takes over your network."
         case .obs:
             return "Sync teleprompter start and stop automatically with OBS Studio WebSocket v5."
         case .geminiAI:
@@ -618,8 +618,8 @@ enum SettingsSearchIndex {
             tab: .reading,
             section: "Layout & alignment",
             title: "Show Last Spoken Words",
-            subtitle: "Display recently recognized words while Word Tracking is active.",
-            keywords: ["spoken", "transcript", "caption", "recognized", "feedback"],
+            subtitle: "Display recently recognized words while Smart Follow is active.",
+            keywords: ["spoken", "transcript", "caption", "recognized", "feedback", "word tracking", "smart follow"],
             icon: "captions.bubble"
         ),
         SettingsSearchItem(
@@ -701,7 +701,7 @@ enum SettingsSearchIndex {
             tab: .guidance,
             section: "Tracking mode",
             title: "Listening Mode",
-            subtitle: "Choose Word Tracking (Smart Follow), Voice-Activated, or Classic auto-scroll.",
+            subtitle: "Choose Smart Follow (voice-synced scrolling), Voice-Activated, or Classic Auto-Scroll.",
             keywords: ["listening", "word tracking", "smart follow", "classic", "voice", "scroll"],
             icon: "waveform"
         ),
@@ -719,8 +719,8 @@ enum SettingsSearchIndex {
             tab: .guidance,
             section: "Tracking mode",
             title: "Speech Language",
-            subtitle: "Select the spoken language locale for Word Tracking recognition.",
-            keywords: ["language", "locale", "english", "spanish", "french", "multilingual"],
+            subtitle: "Select the spoken language locale for Smart Follow recognition.",
+            keywords: ["language", "locale", "english", "spanish", "french", "multilingual", "word tracking"],
             icon: "globe"
         ),
         SettingsSearchItem(
@@ -746,8 +746,8 @@ enum SettingsSearchIndex {
             tab: .guidance,
             section: "Audio & pacing",
             title: "Scroll Speed",
-            subtitle: "Configure words-per-second pacing for Classic and Voice-Activated modes.",
-            keywords: ["speed", "scroll", "wps", "words per second", "tempo"],
+            subtitle: "Configure words-per-second pacing for Classic Auto-Scroll and Voice-Activated modes.",
+            keywords: ["speed", "scroll", "wps", "words per second", "tempo", "classic"],
             icon: "speedometer"
         ),
 
@@ -816,9 +816,9 @@ enum SettingsSearchIndex {
             id: "remote.server",
             tab: .browser,
             section: "LAN browser server",
-            title: "Enable Remote Connection",
+            title: "Enable Browser Monitor",
             subtitle: "Serve a live web teleprompter with QR code and local Wi-Fi URL.",
-            keywords: ["remote", "browser", "wifi", "lan", "qr", "phone", "tablet", "tv", "http", "port"],
+            keywords: ["remote", "remote connection", "browser", "browser monitor", "wifi", "lan", "qr", "phone", "tablet", "tv", "http", "port"],
             icon: "antenna.radiowaves.left.and.right"
         ),
 
@@ -827,9 +827,9 @@ enum SettingsSearchIndex {
             id: "director.mode",
             tab: .director,
             section: "Director server",
-            title: "Enable Director Mode & iOS Studio Remote",
+            title: "Enable Director Console & iOS Studio Remote",
             subtitle: "Allow a remote producer or iOS Studio Remote (with Bonjour PIN) to drive live scripts.",
-            keywords: ["director", "producer", "pin", "pairing", "bonjour", "ios remote", "qr", "port"],
+            keywords: ["director", "director mode", "director console", "producer", "pin", "pairing", "bonjour", "ios remote", "qr", "port"],
             icon: "megaphone"
         ),
 

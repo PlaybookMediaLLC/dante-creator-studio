@@ -150,19 +150,21 @@ struct SynthesisVoicePickerMenu: View {
             #else
             .padding(.vertical, 5)
             #endif
-            .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(
-                        colorSchemeContrast == .increased ? palette.borderStrong : palette.borderSubtle,
-                        lineWidth: colorSchemeContrast == .increased ? 1.5 : 1
-                    )
-            )
             .contentShape(Rectangle())
         }
         #if os(macOS)
         .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
         #endif
+        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(
+                    colorSchemeContrast == .increased ? palette.borderStrong : palette.borderSubtle,
+                    lineWidth: colorSchemeContrast == .increased ? 1.5 : 1
+                )
+        )
         .accessibilityLabel("Table Read Voice")
         .accessibilityValue(currentDisplayLabel)
         .accessibilityIdentifier("tableReadVoicePicker")

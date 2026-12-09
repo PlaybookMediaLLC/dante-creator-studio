@@ -262,14 +262,16 @@ struct AIPacingCritiqueSheet: View {
                         .foregroundStyle(palette.textSecondary)
                 }
                 Spacer()
-                Button {
+                DanteStudioButton(
+                    "Refresh",
+                    icon: "arrow.clockwise",
+                    style: .secondary,
+                    compact: true,
+                    isDisabled: isLoading,
+                    palette: palette
+                ) {
                     runCritique()
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(isLoading)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 14)
@@ -294,8 +296,9 @@ struct AIPacingCritiqueSheet: View {
                         .font(.callout)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 420)
-                    Button("Try Again") { runCritique() }
-                        .buttonStyle(.bordered)
+                    DanteStudioButton("Try Again", style: .secondary, palette: palette) {
+                        runCritique()
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding()
@@ -373,14 +376,12 @@ struct AIPacingCritiqueSheet: View {
 
             HStack {
                 Spacer()
-                Button("Done") {
+                DanteStudioButton("Done", style: .primary, palette: palette) {
                     requestGeneration &+= 1
                     activeTask?.cancel()
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
-                .buttonStyle(.borderedProminent)
-                .tint(palette.accent)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)

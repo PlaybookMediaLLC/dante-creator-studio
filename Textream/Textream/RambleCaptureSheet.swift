@@ -297,14 +297,16 @@ struct RambleCaptureSheet: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
+                .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
             .fixedSize()
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+            )
 
             HStack(spacing: 8) {
                 Text("Target")

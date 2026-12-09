@@ -164,11 +164,20 @@ struct StudioInspectorView: View {
                                             .font(.system(size: 11))
                                         Text(activePreset?.shortName ?? "Custom")
                                             .font(.caption.weight(.semibold))
+                                        Image(systemName: "chevron.up.chevron.down")
+                                            .font(.system(size: 8, weight: .semibold))
+                                            .foregroundStyle(palette.textTertiary)
                                     }
                                     .foregroundStyle(palette.accentText)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3.5)
+                                    .contentShape(Rectangle())
                                 }
                                 .menuStyle(.borderlessButton)
+                                .menuIndicator(.hidden)
                                 .fixedSize()
+                                .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
                                 .disabled(isExternalFile)
                                 .accessibilityLabel("Format preset: \(activePreset?.name ?? "Custom")")
                             }
@@ -248,12 +257,24 @@ struct StudioInspectorView: View {
                                             }
                                         }
                                     } label: {
-                                        Text(currentFolder?.name ?? "Unfiled")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(palette.textPrimary)
+                                        HStack(spacing: 4) {
+                                            Text(currentFolder?.name ?? "Unfiled")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(palette.textPrimary)
+                                                .lineLimit(1)
+                                            Image(systemName: "chevron.up.chevron.down")
+                                                .font(.system(size: 8, weight: .semibold))
+                                                .foregroundStyle(palette.textTertiary)
+                                        }
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 3.5)
+                                        .contentShape(Rectangle())
                                     }
                                     .menuStyle(.borderlessButton)
+                                    .menuIndicator(.hidden)
                                     .fixedSize()
+                                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
                                     .accessibilityLabel("Project: \(currentFolder?.name ?? "Unfiled")")
                                 }
 
@@ -285,13 +306,22 @@ struct StudioInspectorView: View {
                                 }
 
                                 HStack(spacing: 6) {
-                                    TextField("Add tag…", text: $newTagDraft)
-                                        .textFieldStyle(.roundedBorder)
-                                        .font(.caption)
-                                        .onSubmit(submitNewTag)
-                                    Button("Add") { submitNewTag() }
-                                        .controlSize(.small)
-                                        .disabled(newTagDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                    DanteStudioInputField(
+                                        placeholder: "Add tag…",
+                                        text: $newTagDraft,
+                                        accessibilityLabel: "Add script tag",
+                                        palette: palette
+                                    )
+                                    .onSubmit(submitNewTag)
+                                    DanteStudioButton(
+                                        "Add",
+                                        style: .secondary,
+                                        compact: true,
+                                        isDisabled: newTagDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                                        palette: palette
+                                    ) {
+                                        submitNewTag()
+                                    }
                                 }
                             }
                         }
@@ -332,11 +362,14 @@ struct StudioInspectorView: View {
                                     .foregroundStyle(palette.textSecondary)
                                     .lineLimit(1)
                                 Spacer()
-                                Button(linkedFileName != nil ? "Manage" : "Link…") {
+                                DanteStudioButton(
+                                    linkedFileName != nil ? "Manage" : "Link…",
+                                    style: .secondary,
+                                    compact: true,
+                                    palette: palette
+                                ) {
                                     onOpenLinkMarkdown()
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
                             }
                         }
                     }

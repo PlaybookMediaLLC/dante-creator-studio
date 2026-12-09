@@ -178,18 +178,23 @@ struct StudioStageBarView: View {
                         .font(.system(size: 11, weight: .semibold))
                     Text("New Script")
                         .font(.caption.weight(.medium))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(palette.textTertiary)
                 }
                 .foregroundStyle(palette.textPrimary)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
+                .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
             .fixedSize()
+            .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+            )
             .accessibilityLabel("New script options")
             .accessibilityIdentifier("macStudioNewScriptMenu")
             .help("Create, import, or ramble a new script")

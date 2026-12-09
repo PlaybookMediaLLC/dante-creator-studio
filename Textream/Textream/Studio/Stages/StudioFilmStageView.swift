@@ -198,9 +198,14 @@ struct StudioFilmStageView: View {
                             .font(.callout)
                             .foregroundStyle(palette.textSecondary)
                         Spacer()
-                        Button("Go to Write") { onBackToWrite() }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                        DanteStudioButton(
+                            "Go to Write",
+                            style: .secondary,
+                            compact: true,
+                            palette: palette
+                        ) {
+                            onBackToWrite()
+                        }
                     }
                     .padding(12)
                     .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -215,13 +220,34 @@ struct StudioFilmStageView: View {
                     // Voice & Opt-In Mic Test Card (`PERF-1`, `SEC-6`)
                     preflightCard(icon: "waveform.path.ecg", title: "Scrolling Mode") {
                         VStack(alignment: .leading, spacing: 10) {
-                            Picker("Scrolling Mode", selection: $settings.listeningMode) {
-                                Text("Smart Follow").tag(ListeningMode.wordTracking)
-                                Text("Voice-Activated").tag(ListeningMode.silencePaused)
-                                Text("Classic Auto-Scroll").tag(ListeningMode.classic)
+                            ViewThatFits(in: .horizontal) {
+                                SettingsSegmentedPill(
+                                    options: [ListeningMode.wordTracking, .silencePaused, .classic],
+                                    selection: $settings.listeningMode,
+                                    palette: palette,
+                                    labelForOption: { mode in
+                                        switch mode {
+                                        case .wordTracking: return "Smart Follow"
+                                        case .silencePaused: return "Voice-Activated"
+                                        case .classic: return "Classic Auto-Scroll"
+                                        }
+                                    },
+                                    accessibilityLabelForOption: \.label
+                                )
+                                SettingsSegmentedPill(
+                                    options: [ListeningMode.wordTracking, .silencePaused, .classic],
+                                    selection: $settings.listeningMode,
+                                    palette: palette,
+                                    labelForOption: { mode in
+                                        switch mode {
+                                        case .wordTracking: return "Smart Follow"
+                                        case .silencePaused: return "Voice"
+                                        case .classic: return "Auto-Scroll"
+                                        }
+                                    },
+                                    accessibilityLabelForOption: \.label
+                                )
                             }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
                             .disabled(isPrompterActive)
 
                             Text(listeningModeExplanation)
@@ -230,31 +256,30 @@ struct StudioFilmStageView: View {
                                 .fixedSize(horizontal: false, vertical: true)
 
                             HStack(spacing: 10) {
-                                Button(audioMeter.isRunning ? "Stop Mic Test" : "Test Mic") {
+                                DanteStudioButton(
+                                    audioMeter.isRunning ? "Stop Mic Test" : "Test Mic",
+                                    icon: audioMeter.isRunning ? "stop.fill" : "mic.fill",
+                                    style: .secondary,
+                                    compact: true,
+                                    isDisabled: !canTestMic && !audioMeter.isRunning,
+                                    palette: palette
+                                ) {
                                     if audioMeter.isRunning {
                                         audioMeter.stop()
                                     } else {
                                         audioMeter.start(listeningMode: settings.listeningMode)
                                     }
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .disabled(!canTestMic && !audioMeter.isRunning)
                                 .accessibilityIdentifier("macFilmTestMicButton")
 
                                 if audioMeter.isRunning {
-                                    GeometryReader { geo in
-                                        ZStack(alignment: .leading) {
-                                            Capsule().fill(palette.borderSubtle)
-                                            Capsule()
-                                                .fill(palette.statusSuccess)
-                                                .frame(width: max(6, geo.size.width * CGFloat(audioMeter.level)))
-                                        }
-                                    }
-                                    .frame(height: 6)
-                                    .accessibilityElement(children: .ignore)
+                                    DanteStudioThinProgressBar(
+                                        progress: Double(audioMeter.level),
+                                        tint: palette.statusSuccess,
+                                        palette: palette,
+                                        height: 6
+                                    )
                                     .accessibilityLabel("Live microphone input level")
-                                    .accessibilityValue("\(Int((audioMeter.level * 100).rounded())) percent")
                                 }
 
                                 Spacer()
@@ -263,7 +288,7 @@ struct StudioFilmStageView: View {
                                     audioMeter.stop()
                                     onOpenSettingsTab(.guidance)
                                 }
-                                .buttonStyle(.borderless)
+                                .buttonStyle(.plain)
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(palette.accentText)
                             }
@@ -279,13 +304,18 @@ struct StudioFilmStageView: View {
                     // Display & Screen-Share Privacy Card (`D22`, `UX-3`, `SEC-6`)
                     preflightCard(icon: "macwindow", title: "Teleprompter & Privacy") {
                         VStack(alignment: .leading, spacing: 10) {
-                            Picker("Overlay Mode", selection: $settings.overlayMode) {
-                                Text("Notch").tag(OverlayMode.pinned)
-                                Text("Floating").tag(OverlayMode.floating)
-                                Text("Fullscreen").tag(OverlayMode.fullscreen)
-                            }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
+                            SettingsSegmentedPill(
+                                options: [OverlayMode.pinned, .floating, .fullscreen],
+                                selection: $settings.overlayMode,
+                                palette: palette,
+                                labelForOption: { mode in
+                                    switch mode {
+                                    case .pinned: return "Notch"
+                                    case .floating: return "Floating"
+                                    case .fullscreen: return "Fullscreen"
+                                    }
+                                }
+                            )
                             .disabled(isPrompterActive)
 
                             if settings.hideFromScreenShare {

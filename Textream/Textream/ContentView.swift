@@ -2923,8 +2923,11 @@ struct ContentView: View {
                                 Image(systemName: "plus")
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(palette.textTertiary)
+                                    .frame(width: 20, height: 20)
+                                    .contentShape(Rectangle())
                             }
                             .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
                             .fixedSize()
                             .help("Switch Creator Preset")
                         }
@@ -2960,16 +2963,21 @@ struct ContentView: View {
                                         .lineLimit(1)
                                 }
                                 Spacer(minLength: 4)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(palette.textTertiary)
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 6)
-                            .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                            )
+                            .contentShape(Rectangle())
                         }
                         .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
                         .padding(.horizontal, 10)
                     }
 
@@ -3503,7 +3511,7 @@ struct ContentView: View {
                     showOnboarding = true
                 }
             } label: {
-                Text(hasAnyContent ? "Start your first session" : "Open Creator Setup")
+                Text(hasAnyContent ? "Start your first take" : "Open Creator Setup")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(palette.textPrimary)
                     .frame(maxWidth: .infinity)
@@ -3554,7 +3562,7 @@ struct ContentView: View {
         case "script":
             return "Creates a new script in the editor"
         case "session":
-            return "Starts your first teleprompter session"
+            return "Starts your first teleprompter take"
         case CreatorSetupChecklistState.calibratePaceStepID:
             return "Opens the 30-second speaking pace calibration test"
         default:
@@ -4940,14 +4948,16 @@ struct ContentView: View {
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                    )
+                    .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .fixedSize()
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
                 .help("Switch chapter or page")
             } else {
                 HStack(spacing: 4) {
@@ -5725,17 +5735,22 @@ struct ContentView: View {
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(palette.textPrimary)
                             .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 7.5, weight: .bold))
+                            .foregroundStyle(palette.textTertiary)
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
-                    .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                    )
+                    .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .fixedSize()
+                .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
                 .disabled(!canFormatCurrentPage)
                 .opacity(canFormatCurrentPage ? 1 : 0.45)
                 .accessibilityLabel("Format and Gemini AI script actions")
@@ -6005,14 +6020,16 @@ struct ContentView: View {
                         .foregroundStyle(palette.textSecondary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                        )
+                        .contentShape(Rectangle())
                     }
                     .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
                     .fixedSize(horizontal: true, vertical: false)
+                    .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
                     .disabled(!canTriggerAudioTools)
                     .opacity(canTriggerAudioTools ? 1 : 0.45)
                     .help("Rehearsal Studio, Voiceover Studio, and Pronunciation Dictionary")
@@ -6036,14 +6053,16 @@ struct ContentView: View {
                         .foregroundStyle(isTableReadVisible ? palette.accentText : palette.textSecondary)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 5)
-                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                        )
+                        .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .fixedSize(horizontal: true, vertical: false)
+                .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
                 .disabled(!canTriggerAudioTools && !isTableReadActive)
                 .opacity((canTriggerAudioTools || isTableReadActive) ? 1 : 0.45)
                 .accessibilityLabel("Audio and Studio Tools")
@@ -6163,18 +6182,26 @@ struct ContentView: View {
                 Button {
                     selectStudioStage(.rehearse)
                 } label: {
-                    Text("Rehearse →")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.textPrimary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(palette.elevatedSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                        )
+                    ViewThatFits(in: .horizontal) {
+                        Text("Rehearse →")
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Text("Rehearse")
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.textPrimary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(palette.elevatedSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
                 }
                 .buttonStyle(.plain)
+                .layoutPriority(1.5)
                 .disabled(!hasAnyContent || isRecording)
                 .accessibilityLabel("Go to Rehearse stage")
                 .accessibilityIdentifier("macWriteFooterRehearseButton")
@@ -6183,13 +6210,21 @@ struct ContentView: View {
                 Button {
                     selectStudioStage(.film)
                 } label: {
-                    Text("Film (⌘3)")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.accentText)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 5)
+                    ViewThatFits(in: .horizontal) {
+                        Text("Film (⌘3)")
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Text("Film")
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.accentText)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 5)
                 }
                 .buttonStyle(.plain)
+                .layoutPriority(1.2)
                 .disabled(!hasAnyContent || isRecording)
                 .accessibilityLabel("Go to Film stage")
                 .accessibilityIdentifier("macWriteFooterFilmButton")
@@ -6533,7 +6568,7 @@ struct ContentView: View {
             }
 
             VStack(spacing: 4) {
-                Text("Director Mode")
+                Text("Director Console")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
                 Text(statusMessage)
@@ -6818,7 +6853,7 @@ struct ContentView: View {
             for: variant.localeIdentifier,
             fallbackLocale: settings.speechLocale
         )
-        postAccessibilityAnnouncement("Switched to \(fullName). Word Tracking set to \(fullName).")
+        postAccessibilityAnnouncement("Switched to \(fullName). Smart Follow set to \(fullName).")
         return true
     }
 
@@ -6849,14 +6884,14 @@ struct ContentView: View {
                     for: variant.localeIdentifier,
                     fallbackLocale: settings.speechLocale
                 )
-                postAccessibilityAnnouncement("Created \(fullName) variant. Word Tracking set to \(fullName).")
+                postAccessibilityAnnouncement("Created \(fullName) variant. Smart Follow set to \(fullName).")
             case .existing(let existing):
                 loadScriptIntoEditor(existing)
                 let fullName = ScriptLanguageVariants.localizedDisplayName(
                     for: existing.localeIdentifier,
                     fallbackLocale: settings.speechLocale
                 )
-                postAccessibilityAnnouncement("Switched to \(fullName). Word Tracking set to \(fullName).")
+                postAccessibilityAnnouncement("Switched to \(fullName). Smart Follow set to \(fullName).")
             case .groupLimitReached, .invalidLocale, .sourceNotFound:
                 break
             }

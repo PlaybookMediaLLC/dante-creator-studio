@@ -87,12 +87,43 @@ struct TextreamiOSApp: App {
 
     init() {
         let initialModel = AppModel()
+        #if DEBUG
+        Self.applyDebugLaunchArguments(to: initialModel)
+        #endif
         _model = State(initialValue: initialModel)
         IOSAppDelegate.bind(model: initialModel)
         SpeechResourceArbiter.shared.installSystemWatchdogs()
         AudioRoutingCoordinator.shared.installSystemObservers()
         _ = RecordingCueScheduler.shared
     }
+
+    #if DEBUG
+    private static func applyDebugLaunchArguments(to model: AppModel) {
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-DanteThemeDark") {
+            model.appAppearance = .dark
+            model.markOnboardingCompleted()
+        } else if args.contains("-DanteThemeLight") {
+            model.appAppearance = .light
+            model.markOnboardingCompleted()
+        }
+        if args.contains("-DanteSeedDemoScripts") && model.scripts.count < 3 {
+            let yt = model.createScriptFromTemplate(CreatorPreset.preset(for: .youtubeStudio))
+            model.togglePin(scriptID: yt.id)
+            let shorts = model.createScriptFromTemplate(CreatorPreset.preset(for: .shortsReels))
+            model.togglePin(scriptID: shorts.id)
+            _ = model.createScriptFromTemplate(CreatorPreset.preset(for: .podcastInterview))
+            _ = model.createScriptFromTemplate(CreatorPreset.preset(for: .keynoteLive))
+            model.selectScript(shorts)
+        }
+        if args.contains("-DanteSpeakabilityEditorPreview") || args.contains("-DanteSpeakabilitySheetPreview") {
+            model.markOnboardingCompleted()
+            model.speakabilityLinterEnabled = true
+            model.speakabilityMaxWordsPerSentence = 22
+            model.script = Self.speakabilityPreviewScript
+        }
+    }
+    #endif
 
     var body: some Scene {
         WindowGroup {
@@ -203,30 +234,6 @@ struct TextreamiOSApp: App {
             }
         }
         .preferredColorScheme(schemeOverride)
-        .onAppear {
-            if args.contains("-DanteThemeDark") {
-                model.appAppearance = .dark
-                model.markOnboardingCompleted()
-            } else if args.contains("-DanteThemeLight") {
-                model.appAppearance = .light
-                model.markOnboardingCompleted()
-            }
-            if args.contains("-DanteSeedDemoScripts") && model.scripts.count < 3 {
-                let yt = model.createScriptFromTemplate(CreatorPreset.preset(for: .youtubeStudio))
-                model.togglePin(scriptID: yt.id)
-                let shorts = model.createScriptFromTemplate(CreatorPreset.preset(for: .shortsReels))
-                model.togglePin(scriptID: shorts.id)
-                _ = model.createScriptFromTemplate(CreatorPreset.preset(for: .podcastInterview))
-                _ = model.createScriptFromTemplate(CreatorPreset.preset(for: .keynoteLive))
-                model.selectScript(shorts)
-            }
-            if args.contains("-DanteSpeakabilityEditorPreview") || args.contains("-DanteSpeakabilitySheetPreview") {
-                model.markOnboardingCompleted()
-                model.speakabilityLinterEnabled = true
-                model.speakabilityMaxWordsPerSentence = 22
-                model.script = Self.speakabilityPreviewScript
-            }
-        }
     }
 
     private static let speakabilityPreviewScript = """

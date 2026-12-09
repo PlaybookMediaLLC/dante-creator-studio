@@ -174,14 +174,16 @@ struct PublishPackSheetIOS: View {
 
     private var chaptersSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Button {
+            DanteIOSButton(
+                "Generate YouTube Chapters",
+                icon: "list.number",
+                style: .primary,
+                fullWidth: true,
+                isDisabled: isBusy,
+                palette: palette
+            ) {
                 runGenerateChapters()
-            } label: {
-                Label("Generate YouTube Chapters", systemImage: "list.number")
-                    .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(isBusy)
             .accessibilityIdentifier("iosPublishPackGenerateChaptersButton")
 
             if let pack = chapterPack {
@@ -189,9 +191,9 @@ struct PublishPackSheetIOS: View {
                     badge(pack.groundedInWordTimings ? "Word-Timed" : "Estimated WPM", ok: pack.groundedInWordTimings)
                     badge(pack.meetsYouTubeRules ? "YouTube Valid" : "< 3 Chapters", ok: pack.meetsYouTubeRules)
                     Spacer()
-                    Button("Copy") { copyText(pack.formattedCopyBlock, label: "Chapters") }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                    DanteIOSButton("Copy", icon: "doc.on.doc", style: .secondary, compact: true, palette: palette) {
+                        copyText(pack.formattedCopyBlock, label: "Chapters")
+                    }
                     ShareLink(item: pack.formattedCopyBlock) {
                         Image(systemName: "square.and.arrow.up")
                     }
@@ -203,20 +205,24 @@ struct PublishPackSheetIOS: View {
                         Text(chapter.formattedTimestamp(forceHours: forceHours))
                             .font(.system(.caption, design: .monospaced).weight(.semibold))
                             .foregroundStyle(palette.accentText)
-                            .frame(width: 58, alignment: .leading)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                         VStack(alignment: .leading, spacing: 2) {
                             Text(chapter.title)
                                 .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(palette.textPrimary)
                             if !chapter.summary.isEmpty {
                                 Text(chapter.summary)
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(palette.textSecondary)
                             }
                         }
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
                 }
             }
         }
@@ -226,36 +232,45 @@ struct PublishPackSheetIOS: View {
         VStack(alignment: .leading, spacing: 12) {
             TextField("Creator reference URLs (comma or newline separated)", text: $creatorLinksInput, axis: .vertical)
                 .lineLimit(2...4)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.plain)
                 .font(.caption)
+                .foregroundStyle(palette.textPrimary)
+                .padding(10)
+                .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
 
-            Button {
+            DanteIOSButton(
+                "Generate Description & Sources",
+                icon: "doc.richtext",
+                style: .primary,
+                fullWidth: true,
+                isDisabled: isBusy,
+                palette: palette
+            ) {
                 runGenerateDescription()
-            } label: {
-                Label("Generate Description & Sources", systemImage: "doc.richtext")
-                    .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(isBusy)
             .accessibilityIdentifier("iosPublishPackGenerateDescriptionButton")
 
             if let pack = descriptionPack {
                 HStack {
                     Text("Description")
                         .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.textPrimary)
                     Spacer()
-                    Button("Copy") { copyText(pack.fullDescription, label: "Description") }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                    DanteIOSButton("Copy", icon: "doc.on.doc", style: .secondary, compact: true, palette: palette) {
+                        copyText(pack.fullDescription, label: "Description")
+                    }
                     ShareLink(item: pack.fullDescription) {
                         Image(systemName: "square.and.arrow.up")
                     }
                 }
                 Text(pack.fullDescription)
                     .font(.caption)
+                    .foregroundStyle(palette.textPrimary)
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
 
                 if !pack.sourceReferences.isEmpty {
                     Text("Source References")

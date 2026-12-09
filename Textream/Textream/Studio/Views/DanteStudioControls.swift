@@ -120,7 +120,7 @@ struct DanteStudioButton: View {
 
 // MARK: - Studio Dropdown Menu Pill
 
-struct DanteStudioMenuPill<Option: Hashable & Identifiable>: View {
+struct DanteStudioMenuPill<Option: Hashable>: View {
     let icon: String?
     let options: [Option]
     @Binding var selection: Option
@@ -151,7 +151,7 @@ struct DanteStudioMenuPill<Option: Hashable & Identifiable>: View {
 
     var body: some View {
         Menu {
-            ForEach(options) { option in
+            ForEach(options, id: \.self) { option in
                 Button {
                     selection = option
                 } label: {
@@ -416,9 +416,13 @@ struct DanteStudioThinProgressBar: View {
     let palette: DantePalette
     var height: CGFloat = 5
 
-    private var clamped: Double {
+    static func clampedProgress(_ progress: Double) -> Double {
         guard progress.isFinite else { return 0.0 }
         return min(1.0, max(0.0, progress))
+    }
+
+    private var clamped: Double {
+        Self.clampedProgress(progress)
     }
 
     var body: some View {

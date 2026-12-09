@@ -40,55 +40,20 @@ struct StudioReviewStageView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Review & Export")
-                        .font(.title2.weight(.bold))
-                        .foregroundStyle(palette.textPrimary)
-                    Text("Inspect recent takes for \"\(scriptTitle)\", approve all 8 publishing assets, and export captions, transcripts, timelines, or a Publish Bundle.")
-                        .font(.callout)
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(2)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    reviewHeaderTitle
+                    Spacer(minLength: 8)
+                    reviewHeaderActions
                 }
-                Spacer()
-                if scriptID != nil && thumbnailStore != nil {
-                    Picker("Review Mode", selection: $reviewSubmode) {
-                        ForEach(StudioReviewSubmode.allCases) { mode in
-                            Text(mode.rawValue).tag(mode)
-                        }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    reviewHeaderTitle
+                    HStack(spacing: 8) {
+                        reviewHeaderActions
+                        Spacer(minLength: 0)
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 270)
-                    .accessibilityIdentifier("macReviewSubmodePicker")
                 }
-                if let onOpenPublishPack {
-                    Button {
-                        onOpenPublishPack()
-                    } label: {
-                        Label("AI Publish Pack", systemImage: "sparkles.rectangle.stack")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .accessibilityIdentifier("macReviewOpenPublishPackButton")
-                }
-                if let onOpenFormatsAndAudits {
-                    Button {
-                        onOpenFormatsAndAudits()
-                    } label: {
-                        Label("Formats & Audits", systemImage: "slider.horizontal.below.rectangle")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .accessibilityIdentifier("macReviewOpenFormatsAndAuditsButton")
-                }
-                Button("Edit Script") { onEditScript() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                Button("Film Another Take") { onFilmAnotherTake() }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .accessibilityIdentifier("macReviewFilmAnotherTakeButton")
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
@@ -159,5 +124,72 @@ struct StudioReviewStageView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Review and export stage")
         .accessibilityIdentifier("macStudioReviewStage")
+    }
+
+    private var reviewHeaderTitle: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Review & Export")
+                .font(.title2.weight(.bold))
+                .foregroundStyle(palette.textPrimary)
+            Text("Inspect recent takes for \"\(scriptTitle)\", approve all 8 publishing assets, and export captions, transcripts, timelines, or a Publish Bundle.")
+                .font(.callout)
+                .foregroundStyle(palette.textSecondary)
+                .lineLimit(2)
+        }
+    }
+
+    @ViewBuilder
+    private var reviewHeaderActions: some View {
+        if scriptID != nil && thumbnailStore != nil {
+            SettingsSegmentedPill(
+                options: StudioReviewSubmode.allCases,
+                selection: $reviewSubmode,
+                palette: palette,
+                labelForOption: \.rawValue
+            )
+            .accessibilityIdentifier("macReviewSubmodePicker")
+        }
+        if let onOpenPublishPack {
+            DanteStudioButton(
+                "AI Publish Pack",
+                icon: "sparkles.rectangle.stack",
+                style: .secondary,
+                compact: true,
+                palette: palette
+            ) {
+                onOpenPublishPack()
+            }
+            .accessibilityIdentifier("macReviewOpenPublishPackButton")
+        }
+        if let onOpenFormatsAndAudits {
+            DanteStudioButton(
+                "Formats & Audits",
+                icon: "slider.horizontal.below.rectangle",
+                style: .secondary,
+                compact: true,
+                palette: palette
+            ) {
+                onOpenFormatsAndAudits()
+            }
+            .accessibilityIdentifier("macReviewOpenFormatsAndAuditsButton")
+        }
+        DanteStudioButton(
+            "Edit Script",
+            style: .secondary,
+            compact: true,
+            palette: palette
+        ) {
+            onEditScript()
+        }
+        DanteStudioButton(
+            "Film Another Take",
+            icon: "play.fill",
+            style: .primary,
+            compact: true,
+            palette: palette
+        ) {
+            onFilmAnotherTake()
+        }
+        .accessibilityIdentifier("macReviewFilmAnotherTakeButton")
     }
 }

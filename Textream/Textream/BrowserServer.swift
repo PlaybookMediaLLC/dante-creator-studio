@@ -920,29 +920,32 @@ class BrowserServer {
           --accent:#456AF6;
           --accent-soft:rgba(69,106,246,.22);
           --accent-text:#7B98FF;
-          --surface:rgba(20,20,24,.84);
-          --surface-strong:rgba(26,26,31,.94);
-          --border:rgba(255,255,255,.14);
+          --surface:rgba(26,26,27,.88);
+          --surface-strong:rgba(34,34,35,.95);
+          --border:rgba(255,255,255,.11);
           --text:#F4F4F5;
           --muted:rgba(255,255,255,.62);
           --success:#34D399;
           --warning:#FBBF24;
         }
-        html,body{height:100%;overflow:hidden;background:#000;color:#fff;
+        html,body{height:100%;overflow:hidden;background:#09090A;color:#fff;
           font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Helvetica Neue',system-ui,sans-serif}
         body{display:flex;flex-direction:column}
 
         /* Waiting */
         #waiting{flex:1;display:flex;flex-direction:column;align-items:center;
           justify-content:center;gap:16px}
-        #waiting .icon{font-size:48px}
-        #waiting .title{font-size:20px;font-weight:600;color:rgba(255,255,255,.6);
+        #waiting .icon{width:56px;height:56px;border-radius:16px;background:var(--accent-soft);
+          border:1px solid rgba(123,152,255,.28);color:var(--accent-text);display:flex;
+          align-items:center;justify-content:center}
+        #waiting .icon svg{width:28px;height:28px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+        #waiting .title{font-size:20px;font-weight:600;color:rgba(255,255,255,.78);
           animation:pulse 2s ease-in-out infinite}
-        #waiting .sub{font-size:14px;color:rgba(255,255,255,.3);text-align:center;
-          max-width:320px;line-height:1.5}
-        #waiting .url{font-size:12px;color:rgba(255,255,255,.15);margin-top:8px;
+        #waiting .sub{font-size:14px;color:rgba(255,255,255,.45);text-align:center;
+          max-width:340px;line-height:1.5}
+        #waiting .url{font-size:12px;color:rgba(255,255,255,.32);margin-top:8px;
           font-family:ui-monospace,monospace}
-        @keyframes pulse{0%,100%{opacity:.6}50%{opacity:1}}
+        @keyframes pulse{0%,100%{opacity:.65}50%{opacity:1}}
 
         /* Main */
         #main{display:none;flex-direction:column;height:100%;position:relative}
@@ -955,11 +958,11 @@ class BrowserServer {
         #tp-header{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
         #tp-section{font-size:16px;font-weight:700;padding:4px 12px;border-radius:999px;background:rgba(255,255,255,.12);color:rgba(255,255,255,.85)}
         #tp-counter{font-size:16px;font-weight:700;font-variant-numeric:tabular-nums;color:rgba(255,255,255,.65)}
-        #tp-timer{margin-left:auto;font-size:18px;font-weight:700;font-variant-numeric:tabular-nums;padding:4px 12px;border-radius:999px;background:rgba(59,130,246,.22);color:#60a5fa}
+        #tp-timer{margin-left:auto;font-size:18px;font-weight:700;font-variant-numeric:tabular-nums;padding:4px 12px;border-radius:999px;background:var(--accent-soft);color:var(--accent-text)}
         #tp-timer.warn{background:rgba(245,158,11,.24);color:#fbbf24}
         #tp-timer.over{background:rgba(239,68,68,.26);color:#f87171}
         #tp-bar-track{height:6px;border-radius:999px;background:rgba(255,255,255,.14);overflow:hidden;flex-shrink:0}
-        #tp-bar-fill{height:100%;width:0%;border-radius:999px;background:#60a5fa;transition:width 1s linear,background .2s ease}
+        #tp-bar-fill{height:100%;width:0%;border-radius:999px;background:var(--accent);transition:width 1s linear,background .2s ease}
         #tp-bar-fill.warn{background:#fbbf24}
         #tp-bar-fill.over{background:#f87171}
         #tp-headline{font-size:clamp(36px,calc(100vw / 16),76px);font-weight:700;line-height:1.25;color:#fff}
@@ -967,7 +970,7 @@ class BrowserServer {
         .tp-cue{font-size:18px;font-weight:600;padding:4px 12px;border-radius:999px;background:rgba(250,204,21,.16);color:#facc15}
         #tp-bullets{list-style:none;display:flex;flex-direction:column;gap:10px;padding:0;margin:0}
         .tp-bullet{font-size:clamp(22px,calc(100vw / 28),40px);font-weight:500;line-height:1.35;color:rgba(255,255,255,.86);display:flex;gap:12px}
-        .tp-bullet-dot{color:#60a5fa;font-weight:700;flex-shrink:0}
+        .tp-bullet-dot{color:var(--accent-text);font-weight:700;flex-shrink:0}
         #tp-next{margin-top:auto;padding-top:12px;font-size:18px;color:rgba(255,255,255,.45);display:none;gap:8px;align-items:baseline}
         #tp-next-label{font-weight:700;text-transform:uppercase;letter-spacing:.08em;font-size:13px}
         #preroll{display:none;position:absolute;inset:0;z-index:5;pointer-events:none;
@@ -1290,7 +1293,7 @@ class BrowserServer {
         </div>
 
         <div id="waiting">
-          <div class="icon">📡</div>
+          <div class="icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg></div>
           <div class="title">Waiting for Dante…</div>
           <div class="sub">Start reading in Dante for Creators to see your teleprompter here</div>
           <div class="url" id="conn-status">Connecting…</div>

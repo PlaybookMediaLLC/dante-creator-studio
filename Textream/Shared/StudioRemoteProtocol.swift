@@ -1019,7 +1019,7 @@ nonisolated enum StudioKeyAction: String, Codable, CaseIterable, Identifiable, S
         case .speedDown:       return "Decrease Speed"
         case .dropMarker:      return "Drop Take Marker"
         case .editCurrentLine: return "Edit Current Line"
-        case .stop:            return "Stop Session"
+        case .stop:            return "Stop Prompter"
         }
     }
 

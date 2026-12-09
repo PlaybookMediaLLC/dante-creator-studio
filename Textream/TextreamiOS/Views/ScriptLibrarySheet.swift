@@ -832,16 +832,16 @@ struct ScriptLibrarySheet: View {
             .foregroundStyle(palette.textTertiary)
             .fixedSize(horizontal: false, vertical: true)
 
-            let calibrateButton = Button {
+            let calibrateButton = DanteIOSButton(
+                model.hasCalibratedPace ? "Recalibrate" : "Calibrate",
+                icon: "gauge.with.needle",
+                style: .secondary,
+                compact: true,
+                isDisabled: model.isShowingSession,
+                palette: palette
+            ) {
                 isShowingPaceCalibration = true
-            } label: {
-                Label(model.hasCalibratedPace ? "Recalibrate" : "Calibrate", systemImage: "gauge.with.needle")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(minHeight: 44)
-                    .padding(.horizontal, 6)
             }
-            .buttonStyle(.bordered)
-            .disabled(model.isShowingSession)
             .accessibilityIdentifier("iosLibraryCalibratePaceButton")
 
             if dynamicTypeSize.isAccessibilitySize {

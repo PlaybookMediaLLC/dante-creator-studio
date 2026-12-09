@@ -306,14 +306,16 @@ struct QuickComposerOverlay: View {
                         .foregroundStyle(palette.textSecondary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                        )
+                        .contentShape(Rectangle())
                     }
                     .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
                     .fixedSize()
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    )
 
                     if !folders.isEmpty {
                         Menu {
@@ -352,14 +354,16 @@ struct QuickComposerOverlay: View {
                             .foregroundStyle(palette.textSecondary)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
-                            .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                            )
+                            .contentShape(Rectangle())
                         }
                         .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
                         .fixedSize()
+                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        )
                         .help("Choose Project")
                     }
 
@@ -385,8 +389,10 @@ struct QuickComposerOverlay: View {
                         .foregroundStyle(palette.textSecondary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
+                        .contentShape(Rectangle())
                     }
                     .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
                     .fixedSize()
 
                     Spacer(minLength: 8)
@@ -413,8 +419,10 @@ struct QuickComposerOverlay: View {
                         .foregroundStyle(palette.textSecondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 5)
+                        .contentShape(Rectangle())
                     }
                     .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
                     .fixedSize()
 
                     // Speech engine picker
@@ -440,8 +448,10 @@ struct QuickComposerOverlay: View {
                         .foregroundStyle(palette.textSecondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 5)
+                        .contentShape(Rectangle())
                     }
                     .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
                     .fixedSize()
 
                     // Signature cobalt-blue square-rounded submit / launch / import button

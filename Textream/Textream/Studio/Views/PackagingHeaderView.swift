@@ -597,6 +597,7 @@ struct PackagingHeaderView: View {
                             .padding(4)
                     }
                     .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
                     .fixedSize()
                     .accessibilityLabel("Thumbnail options")
                 }
@@ -747,6 +748,7 @@ struct PackagingHeaderView: View {
                     .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
             .fixedSize()
             .accessibilityLabel("Actions for title variant \(index + 1)")
         }
