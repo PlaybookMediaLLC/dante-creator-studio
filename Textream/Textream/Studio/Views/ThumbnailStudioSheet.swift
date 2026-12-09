@@ -200,10 +200,10 @@ struct ThumbnailStudioSheet: View {
 
             Divider().frame(height: 16).overlay(palette.borderSubtle).padding(.horizontal, 2)
 
-            DanteStudioMenuPill(icon: workflow.systemImage, options: ThumbnailCreationWorkflow.allCases, selection: $workflow, palette: palette, maxLabelWidth: 126, labelForOption: \.displayName)
-            DanteStudioMenuPill(icon: "aspectratio", options: ThumbnailAspectPreset.allCases, selection: $document.aspectPreset, palette: palette, maxLabelWidth: 108, labelForOption: \.displayName)
-            DanteStudioMenuPill(icon: "rectangle.on.rectangle", options: ThumbnailPreviewSurface.allCases, selection: $previewSurface, palette: palette, maxLabelWidth: 108, labelForOption: \.displayName)
-            DanteStudioMenuPill(icon: "eye", options: ThumbnailDiagnosticMode.allCases, selection: $document.diagnosticMode, palette: palette, maxLabelWidth: 96, labelForOption: \.displayName)
+            DanteStudioMenuPill(icon: workflow.systemImage, options: ThumbnailCreationWorkflow.allCases, selection: $workflow, palette: palette, maxLabelWidth: 126, labelForOption: \.displayName).accessibilityLabel("Creation workflow")
+            DanteStudioMenuPill(icon: "aspectratio", options: ThumbnailAspectPreset.allCases, selection: $document.aspectPreset, palette: palette, maxLabelWidth: 108, labelForOption: \.displayName).accessibilityLabel("Aspect ratio preset")
+            DanteStudioMenuPill(icon: "rectangle.on.rectangle", options: ThumbnailPreviewSurface.allCases, selection: $previewSurface, palette: palette, maxLabelWidth: 108, labelForOption: \.displayName).accessibilityLabel("Preview surface")
+            DanteStudioMenuPill(icon: "eye", options: ThumbnailDiagnosticMode.allCases, selection: $document.diagnosticMode, palette: palette, maxLabelWidth: 96, labelForOption: \.displayName).accessibilityLabel("Diagnostic overlay mode")
 
             Spacer(minLength: 6)
 

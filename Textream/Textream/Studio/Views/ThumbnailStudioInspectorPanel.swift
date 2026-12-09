@@ -185,6 +185,7 @@ struct ThumbnailStudioInspectorPanel: View {
                 compact: true,
                 maxLabelWidth: 210
             ) { $0.displayName }
+            .accessibilityLabel("Color grade LUT")
 
             Divider().overlay(palette.borderSubtle)
 

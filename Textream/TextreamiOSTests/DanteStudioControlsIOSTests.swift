@@ -49,6 +49,8 @@ struct DanteStudioControlsIOSTests {
     func canonicalFollowModeLabels() {
         #expect(FollowMode.wordTracking.label == "Smart Follow")
         #expect(FollowMode.classic.label == "Classic Auto-Scroll")
+        #expect(FollowMode.wordTracking.shortLabel == "Smart Follow")
+        #expect(FollowMode.classic.shortLabel == "Auto-Scroll")
         #expect(FollowMode.wordTracking.rawValue == "wordTracking")
         #expect(FollowMode.classic.rawValue == "classic")
     }

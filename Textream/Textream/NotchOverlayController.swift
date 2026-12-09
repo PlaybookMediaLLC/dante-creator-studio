@@ -5081,6 +5081,15 @@ struct FloatingOverlayView: View {
                             .opacity(content.isPreRollActive ? 0.28 : 1.0)
                             .allowsHitTesting(!content.isPreRollActive && !content.isInlineEditing)
 
+                            let bottomFadeMask = VStack(spacing: 0) {
+                                Color.white
+                                LinearGradient(
+                                    colors: [.white, .clear],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                                .frame(height: 24)
+                            }
                             Group {
                                 if let fitResult {
                                     scrollView
@@ -5089,25 +5098,16 @@ struct FloatingOverlayView: View {
                                             height: fitResult.safeZoneRect.height
                                         )
                                         .clipped()
+                                        .mask { bottomFadeMask }
                                         .offset(x: fitResult.safeZoneRect.minX, y: fitResult.safeZoneRect.minY)
                                         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: fitResult)
                                 } else {
                                     scrollView
                                         .padding(.top, 10)
+                                        .mask { bottomFadeMask }
                                 }
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                            .mask {
-                                VStack(spacing: 0) {
-                                    Color.white
-                                    LinearGradient(
-                                        colors: [.white, .clear],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
-                                    .frame(height: 24)
-                                }
-                            }
 
                             if let fitResult, settings.smartTextFitShowGuide, !content.isPreRollActive {
                                 CameraSafeZoneGuideOverlay(

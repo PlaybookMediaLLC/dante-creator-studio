@@ -195,6 +195,7 @@ struct DanteStudioMenuPill<Option: Hashable>: View {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(isHovered ? palette.borderStrong : palette.borderSubtle, lineWidth: 1)
         )
+        .accessibilityValue(labelForOption(selection))
         .onHover { hovering in isHovered = hovering }
     }
 }

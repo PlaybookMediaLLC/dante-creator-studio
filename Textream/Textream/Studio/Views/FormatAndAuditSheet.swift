@@ -246,6 +246,7 @@ struct FormatAndAuditSheet: View {
                     ) { preset in
                         "\(preset.displayName) · \(preset.resolutionLabel)"
                     }
+                    .accessibilityLabel("Export format preset")
 
                     Spacer()
                 }
@@ -355,6 +356,7 @@ struct FormatAndAuditSheet: View {
                             compact: false,
                             labelForOption: \.displayName
                         )
+                        .accessibilityLabel("Asset kind")
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text("License")
@@ -367,6 +369,7 @@ struct FormatAndAuditSheet: View {
                             compact: false,
                             labelForOption: \.displayName
                         )
+                        .accessibilityLabel("Asset license status")
                     }
                 }
                 HStack(alignment: .bottom, spacing: 8) {
