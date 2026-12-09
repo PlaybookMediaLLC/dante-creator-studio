@@ -361,73 +361,69 @@ struct RootView: View {
                         filmPreflightStageView
                     case .review:
                         VStack(spacing: 0) {
+                            let reviewPicker = Picker("Review Mode", selection: $iosReviewShowsApproval) {
+                                Text("Takes").tag(false)
+                                Text("Approval").tag(true)
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .accessibilityIdentifier("iosReviewSubmodePicker")
+
+                            let auditsButton = { (fullWidth: Bool) in
+                                DanteIOSButton(
+                                    "Audits",
+                                    icon: "slider.horizontal.below.rectangle",
+                                    style: .secondary,
+                                    compact: true,
+                                    fullWidth: fullWidth,
+                                    palette: palette
+                                ) {
+                                    isShowingFormatsAndAudits = true
+                                }
+                                .accessibilityIdentifier("iosReviewOpenFormatsAndAuditsButton")
+                            }
+
+                            let publishPackButton = { (fullWidth: Bool) in
+                                DanteIOSButton(
+                                    "Publish Pack",
+                                    icon: "sparkles.rectangle.stack",
+                                    style: .primary,
+                                    compact: true,
+                                    fullWidth: fullWidth,
+                                    palette: palette
+                                ) {
+                                    isShowingPublishPack = true
+                                }
+                                .accessibilityIdentifier("iosReviewOpenPublishPackButton")
+                            }
+
                             ViewThatFits(in: .horizontal) {
                                 HStack(spacing: 8) {
-                                    Picker("Review Mode", selection: $iosReviewShowsApproval) {
-                                        Text("Takes").tag(false)
-                                        Text("Approval").tag(true)
-                                    }
-                                    .pickerStyle(.segmented)
-                                    .labelsHidden()
-                                    .frame(minWidth: 140, maxWidth: 180)
-                                    .accessibilityIdentifier("iosReviewSubmodePicker")
+                                    reviewPicker
+                                        .frame(minWidth: 140)
+                                        .fixedSize(horizontal: true, vertical: false)
                                     Spacer(minLength: 4)
-                                    DanteIOSButton(
-                                        "Audits",
-                                        icon: "slider.horizontal.below.rectangle",
-                                        style: .secondary,
-                                        compact: true,
-                                        palette: palette
-                                    ) {
-                                        isShowingFormatsAndAudits = true
-                                    }
-                                    .accessibilityIdentifier("iosReviewOpenFormatsAndAuditsButton")
+                                    auditsButton(false)
+                                        .fixedSize(horizontal: true, vertical: false)
                                     if model.geminiEnabled {
-                                        DanteIOSButton(
-                                            "Publish Pack",
-                                            icon: "sparkles.rectangle.stack",
-                                            style: .primary,
-                                            compact: true,
-                                            palette: palette
-                                        ) {
-                                            isShowingPublishPack = true
-                                        }
-                                        .accessibilityIdentifier("iosReviewOpenPublishPackButton")
+                                        publishPackButton(false)
+                                            .fixedSize(horizontal: true, vertical: false)
                                     }
                                 }
                                 VStack(spacing: 8) {
-                                    Picker("Review Mode", selection: $iosReviewShowsApproval) {
-                                        Text("Takes").tag(false)
-                                        Text("Approval").tag(true)
-                                    }
-                                    .pickerStyle(.segmented)
-                                    .labelsHidden()
-                                    .accessibilityIdentifier("iosReviewSubmodePicker")
+                                    reviewPicker
                                     HStack(spacing: 8) {
-                                        DanteIOSButton(
-                                            "Audits",
-                                            icon: "slider.horizontal.below.rectangle",
-                                            style: .secondary,
-                                            compact: true,
-                                            fullWidth: true,
-                                            palette: palette
-                                        ) {
-                                            isShowingFormatsAndAudits = true
-                                        }
-                                        .accessibilityIdentifier("iosReviewOpenFormatsAndAuditsButton")
+                                        auditsButton(true)
                                         if model.geminiEnabled {
-                                            DanteIOSButton(
-                                                "Publish Pack",
-                                                icon: "sparkles.rectangle.stack",
-                                                style: .primary,
-                                                compact: true,
-                                                fullWidth: true,
-                                                palette: palette
-                                            ) {
-                                                isShowingPublishPack = true
-                                            }
-                                            .accessibilityIdentifier("iosReviewOpenPublishPackButton")
+                                            publishPackButton(true)
                                         }
+                                    }
+                                }
+                                VStack(spacing: 8) {
+                                    reviewPicker
+                                    auditsButton(true)
+                                    if model.geminiEnabled {
+                                        publishPackButton(true)
                                     }
                                 }
                             }

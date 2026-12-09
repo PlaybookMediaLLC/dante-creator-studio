@@ -71,6 +71,7 @@ struct DanteIOSButton: View {
             }
             .foregroundStyle(foregroundColor)
             .padding(.horizontal, title.isEmpty ? 10 : (compact ? 12 : 16))
+            .padding(.vertical, compact ? 6 : 8)
             .frame(minWidth: title.isEmpty ? 44 : nil, minHeight: compact ? 38 : 44)
             .frame(maxWidth: fullWidth ? .infinity : nil)
             .background(backgroundFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
