@@ -1,0 +1,4 @@
+[submodule "submodules/Snapzy"]
+	path = submodules/Snapzy
+	url = https://github.com/PlaybookMediaLLC/Snapzy.git
+	branch = master
