@@ -1239,7 +1239,7 @@ nonisolated enum DanteCloudSyncError: Error, Equatable, Sendable {
 typealias CloudSyncHTTPExecutor = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
 
 /// Pure Foundation actor coordinating offline-first delta sync against `backend/internal/sync`.
-nonisolated actor DanteCloudSyncTransport {
+actor DanteCloudSyncTransport {
     nonisolated static let defaultOrgPolicyCacheTTL: TimeInterval = 15 * 60
 
     private(set) var backend: ScriptSyncBackend

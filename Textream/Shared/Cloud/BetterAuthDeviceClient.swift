@@ -751,7 +751,7 @@ private nonisolated struct BetterAuthJWTExpirationClaim: Decodable, Sendable {
 typealias BetterAuthHTTPExecutor = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
 
 /// Pure Foundation RFC 8628 Better Auth Device Authorization client for macOS & iOS native apps.
-nonisolated actor BetterAuthDeviceClient {
+actor BetterAuthDeviceClient {
     nonisolated static let rfc8628DeviceGrantType = "urn:ietf:params:oauth:grant-type:device_code"
     nonisolated static let defaultJWTLifetimeSeconds: Int = 900
     #if os(iOS)
