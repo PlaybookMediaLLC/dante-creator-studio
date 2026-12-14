@@ -1,5 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { type CSSProperties, type FormEvent, useEffect, useState } from 'react'
+import { type FormEvent, useEffect, useState } from 'react'
+import { Alert, Badge, Button, Card, Input, Separator, Textarea } from '@/components/ui'
 import { arr, asObj, extractErrorMessage, getJson, num, postJson, str } from '../components/app/apiClient'
 
 interface GateItem {
@@ -141,16 +142,6 @@ function normalizeReview(raw: unknown): ReviewPayload | null {
   return null
 }
 
-const S: Record<string, CSSProperties> = {
-  narrow: { maxWidth: 820, margin: '48px auto', padding: '0 20px' },
-  page: { maxWidth: 920, margin: '40px auto', padding: '0 20px', lineHeight: 1.6 },
-  head: { borderBottom: '1px solid #2b2b2e', paddingBottom: 16, marginBottom: 24 },
-  eye: { fontSize: 12, textTransform: 'uppercase', letterSpacing: '0.08em' },
-  sec: { marginBottom: 28 },
-  pre: { whiteSpace: 'pre-wrap', padding: 16, border: '1px solid #2b2b2e', borderRadius: 8 },
-  form: { display: 'grid', gap: 12, maxWidth: 480 },
-}
-
 export const Route = createFileRoute('/review/$token')({
   head: () => ({
     meta: [
@@ -242,7 +233,20 @@ function ClientApprovalReviewPage() {
   }
 
   if (error || !data) {
-    return <main style={S.narrow}>{error ? <><h1>Approval Review Unavailable</h1><p>{error}</p></> : <p>Loading cryptographic approval review…</p>}</main>
+    return (
+      <main className="mx-auto my-12 max-w-[820px] px-5">
+        <Card>
+          {error ? (
+            <>
+              <h1 className="text-2xl font-medium tracking-[-0.025em]">Approval Review Unavailable</h1>
+              <Alert variant="destructive">{error}</Alert>
+            </>
+          ) : (
+            <p className="text-sm text-muted-foreground">Loading cryptographic approval review…</p>
+          )}
+        </Card>
+      </main>
+    )
   }
 
   const lockLabel =
@@ -251,54 +255,101 @@ function ClientApprovalReviewPage() {
       : data.revisionLock.status === 'staleModified'
         ? 'Modified After Lock — Change Order Required'
         : 'Unlocked Draft · Awaiting Client Sign-Off'
+  const lockVariant =
+    data.revisionLock.status === 'lockedValid'
+      ? 'success'
+      : data.revisionLock.status === 'staleModified'
+        ? 'warning'
+        : 'secondary'
 
   return (
-    <main style={S.page}>
-      <header style={S.head}>
-        <p style={S.eye}>Dante Cryptographic Client Approval</p>
-        <h1>{data.review.scriptTitle}</h1>
-        <p><strong>Working Title:</strong> {data.review.workingTitle}</p>
-        <p><strong>Lock Status:</strong> {lockLabel}</p>
-        <a href={`${url}?format=certificate`} target="_blank" rel="noreferrer">Open Standalone Sign-Off Certificate</a>
-      </header>
+    <main className="mx-auto my-10 max-w-[920px] px-5">
+      <div className="grid gap-6">
+        <Card>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="grid gap-1">
+              <p className="text-sm text-muted-foreground">Dante Cryptographic Client Approval</p>
+              <h1 className="text-3xl font-medium tracking-[-0.03em]">{data.review.scriptTitle}</h1>
+              <p className="text-sm text-muted-foreground">
+                <strong className="font-medium text-foreground">Working Title:</strong> {data.review.workingTitle}
+              </p>
+            </div>
+            <Badge variant={lockVariant}>{lockLabel}</Badge>
+          </div>
+          <div>
+            <Button variant="secondary" size="sm" asChild>
+              <a href={`${url}?format=certificate`} target="_blank" rel="noreferrer">
+                Open Standalone Sign-Off Certificate
+              </a>
+            </Button>
+          </div>
+        </Card>
 
-      {data.review.gates.length > 0 && (
-        <section style={S.sec}>
-          <h2>8 Publishing Readiness Gates</h2>
-          <ul>{data.review.gates.map((g) => <li key={g.key}><strong>{g.label}</strong> — {g.status}{g.note ? ` (${g.note})` : ''}</li>)}</ul>
-        </section>
-      )}
+        {data.review.gates.length > 0 && (
+          <Card>
+            <h2 className="text-lg font-medium tracking-[-0.018em]">8 Publishing Readiness Gates</h2>
+            <ul className="grid gap-2 text-sm">
+              {data.review.gates.map((g) => (
+                <li key={g.key} className="flex items-center justify-between gap-2 rounded-xl bg-secondary px-3.5 py-2">
+                  <span><strong className="font-medium">{g.label}</strong>{g.note ? ` (${g.note})` : ''}</span>
+                  <Badge variant={g.status === 'approved' ? 'success' : 'secondary'}>{g.status}</Badge>
+                </li>
+              ))}
+            </ul>
+          </Card>
+        )}
 
-      {data.review.titleVariants.length > 0 && (
-        <section style={S.sec}>
-          <h2>Anti-Clickbait Title Promise Audit</h2>
-          <ul>{data.review.titleVariants.map((v) => <li key={v.id}><strong>[{v.platform}]</strong> {v.title} · Risk: {v.clickbaitRisk} · Claim Verified: {v.claimVerifiedInScript ? 'Yes' : 'No'}</li>)}</ul>
-        </section>
-      )}
+        {data.review.titleVariants.length > 0 && (
+          <Card>
+            <h2 className="text-lg font-medium tracking-[-0.018em]">Anti-Clickbait Title Promise Audit</h2>
+            <ul className="grid gap-2 text-sm">
+              {data.review.titleVariants.map((v) => (
+                <li key={v.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-secondary px-3.5 py-2.5">
+                  <span><strong className="font-medium">[{v.platform}]</strong> {v.title} · Risk: {v.clickbaitRisk}</span>
+                  <Badge variant={v.claimVerifiedInScript ? 'success' : 'warning'}>
+                    Claim Verified: {v.claimVerifiedInScript ? 'Yes' : 'No'}
+                  </Badge>
+                </li>
+              ))}
+            </ul>
+          </Card>
+        )}
 
-      <section style={S.sec}>
-        <h2>Script Snapshot</h2>
-        <pre style={S.pre}>{data.review.scriptText}</pre>
-      </section>
+        <Card>
+          <h2 className="text-lg font-medium tracking-[-0.018em]">Script Snapshot</h2>
+          <pre className="whitespace-pre-wrap rounded-2xl bg-secondary p-5 text-[15px] leading-relaxed font-sans">
+            {data.review.scriptText}
+          </pre>
+        </Card>
 
-      <section style={S.sec}>
-        <h2>Approve &amp; Lock Revision</h2>
-        <form onSubmit={handleApprove} style={S.form}>
-          <input type="text" required placeholder="Your full name" aria-label="Your full name" value={name} onChange={(e) => setName(e.target.value)} />
-          <input type="email" required placeholder="Your work email" aria-label="Your work email" value={email} onChange={(e) => setEmail(e.target.value)} />
-          <button type="submit">Approve &amp; Cryptographically Lock SHA-256 Revision</button>
-        </form>
-      </section>
+        <Card>
+          <h2 className="text-lg font-medium tracking-[-0.018em]">Approve &amp; Lock Revision</h2>
+          <form onSubmit={handleApprove} className="grid gap-3 max-w-[480px]">
+            <Input type="text" required placeholder="Your full name" aria-label="Your full name" value={name} onChange={(e) => setName(e.target.value)} />
+            <Input type="email" required placeholder="Your work email" aria-label="Your work email" value={email} onChange={(e) => setEmail(e.target.value)} />
+            <Button type="submit">Approve &amp; Cryptographically Lock SHA-256 Revision</Button>
+          </form>
+        </Card>
 
-      <section style={S.sec}>
-        <h2>Review Comments ({data.comments.length})</h2>
-        <ul>{data.comments.map((c) => <li key={c.id}><strong>{c.authorName}</strong>: {c.body}</li>)}</ul>
-        <form onSubmit={handleComment} style={{ ...S.form, marginTop: 12 }}>
-          <textarea rows={3} required placeholder="Add a line-specific note or revision request…" aria-label="Review comment" value={commentBody} onChange={(e) => setCommentBody(e.target.value)} />
-          <button type="submit">Post Comment</button>
-        </form>
-        {statusMsg && <p role="status">{statusMsg}</p>}
-      </section>
+        <Card>
+          <h2 className="text-lg font-medium tracking-[-0.018em]">Review Comments ({data.comments.length})</h2>
+          {data.comments.length > 0 ? (
+            <ul className="grid gap-2 text-sm">
+              {data.comments.map((c) => (
+                <li key={c.id} className="rounded-xl bg-secondary px-3.5 py-2.5">
+                  <strong className="font-medium">{c.authorName}:</strong> {c.body}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <Separator />
+          <form onSubmit={handleComment} className="grid gap-3 max-w-[480px]">
+            <Textarea rows={3} required placeholder="Add a line-specific note or revision request…" aria-label="Review comment" value={commentBody} onChange={(e) => setCommentBody(e.target.value)} />
+            <div><Button type="submit" variant="secondary">Post Comment</Button></div>
+          </form>
+          {statusMsg ? <Alert role="status">{statusMsg}</Alert> : null}
+        </Card>
+      </div>
     </main>
   )
 }

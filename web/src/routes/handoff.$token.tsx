@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { type CSSProperties, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
+import { Alert, Badge, Button, Card } from '@/components/ui'
 import { arr, asObj, getJson, num, str } from '../components/app/apiClient'
-import { appUi } from '../components/studioAppContext'
 
 type HandoffFormat = 'fcpxml' | 'edl' | 'csv' | 'srt' | 'vtt'
 
@@ -118,15 +118,6 @@ export function normalizeHandoff(raw: unknown, token?: string): HandoffPackPaylo
   }
 }
 
-const S: Record<string, CSSProperties> = {
-  narrow: { maxWidth: 820, margin: '48px auto', padding: '0 20px' },
-  page: { maxWidth: 960, margin: '36px auto 64px', padding: '0 20px' },
-  h1: { fontSize: 'var(--text-xl)', marginTop: 4 },
-  h2: { fontSize: 'var(--text-lg)' },
-  xs: { fontSize: 'var(--text-xs)' },
-  g8: { display: 'grid', gap: 8 },
-}
-
 export const Route = createFileRoute('/handoff/$token')({
   head: () => ({
     meta: [
@@ -164,18 +155,18 @@ function EditorHandoffPackPage() {
 
   if (loading || errorMsg || !pack) {
     return (
-      <section style={S.narrow}>
-        <div style={appUi.card}>
-          <p className="eyebrow" style={{ margin: 0 }}>Zero-Drift Editor Handoff</p>
+      <section className="mx-auto my-12 max-w-[820px] px-5">
+        <Card>
+          <p className="text-sm text-muted-foreground">Zero-Drift Editor Handoff</p>
           {loading ? (
-            <p className="text-secondary">Loading rational-timebase Handoff Pack…</p>
+            <p className="text-sm text-muted-foreground">Loading rational-timebase Handoff Pack…</p>
           ) : (
             <>
-              <h1 style={S.h1}>Handoff Pack Unavailable</h1>
-              <p role="alert" style={appUi.errorBanner}>{errorMsg ?? 'This handoff link could not be loaded.'}</p>
+              <h1 className="text-2xl font-medium tracking-[-0.025em]">Handoff Pack Unavailable</h1>
+              <Alert variant="destructive">{errorMsg ?? 'This handoff link could not be loaded.'}</Alert>
             </>
           )}
-        </div>
+        </Card>
       </section>
     )
   }
@@ -183,66 +174,71 @@ function EditorHandoffPackPage() {
   const hasExplicit = Object.values(pack.downloads).some((h) => typeof h === 'string' && h.length > 0)
   const slug = pack.scriptTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-')
   const kvs: Array<[string, string, string]> = [
-    ['Rational Frame Rate', `${pack.frameRateLabel} (${pack.rationalTimebase})`, 'mono'],
-    ['Start Timecode', `${pack.startTimecode} · ${pack.dropFrame ? 'Drop-Frame (DF)' : 'Non-Drop-Frame (NDF)'}`, 'mono'],
-    ['Takes Included', `${pack.goodTakeCount} Good Takes / ${pack.takeCount} Total Takes`, 'tabular'],
-    ...(pack.revisionSha256 ? [['Locked Script SHA-256', pack.revisionSha256.slice(0, 16), 'mono'] as [string, string, string]] : []),
+    ['Rational Frame Rate', `${pack.frameRateLabel} (${pack.rationalTimebase})`, 'font-mono'],
+    ['Start Timecode', `${pack.startTimecode} · ${pack.dropFrame ? 'Drop-Frame (DF)' : 'Non-Drop-Frame (NDF)'}`, 'font-mono'],
+    ['Takes Included', `${pack.goodTakeCount} Good Takes / ${pack.takeCount} Total Takes`, 'tabular-nums'],
+    ...(pack.revisionSha256 ? [['Locked Script SHA-256', pack.revisionSha256.slice(0, 16), 'font-mono'] as [string, string, string]] : []),
   ]
 
   return (
-    <section style={S.page}>
-      <div style={appUi.stack}>
-        <header style={appUi.card}>
-          <div style={appUi.rowBetween}>
-            <div>
-              <p className="eyebrow" style={{ margin: 0 }}>Dante Zero-Drift Editor Handoff Pack · {pack.project}</p>
-              <h1 style={S.h1}>{pack.scriptTitle}</h1>
+    <section className="mx-auto my-9 max-w-[960px] px-5">
+      <div className="grid gap-6">
+        <Card>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="grid gap-1">
+              <p className="text-sm text-muted-foreground">Dante Zero-Drift Editor Handoff Pack · {pack.project}</p>
+              <h1 className="text-2xl font-medium tracking-[-0.025em]">{pack.scriptTitle}</h1>
             </div>
-            <span className="badge badge-green">Rough-Cut Saved: {pack.roughCutDurationSaved}</span>
+            <Badge variant="success">Rough-Cut Saved: {pack.roughCutDurationSaved}</Badge>
           </div>
           <dl className="kv">
             {kvs.map(([k, v, cls]) => <div key={k}><dt>{k}</dt><dd className={cls}>{v}</dd></div>)}
           </dl>
-        </header>
+        </Card>
 
-        <section style={appUi.card}>
-          <h2 style={S.h2}>1-Click NLE &amp; Caption Downloads</h2>
-          <p className="text-secondary">Exact integer-rational frame timing — zero marker or caption drift.</p>
-          <div className="grid grid-3">
+        <Card>
+          <h2 className="text-lg font-medium tracking-[-0.018em]">1-Click NLE &amp; Caption Downloads</h2>
+          <p className="text-sm text-muted-foreground">Exact integer-rational frame timing — zero marker or caption drift.</p>
+          <div className="grid gap-3 md:grid-cols-3">
             {FORMATS.map(([fmt, label, ext, nle]) => {
               const href = sanitizeHandoffDownloadUrl(pack.downloads[fmt]) ?? (hasExplicit ? null : `/api/v1/handoff/${encodeURIComponent(token)}?format=${encodeURIComponent(fmt)}`)
               return (
-                <article key={fmt} className="well" style={S.g8}>
-                  <div style={appUi.rowBetween}><strong>{label}</strong><span className="badge mono">{ext}</span></div>
-                  <p className="text-secondary" style={S.xs}>{nle}</p>
+                <article key={fmt} className="grid gap-2.5 rounded-2xl bg-secondary p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <strong className="text-sm font-medium">{label}</strong>
+                    <Badge variant="outline" className="font-mono">{ext}</Badge>
+                  </div>
+                  <p className="text-xs text-muted-foreground">{nle}</p>
                   {href ? (
-                    <a href={href} download={`${slug}${ext}`} className="btn btn-ink btn-sm" onClick={() => setNote(`Started ${label} (${ext}) download.`)}>
-                      Download {fmt.toUpperCase()}
-                    </a>
-                  ) : <button type="button" className="btn btn-muted btn-sm" disabled>Not included in pack</button>}
+                    <Button size="sm" asChild>
+                      <a href={href} download={`${slug}${ext}`} onClick={() => setNote(`Started ${label} (${ext}) download.`)}>
+                        Download {fmt.toUpperCase()}
+                      </a>
+                    </Button>
+                  ) : <Button variant="secondary" size="sm" disabled>Not included in pack</Button>}
                 </article>
               )
             })}
           </div>
-          {note && <p role="status" style={appUi.statusBanner}>{note}</p>}
-        </section>
+          {note ? <Alert role="status">{note}</Alert> : null}
+        </Card>
 
-        <section style={appUi.card}>
-          <h2 style={S.h2}>Take &amp; Director Console Markers ({pack.markers.length})</h2>
+        <Card>
+          <h2 className="text-lg font-medium tracking-[-0.018em]">Take &amp; Director Console Markers ({pack.markers.length})</h2>
           {pack.markers.length === 0 ? (
-            <p className="text-secondary">All Take boundaries and captions are embedded above.</p>
+            <p className="text-sm text-muted-foreground">All Take boundaries and captions are embedded above.</p>
           ) : (
-            <div style={{ display: 'grid', gap: 6 }}>
+            <div className="grid gap-2">
               {pack.markers.map((m) => (
-                <div key={m.id} className="well" style={appUi.rowBetween}>
-                  <span className="mono tabular">{m.timecode}</span>
-                  <span className={m.kind === 'Good Take' ? 'badge badge-green' : 'badge'}>{m.kind}</span>
-                  <span style={{ flex: 1 }}>{m.note}</span>
+                <div key={m.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-secondary px-3.5 py-2.5 text-sm">
+                  <span className="font-mono tabular-nums">{m.timecode}</span>
+                  <Badge variant={m.kind === 'Good Take' ? 'success' : 'secondary'}>{m.kind}</Badge>
+                  <span className="flex-1">{m.note}</span>
                 </div>
               ))}
             </div>
           )}
-        </section>
+        </Card>
       </div>
     </section>
   )

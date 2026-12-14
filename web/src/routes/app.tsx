@@ -1,5 +1,6 @@
 import { createFileRoute, Link, Outlet, useRouterState } from '@tanstack/react-router'
 import { type FormEvent, type InputHTMLAttributes, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Alert, Badge, Button, Input, Label, Separator } from '@/components/ui'
 import {
   AppleIcon,
   AuthCardFrame,
@@ -105,9 +106,9 @@ const ALT_MODES: ReadonlyArray<[SignInMode, string]> = [
 
 function Field({ id, label, mono, onVal, ...rest }: { id: string; label: string; mono?: boolean; onVal: (v: string) => void } & Omit<InputHTMLAttributes<HTMLInputElement>, 'id' | 'className' | 'onChange'>) {
   return (
-    <div className="dapp-field">
-      <label htmlFor={id} className="dapp-label">{label}</label>
-      <input id={id} className={mono ? 'dapp-input mono' : 'dapp-input'} onChange={(e) => onVal(e.target.value)} {...rest} />
+    <div className="grid gap-1.5">
+      <Label htmlFor={id}>{label}</Label>
+      <Input id={id} className={mono ? 'h-11 font-mono' : 'h-11'} onChange={(e) => onVal(e.target.value)} {...rest} />
     </div>
   )
 }
@@ -445,28 +446,28 @@ function StudioAppShell() {
       <AuthCardFrame title={title} footer={null}>
         {isPrimary && (
           <>
-            <div className="dapp-stack-sm">
+            <div className="grid gap-2.5">
               {SOCIALS.map(([id, label, icon]) => (
-                <button key={id} type="button" className="dapp-btn dapp-btn-secondary dapp-btn-lg dapp-btn-block" disabled={authBusy} onClick={() => handleSocial(id, label)}>
+                <Button key={id} variant="secondary" size="lg" className="w-full" disabled={authBusy} onClick={() => handleSocial(id, label)}>
                   {icon}<span>Continue with {label}</span>
-                </button>
+                </Button>
               ))}
-              <button type="button" className="dapp-btn dapp-btn-secondary dapp-btn-lg dapp-btn-block" disabled={authBusy} onClick={handlePasskey}>
+              <Button variant="secondary" size="lg" className="w-full" disabled={authBusy} onClick={handlePasskey}>
                 <PasskeyIcon /><span>Continue with a passkey</span>
-              </button>
+              </Button>
             </div>
-            <hr className="dapp-divider" />
+            <Separator />
           </>
         )}
 
         {mode === 'password' && (
-          <form onSubmit={handlePassword} className="dapp-stack-sm">
+          <form onSubmit={handlePassword} className="grid gap-3.5">
             {isSignUp && !needsTotp && !forgot && <Field id="auth-name" label="Full name" required autoComplete="name" placeholder="Alex Mercer" value={displayName} onVal={setDisplayName} />}
             <Field id="auth-email" label="Email" type="email" required autoComplete="username" placeholder="creator@studio.tv" value={email} onVal={setEmail} />
             {!forgot && (!needsTotp ? (
               <Field id="auth-password" label="Password" type="password" required autoComplete={isSignUp ? 'new-password' : 'current-password'} placeholder="••••••••••••" value={password} onVal={setPassword} />
             ) : (
-              <div className="dapp-stack-sm">
+              <div className="grid gap-3">
                 <Field id="auth-totp" label={useBackup ? '10-character backup code' : '6-digit authenticator code (2FA)'} required inputMode={useBackup ? 'text' : 'numeric'} maxLength={12} placeholder={useBackup ? 'XXXXX-XXXXX' : '123456'} mono value={totpCode} onVal={setTotpCode} />
                 <label className="dapp-row dapp-muted"><input type="checkbox" checked={trustDevice} onChange={(e) => setTrustDevice(e.target.checked)} /><span>Trust this device for 30 days</span></label>
                 <button type="button" className="dapp-link dapp-muted" onClick={() => { setUseBackup((v) => !v); setTotpCode(''); setAuthErr(null) }}>
@@ -474,32 +475,32 @@ function StudioAppShell() {
                 </button>
               </div>
             ))}
-            <button type="submit" className="dapp-btn-cobalt" disabled={authBusy}>
+            <Button type="submit" size="lg" className="w-full" disabled={authBusy}>
               {needsTotp ? 'Verify 2FA code' : forgot ? 'Send password reset link' : isSignUp ? 'Create account' : 'Continue'}
-            </button>
+            </Button>
           </form>
         )}
 
         {mode === 'magic' && (
-          <form onSubmit={handleMagic} className="dapp-stack-sm">
+          <form onSubmit={handleMagic} className="grid gap-3.5">
             <Field id="magic-email" label="Email" type="email" required placeholder="producer@studio.tv" value={email} onVal={setEmail} />
-            <button type="submit" className="dapp-btn-cobalt" disabled={authBusy}>Send email magic link</button>
+            <Button type="submit" size="lg" className="w-full" disabled={authBusy}>Send email magic link</Button>
           </form>
         )}
 
         {mode === 'otp' && (
-          <form onSubmit={handleOtp} className="dapp-stack-sm">
+          <form onSubmit={handleOtp} className="grid gap-3.5">
             <Field id="otp-email" label="Email" type="email" required placeholder="host@studio.tv" value={email} onVal={setEmail} />
             {otpSent && <Field id="otp-code" label="6-digit verification code" required inputMode="numeric" maxLength={6} placeholder="000000" mono value={otpCode} onVal={setOtpCode} />}
-            <button type="submit" className="dapp-btn-cobalt" disabled={authBusy}>{otpSent ? 'Verify 6-digit code' : 'Send 6-digit code'}</button>
+            <Button type="submit" size="lg" className="w-full" disabled={authBusy}>{otpSent ? 'Verify 6-digit code' : 'Send 6-digit code'}</Button>
           </form>
         )}
 
         {mode === 'sso' && (
-          <form onSubmit={handleSso} className="dapp-stack-sm">
+          <form onSubmit={handleSso} className="grid gap-3.5">
             <Field id="sso-email" label="Work email (SAML 2.0 / OIDC)" type="email" placeholder="alex@acmemedia.com" value={email} onVal={setEmail} />
             <Field id="sso-domain" label="Or SSO domain" placeholder="acmemedia.com" value={ssoDomain} onVal={setSsoDomain} />
-            <button type="submit" className="dapp-btn-cobalt" disabled={authBusy}>Continue with Enterprise SSO</button>
+            <Button type="submit" size="lg" className="w-full" disabled={authBusy}>Continue with Enterprise SSO</Button>
           </form>
         )}
 
@@ -551,11 +552,11 @@ function StudioAppShell() {
       <div className="dapp-shell" data-dante-app-shell="workspace">
         <header className="s-mb">
           <div className="dapp-flex dapp-gap-2">
-            <button type="button" className="cs-i cs-g" aria-label="Open navigation menu" aria-expanded={mobileNavOpen} onClick={() => setMobileNavOpen(true)}><MenuIcon /></button>
+            <Button variant="ghost" size="icon-sm" aria-label="Open navigation menu" aria-expanded={mobileNavOpen} onClick={() => setMobileNavOpen(true)}><MenuIcon /></Button>
             <Link to="/app" className="cs-brand">
-              <span className="cs-rk cs-g" style={{ width: 26, borderRadius: 8 }} aria-hidden="true"><DanteMark style={{ width: 14, height: 14 }} /></span>
+              <span className="cs-rk cs-g" style={{ width: 26 }} aria-hidden="true"><DanteMark style={{ width: 14, height: 14 }} /></span>
               <span>Dante</span>
-              <span className="cs-badge">Studio</span>
+              <Badge variant="secondary" className="px-2 py-0 text-[11px]">Studio</Badge>
             </Link>
           </div>
           <ThemeToggle />
@@ -605,17 +606,17 @@ function StudioAppShell() {
             <div className={isStudio ? 's-sc is-studio' : 's-sc'}>
               <div className="s-ct">
                 {session.user.emailVerified === false && !verifyDismissed && (
-                  <div role="status" className="dapp-verify-strip">
+                  <Alert variant="warning" role="status" className="dapp-verify-strip">
                     <span className="dapp-grow">
                       {verifyNotice ?? (<>Verify <strong>{session.user.email}</strong> to unlock full sync &amp; security.</>)}
                     </span>
-                    <div className="dapp-flex dapp-gap-2">
-                      <button type="button" className="dapp-btn dapp-btn-secondary dapp-btn-sm" disabled={verifyBusy} onClick={() => void resendVerify()}>
+                    <div className="flex items-center gap-2">
+                      <Button variant="secondary" size="sm" disabled={verifyBusy} onClick={() => void resendVerify()}>
                         {verifyBusy ? 'Sending…' : 'Resend verification'}
-                      </button>
-                      <button type="button" className="cs-is cs-g" aria-label="Dismiss email verification reminder" onClick={() => setVerifyDismissed(true)}><CloseIcon /></button>
+                      </Button>
+                      <Button variant="ghost" size="icon-sm" className="size-7 text-current" aria-label="Dismiss email verification reminder" onClick={() => setVerifyDismissed(true)}><CloseIcon /></Button>
                     </div>
-                  </div>
+                  </Alert>
                 )}
                 <Outlet />
               </div>

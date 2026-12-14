@@ -21,12 +21,14 @@ function findRepoRoot(startDir: string): string {
   return resolve(startDir, '..')
 }
 
-const repoRoot = findRepoRoot(dirname(fileURLToPath(import.meta.url)))
+const webDir = dirname(fileURLToPath(import.meta.url))
+const repoRoot = findRepoRoot(webDir)
 
 export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
+      '@': resolve(webDir, 'src'),
       '../../../CHANGELOG.md?raw': `${resolve(repoRoot, 'CHANGELOG.md')}?raw`,
     },
   },

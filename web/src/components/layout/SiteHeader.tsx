@@ -1,5 +1,6 @@
 import { Link } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
+import { Button } from '@/components/ui'
 import { HEADER_LINKS } from '../../data/navigation'
 import { SITE } from '../../data/site'
 import { DanteMark } from '../icons/Icons'
@@ -53,27 +54,25 @@ export function SiteHeader() {
         </nav>
 
         <div className="top-cta">
-          <Link className="btn btn-ghost" to="/app" onClick={() => setMenuOpen(false)}>
-            Sign in
-          </Link>
-          <Link
-            className="btn btn-raised"
-            to="/app"
-            search={{ mode: 'signup' }}
-            onClick={() => setMenuOpen(false)}
-          >
-            Sign up
-          </Link>
-          <button
-            type="button"
-            className="btn btn-ink"
+          <Button variant="ghost" size="sm" asChild>
+            <Link to="/app" onClick={() => setMenuOpen(false)}>
+              Sign in
+            </Link>
+          </Button>
+          <Button variant="secondary" size="sm" className="hidden sm:inline-flex" asChild>
+            <Link to="/app" search={{ mode: 'signup' }} onClick={() => setMenuOpen(false)}>
+              Sign up
+            </Link>
+          </Button>
+          <Button
+            size="sm"
             onClick={() => {
               setMenuOpen(false)
               openDownload()
             }}
           >
             Download
-          </button>
+          </Button>
           <button
             type="button"
             className="menu-btn"

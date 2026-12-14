@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { Badge, Button, Input, Label } from '@/components/ui'
 import {
   asObj,
   b64UrlToBuffer,
@@ -76,14 +77,15 @@ const OTP_IDX = [0, 1, 2, 3, 4, 5] as const
 const EMPTY_OTP = ['', '', '', '', '', '']
 const AUTH = '/api/auth'
 
+const BTN_V = { primary: 'default', secondary: 'secondary', danger: 'destructive-outline', ghost: 'ghost' } as const
 const Btn = ({ v = 'secondary', sm, ...p }: BtnProps) => (
-  <button type="button" {...p} className={`dapp-btn dapp-btn-${v}${sm ? ' dapp-btn-sm' : ''}`} />
+  <Button variant={BTN_V[v]} size={sm ? 'sm' : 'default'} {...p} />
 )
 const Inp = ({ onVal, cls = '', ...p }: InpProps) => (
-  <input
+  <Input
     aria-label={p['aria-label'] ?? p.placeholder}
     {...p}
-    className={`dapp-input${cls ? ` ${cls}` : ''}`}
+    className={cls}
     onChange={(e) => onVal(e.target.value)}
   />
 )
@@ -530,7 +532,7 @@ function SecurityAndNdaPage() {
               <div className="dapp-posture-grid">
                 {posture.map(([label, ok, okLabel, offLabel, href]) => (
                   <div key={label} className="dapp-posture-item">
-                    <span className="dapp-label">{label}</span>
+                    <Label>{label}</Label>
                     <div>
                       {ok ? (
                         <StatusPill tone="green" dot>{okLabel}</StatusPill>
@@ -562,7 +564,7 @@ function SecurityAndNdaPage() {
                   description={
                     <Stack>
                       <span>{desc}</span>
-                      <div className="dapp-row">{badges.map((b) => <span key={b} className="dapp-mono-pill">{b}</span>)}</div>
+                      <div className="dapp-row">{badges.map((b) => <Badge key={b} variant="secondary" className="font-mono text-[11px]">{b}</Badge>)}</div>
                     </Stack>
                   }
                 >
@@ -626,7 +628,7 @@ function SecurityAndNdaPage() {
               </div>
               <p className="dapp-muted">Touch ID, Face ID, or YubiKey sign-in.</p>
               <form onSubmit={registerPasskey} className="dapp-row">
-                <Inp required placeholder="Passkey label" cls="dapp-grow" value={pkLabel} onVal={setPkLabel} />
+                <Inp required placeholder="Passkey label" cls="flex-1 min-w-0" value={pkLabel} onVal={setPkLabel} />
                 <Btn type="submit" v="primary" disabled={busy === 'pk'}>{busy === 'pk' ? 'Registering…' : 'Register Passkey'}</Btn>
               </form>
               {!passkeys.length ? (
@@ -656,13 +658,13 @@ function SecurityAndNdaPage() {
               {totpUri ? (
                 <form onSubmit={verifyTotp} className="dapp-stack-sm">
                   <div className="dapp-field">
-                    <div className="dapp-between dapp-gap-2"><span className="dapp-label">Authenticator URI</span><CopyButton value={totpUri} label="Copy URI" /></div>
+                    <div className="dapp-between dapp-gap-2"><Label>Authenticator URI</Label><CopyButton value={totpUri} label="Copy URI" /></div>
                     <div className="dapp-code-well">{totpUri}</div>
                   </div>
                   {backups.length > 0 ? (
                     <div className="dapp-field">
                       <div className="dapp-between dapp-gap-2">
-                        <span className="dapp-label">Backup Codes</span>
+                        <Label>Backup Codes</Label>
                         <div className="dapp-row">
                           <CopyButton value={backups.join('\n')} label="Copy All" />
                           <Btn sm onClick={downloadBackups}><DownloadIcon />Download .txt</Btn>
@@ -678,7 +680,7 @@ function SecurityAndNdaPage() {
                       maxLength={6}
                       required
                       placeholder="6-digit code"
-                      cls="mono dapp-grow"
+                      cls="font-mono flex-1 min-w-0"
                       value={totpCode}
                       onVal={(v) => setTotpCode(v.replace(/\D/g, '').slice(0, 6))}
                     />

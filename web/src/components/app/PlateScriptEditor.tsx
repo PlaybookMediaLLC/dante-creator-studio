@@ -41,6 +41,13 @@ import {
   useState,
 } from 'react'
 import { createPortal } from 'react-dom'
+import {
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui'
 import { PlusIcon, SparklesIcon, TrashIcon } from './AppIcons'
 import { StatusPill } from './AppPrimitives'
 
@@ -409,27 +416,6 @@ function removeBlockAt(editor: ReturnType<typeof useEditorRef>, idx: number) {
 function BlockGutter({ element }: { element: TElement }) {
   const editor = useEditorRef()
   const path = editor.api.findPath(element)
-  const handleRef = useRef<HTMLButtonElement | null>(null)
-  const menuRef = useRef<HTMLDivElement | null>(null)
-  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null)
-
-  useEffect(() => {
-    if (!menuPos) return
-    const onDown = (e: PointerEvent) => {
-      const target = e.target as Node | null
-      if (!target || menuRef.current?.contains(target) || handleRef.current?.contains(target)) return
-      setMenuPos(null)
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMenuPos(null)
-    }
-    document.addEventListener('pointerdown', onDown)
-    window.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('pointerdown', onDown)
-      window.removeEventListener('keydown', onKey)
-    }
-  }, [menuPos])
 
   if (path?.length !== 1) return null
   const idx = path[0] ?? 0
@@ -445,19 +431,6 @@ function BlockGutter({ element }: { element: TElement }) {
     editor.tf.insertText('/')
   }
 
-  const toggleMenu = () => {
-    if (menuPos) {
-      setMenuPos(null)
-      return
-    }
-    const rect = handleRef.current?.getBoundingClientRect()
-    if (!rect) return
-    setMenuPos({
-      top: Math.min(window.innerHeight - 128, rect.bottom + 4),
-      left: Math.max(8, Math.min(window.innerWidth - 160, rect.left)),
-    })
-  }
-
   const moveBlock = (delta: -1 | 1) => {
     const curPath = editor.api.findPath(element)
     if (curPath?.length !== 1) return
@@ -465,57 +438,13 @@ function BlockGutter({ element }: { element: TElement }) {
     const to = from + delta
     if (to < 0 || to >= editor.children.length) return
     editor.tf.moveNodes({ at: [from], to: [to] })
-    setMenuPos(null)
   }
 
   const deleteBlock = () => {
     const curPath = editor.api.findPath(element)
     if (curPath?.length !== 1) return
     removeBlockAt(editor, curPath[0] ?? 0)
-    setMenuPos(null)
   }
-
-  const menu =
-    menuPos && typeof document !== 'undefined'
-      ? createPortal(
-          <div
-            ref={menuRef}
-            className="pl-blk-menu"
-            role="menu"
-            aria-label="Block actions"
-            style={{ position: 'fixed', top: menuPos.top, left: menuPos.left }}
-            onMouseDown={(e) => e.preventDefault()}
-          >
-            <button
-              type="button"
-              role="menuitem"
-              className="pl-slash-item"
-              disabled={idx <= 0}
-              onClick={() => moveBlock(-1)}
-            >
-              Move up
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              className="pl-slash-item"
-              disabled={idx >= total - 1}
-              onClick={() => moveBlock(1)}
-            >
-              Move down
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              className="pl-slash-item"
-              onClick={deleteBlock}
-            >
-              Delete
-            </button>
-          </div>,
-          document.body,
-        )
-      : null
 
   return (
     <span className="pl-gutter" contentEditable={false}>
@@ -530,21 +459,31 @@ function BlockGutter({ element }: { element: TElement }) {
       >
         +
       </button>
-      <button
-        ref={handleRef}
-        type="button"
-        tabIndex={-1}
-        className="pl-tb-btn"
-        aria-label="Block actions"
-        aria-haspopup="menu"
-        aria-expanded={menuPos !== null}
-        title="Move or delete block"
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={toggleMenu}
-      >
-        ⋮⋮
-      </button>
-      {menu}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            tabIndex={-1}
+            className="pl-tb-btn"
+            aria-label="Block actions"
+            title="Move or delete block"
+            onMouseDown={(e) => e.preventDefault()}
+          >
+            ⋮⋮
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" side="bottom">
+          <DropdownMenuItem disabled={idx <= 0} onSelect={() => moveBlock(-1)}>
+            Move up
+          </DropdownMenuItem>
+          <DropdownMenuItem disabled={idx >= total - 1} onSelect={() => moveBlock(1)}>
+            Move down
+          </DropdownMenuItem>
+          <DropdownMenuItem variant="destructive" onSelect={deleteBlock}>
+            Delete
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </span>
   )
 }
@@ -674,15 +613,16 @@ function HooksBlockElement(props: PlateElementProps) {
             A/B Hook Variants <span className="dapp-muted tabular">{hooks.length}</span>
           </span>
           <span className="dapp-muted tabular">Target ≤ 5.0s @ {targetWpm} WPM</span>
-          <button
-            type="button"
-            className="pl-embed-rm dapp-btn dapp-btn-ghost dapp-btn-sm"
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="pl-embed-rm"
             aria-label="Remove A/B Hook Variants block"
             title="Remove block"
             onClick={removeBlock}
           >
             <TrashIcon />
-          </button>
+          </Button>
         </div>
 
         <div className="pl-hk-grid">
@@ -703,25 +643,25 @@ function HooksBlockElement(props: PlateElementProps) {
                     {hw ? `~${sec.toFixed(1)}s` : '0.0s'} · {targetWpm} WPM
                   </span>
                   <span className="pl-hk-act">
-                    <button
-                      type="button"
-                      className="dapp-btn dapp-btn-ghost dapp-btn-sm"
+                    <Button
+                      variant="ghost"
+                      size="xs"
                       disabled={!h.text.trim()}
                       title="Promote to Script intro"
                       onClick={() => promoteHook(h)}
                     >
                       <SparklesIcon />
                       Promote
-                    </button>
-                    <button
-                      type="button"
-                      className="dapp-btn dapp-btn-ghost dapp-btn-sm"
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
                       aria-label={`Delete ${h.label || 'hook'}`}
                       title="Delete hook"
                       onClick={() => setHooks(hooks.filter((x) => x.id !== h.id))}
                     >
                       <TrashIcon />
-                    </button>
+                    </Button>
                   </span>
                 </div>
                 <HookBody
@@ -738,10 +678,10 @@ function HooksBlockElement(props: PlateElementProps) {
           })}
         </div>
 
-        <button type="button" className="pl-add-row" onClick={addHook}>
+        <Button variant="ghost" size="xs" className="pl-add-row" onClick={addHook}>
           <PlusIcon />
           Add hook variant
-        </button>
+        </Button>
       </div>
       <span className="pl-void-ch" aria-hidden="true">
         {props.children}
@@ -819,15 +759,16 @@ function TitlesDbElement(props: PlateElementProps) {
           <span className="dapp-muted tabular">
             {verifiedCount}/{titles.length} verified
           </span>
-          <button
-            type="button"
-            className="pl-embed-rm dapp-btn dapp-btn-ghost dapp-btn-sm"
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="pl-embed-rm"
             aria-label="Remove Anti-Clickbait Titles block"
             title="Remove block"
             onClick={removeBlock}
           >
             <TrashIcon />
-          </button>
+          </Button>
         </div>
 
         <div className="pl-db">
@@ -876,24 +817,25 @@ function TitlesDbElement(props: PlateElementProps) {
                 <StatusPill tone={ok ? 'green' : 'amber'} dot>
                   {ok ? 'Verified' : 'Add excerpt'}
                 </StatusPill>
-                <button
-                  type="button"
-                  className="pl-row-del dapp-btn dapp-btn-ghost dapp-btn-sm"
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  className="pl-row-del"
                   aria-label={`Delete ${v.title || 'title'}`}
                   title="Delete title"
                   onClick={() => setTitles(titles.filter((x) => x.id !== v.id))}
                 >
                   <TrashIcon />
-                </button>
+                </Button>
               </div>
             )
           })}
         </div>
 
-        <button type="button" className="pl-add-row" onClick={addTitle}>
+        <Button variant="ghost" size="xs" className="pl-add-row" onClick={addTitle}>
           <PlusIcon />
           New title
-        </button>
+        </Button>
       </div>
       <span className="pl-void-ch" aria-hidden="true">
         {props.children}

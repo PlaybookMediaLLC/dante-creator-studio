@@ -1,6 +1,5 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import {
-  type ButtonHTMLAttributes,
   type InputHTMLAttributes,
   lazy,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -11,9 +10,26 @@ import {
   useState,
 } from 'react'
 import {
+  Button,
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  Input,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  Textarea,
+} from '@/components/ui'
+import {
   arr,
   asObj,
-  CheckIcon,
   CopyButton,
   ExternalLinkIcon,
   formatDuration,
@@ -51,7 +67,6 @@ interface StudioScript {
   titleVariants: ScriptTitleVariant[]
   updatedAt: string
 }
-type PopoverKind = 'share' | 'menu' | 'emoji' | 'cmdk' | null
 
 const EMOJIS = ['🎬', '🎙️', '📹', '✍️', '⚡', '🔥', '🎯', '📺', '✨', '📋'] as const
 const ICONS_KEY = 'dante-studio-icons'
@@ -59,13 +74,8 @@ const UNTITLED = 'Untitled Script'
 const LOCK = 'SHA-256 Revision Lock'
 const ROW = 'dapp-row dapp-gap-2'
 const BTW = 'dapp-row-between'
-const INP = 'dapp-input'
 const MUT = 'dapp-muted'
 const TAB = 'tabular'
-const B = 'dapp-btn dapp-btn-'
-const B_SM = `${B}secondary dapp-btn-sm`
-const B_PRI = `${B}primary dapp-btn-sm`
-const B_GH = `${B}ghost dapp-btn-sm`
 
 const STARTER: StudioScript = {
   id: 'script-draft-1',
@@ -132,16 +142,12 @@ function parseScripts(payload: unknown): StudioScript[] {
   })
 }
 
-function Btn({ c = B_SM, ...p }: ButtonHTMLAttributes<HTMLButtonElement> & { c?: string }) {
-  return <button type="button" className={c} {...p} />
-}
-
-function Txt({
-  c = INP,
+function InlineInput({
+  className,
   onVal,
   ...p
-}: Omit<InputHTMLAttributes<HTMLInputElement>, 'onChange'> & { c?: string; onVal: (v: string) => void }) {
-  return <input className={c} onChange={(e) => onVal(e.target.value)} {...p} />
+}: Omit<InputHTMLAttributes<HTMLInputElement>, 'onChange'> & { onVal: (v: string) => void }) {
+  return <input className={className} onChange={(e) => onVal(e.target.value)} {...p} />
 }
 
 function StudioSsrPreview({ script, wpm }: { script: StudioScript; wpm: number }) {
@@ -310,7 +316,9 @@ function ScriptsStudioPage() {
   const [fullWidth, setFullWidth] = useState(true)
   const [rawMode, setRawMode] = useState(false)
   const [plateSyncKey, setPlateSyncKey] = useState(0)
-  const [popover, setPopover] = useState<PopoverKind>(null)
+  const [shareOpen, setShareOpen] = useState(false)
+  const [emojiOpen, setEmojiOpen] = useState(false)
+  const [cmdkOpen, setCmdkOpen] = useState(false)
   const [cmdQuery, setCmdQuery] = useState('')
   const [cmdProj, setCmdProj] = useState('All')
   const [cmdIdx, setCmdIdx] = useState(0)
@@ -324,9 +332,6 @@ function ScriptsStudioPage() {
   const titleRef = useRef<HTMLTextAreaElement | null>(null)
   const plateRef = useRef<PlateScriptEditorHandle | null>(null)
   const rawRef = useRef<HTMLTextAreaElement | null>(null)
-  const shareWrapRef = useRef<HTMLDivElement | null>(null)
-  const menuWrapRef = useRef<HTMLDivElement | null>(null)
-  const emojiWrapRef = useRef<HTMLDivElement | null>(null)
   const autoFailedSigRef = useRef<string | null>(null)
   const handledNewRef = useRef(false)
   const searchScriptRef = useRef(searchScript)
@@ -363,7 +368,9 @@ function ScriptsStudioPage() {
     setLoading(true)
     setApproval(null)
     setNotice(null)
-    setPopover(null)
+    setShareOpen(false)
+    setEmojiOpen(false)
+    setCmdkOpen(false)
     autoFailedSigRef.current = null
     const q = activeOrg?.id ? `?orgId=${encodeURIComponent(activeOrg.id)}` : ''
     void getJson(`/api/v1/sync${q}`, { signal: ctrl.signal }).then((res) => {
@@ -435,7 +442,7 @@ function ScriptsStudioPage() {
     (id: string) => {
       setSelectedId(id)
       setApproval(null)
-      setPopover(null)
+      setCmdkOpen(false)
       autoFailedSigRef.current = null
       void navigate({ to: '/app/studio', search: { script: id, new: undefined }, replace: true })
     },
@@ -469,7 +476,7 @@ function ScriptsStudioPage() {
       setSelectedId(id)
       setApproval(null)
       setNotice(null)
-      setPopover(null)
+      setCmdkOpen(false)
       autoFailedSigRef.current = null
       void navigate({ to: '/app/studio', search: { script: id, new: undefined }, replace: true })
     },
@@ -549,16 +556,12 @@ function ScriptsStudioPage() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && popover) {
-        setPopover(null)
-        return
-      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setCmdQuery('')
         setCmdProj('All')
         setCmdIdx(0)
-        setPopover((p) => (p === 'cmdk' ? null : 'cmdk'))
+        setCmdkOpen((open) => !open)
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
         e.preventDefault()
         if (!loading && busy === null && !inFlightSyncRef.current) void syncScript(false)
@@ -566,24 +569,7 @@ function ScriptsStudioPage() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [popover, loading, busy, syncScript])
-
-  useEffect(() => {
-    if (!popover || popover === 'cmdk') return
-    const activeWrap =
-      popover === 'share'
-        ? shareWrapRef
-        : popover === 'menu'
-          ? menuWrapRef
-          : emojiWrapRef
-    const onDown = (e: PointerEvent) => {
-      const target = e.target as Node | null
-      if (!target || activeWrap.current?.contains(target)) return
-      setPopover(null)
-    }
-    document.addEventListener('pointerdown', onDown)
-    return () => document.removeEventListener('pointerdown', onDown)
-  }, [popover])
+  }, [loading, busy, syncScript])
 
   const setScriptIcon = (emoji: string | null) => {
     setIcons((prev) => {
@@ -593,12 +579,11 @@ function ScriptsStudioPage() {
       try { window.localStorage.setItem(ICONS_KEY, JSON.stringify(next)) } catch {}
       return next
     })
-    setPopover(null)
+    setEmojiOpen(false)
   }
 
   const handleDiscard = () => {
     if (busy !== null) return
-    setPopover(null)
     if (base) {
       setScripts((prev) => prev.map((s) => (s.id === base.id ? base : s)))
       setPlateSyncKey((k) => k + 1)
@@ -670,7 +655,6 @@ function ScriptsStudioPage() {
         .then(() => setNotice({ tone: 'success', text: 'Copied Script Markdown to clipboard.' }))
         .catch(() => setNotice({ tone: 'error', text: 'Could not copy Markdown to clipboard.' }))
     }
-    setPopover(null)
   }
 
   const toggleRawMode = () => {
@@ -678,7 +662,6 @@ function ScriptsStudioPage() {
       if (prev) setPlateSyncKey((k) => k + 1)
       return !prev
     })
-    setPopover(null)
   }
 
   const qLower = cmdQuery.trim().toLowerCase()
@@ -706,16 +689,17 @@ function ScriptsStudioPage() {
   return (
     <div className="pl-shell">
       <header className="pl-topbar">
-        <Btn
-          c={`${B_GH} pl-crumb`}
+        <Button
+          variant="ghost"
+          size="sm"
+          className="pl-crumb"
           aria-label="Open Quick Script Switcher"
-          aria-haspopup="dialog"
           title="Quick Script Switcher (⌘K)"
           onClick={() => {
             setCmdQuery('')
             setCmdProj('All')
             setCmdIdx(0)
-            setPopover('cmdk')
+            setCmdkOpen(true)
           }}
         >
           {curIcon ? <span aria-hidden="true">{curIcon}</span> : null}
@@ -723,121 +707,102 @@ function ScriptsStudioPage() {
           <span className={MUT} aria-hidden="true">/</span>
           <span className="cs-ell">{cur.title || UNTITLED}</span>
           <span className="dapp-mono-pill">⌘K</span>
-        </Btn>
+        </Button>
 
         <div className={ROW}>
           <span className={MUT} role="status">
             {loading ? 'Loading…' : busy === 'sync' ? 'Saving…' : dirty ? 'Unsaved' : 'Saved'}
           </span>
 
-          <div ref={shareWrapRef} className="pl-block">
-            <Btn
-              c={approval ? B_SM : B_GH}
-              aria-haspopup="dialog"
-              aria-expanded={popover === 'share'}
-              onClick={() => setPopover((p) => (p === 'share' ? null : 'share'))}
-            >
-              Share
-            </Btn>
-            {popover === 'share' ? (
-              <div className="pl-pop" role="dialog" aria-label="Client Approval Link">
-                <div className={BTW}>
-                  <strong className="dapp-row-label">Client Approval Link</strong>
-                  <StatusPill tone={approval ? 'green' : 'neutral'} dot>
-                    {approval ? 'SHA-256 Locked' : 'Draft'}
-                  </StatusPill>
-                </div>
-                {approval ? (
-                  <>
-                    <div className="dapp-code-well">{approval.url}</div>
-                    <span className="dapp-mono-pill" title={approval.hash ?? LOCK}>
-                      {approval.hash ? `${LOCK} · ${approval.hash.slice(0, 12)}` : LOCK}
-                    </span>
-                    <div className={ROW}>
-                      <CopyButton value={approval.url} label="Copy Link" copiedLabel="Copied" size="sm" />
-                      <a href={approval.path} target="_blank" rel="noopener noreferrer" className={B_SM}>
+          <Popover open={shareOpen} onOpenChange={setShareOpen}>
+            <PopoverTrigger asChild>
+              <Button variant={approval ? 'secondary' : 'ghost'} size="sm">
+                Share
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-[340px] max-w-[calc(100vw-2rem)] grid gap-3">
+              <div className={BTW}>
+                <strong className="dapp-row-label">Client Approval Link</strong>
+                <StatusPill tone={approval ? 'green' : 'neutral'} dot>
+                  {approval ? 'SHA-256 Locked' : 'Draft'}
+                </StatusPill>
+              </div>
+              {approval ? (
+                <>
+                  <div className="dapp-code-well">{approval.url}</div>
+                  <span className="dapp-mono-pill" title={approval.hash ?? LOCK}>
+                    {approval.hash ? `${LOCK} · ${approval.hash.slice(0, 12)}` : LOCK}
+                  </span>
+                  <div className={ROW}>
+                    <CopyButton value={approval.url} label="Copy Link" copiedLabel="Copied" size="sm" />
+                    <Button variant="secondary" size="sm" asChild>
+                      <a href={approval.path} target="_blank" rel="noopener noreferrer">
                         Open Review
                         <ExternalLinkIcon />
                       </a>
-                      <Btn c={B_GH} disabled={busy !== null} onClick={() => void handleApproval()}>
-                        {busy === 'review' ? 'Generating…' : 'Regenerate'}
-                      </Btn>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <p className={MUT}>
-                      Generate a read-only, no-login review link sealed with a SHA-256 Revision Lock.
-                    </p>
-                    <Btn c={B_PRI} disabled={busy !== null || loading} onClick={() => void handleApproval()}>
-                      {busy === 'review' ? 'Generating…' : 'Generate Client Approval Link'}
-                    </Btn>
-                  </>
-                )}
-              </div>
-            ) : null}
-          </div>
+                    </Button>
+                    <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => void handleApproval()}>
+                      {busy === 'review' ? 'Generating…' : 'Regenerate'}
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className={MUT}>
+                    Generate a read-only, no-login review link sealed with a SHA-256 Revision Lock.
+                  </p>
+                  <Button size="sm" disabled={busy !== null || loading} onClick={() => void handleApproval()}>
+                    {busy === 'review' ? 'Generating…' : 'Generate Client Approval Link'}
+                  </Button>
+                </>
+              )}
+            </PopoverContent>
+          </Popover>
 
-          <Btn
-            c={dirty ? B_PRI : B_GH}
+          <Button
+            variant={dirty ? 'default' : 'ghost'}
+            size="sm"
             disabled={busy !== null || loading}
             title="Save & Sync Script (⌘S)"
             onClick={() => void syncScript(false)}
           >
             {busy === 'sync' ? 'Saving…' : 'Save'}
-          </Btn>
+          </Button>
 
-          <div ref={menuWrapRef} className="pl-block">
-            <Btn
-              c={B_GH}
-              aria-label="Script options"
-              aria-haspopup="menu"
-              aria-expanded={popover === 'menu'}
-              onClick={() => setPopover((p) => (p === 'menu' ? null : 'menu'))}
-            >
-              <MoreHorizontalIcon />
-            </Btn>
-            {popover === 'menu' ? (
-              <div className="pl-pop sm" role="menu" aria-label="Script options">
-                <Btn c="pl-slash-item" role="menuitem" onClick={() => createBlankScript()}>
-                  <PlusIcon />
-                  New Script
-                </Btn>
-                <Btn
-                  c="pl-slash-item"
-                  role="menuitemcheckbox"
-                  aria-checked={fullWidth}
-                  onClick={() => { setFullWidth((w) => !w); setPopover(null) }}
-                >
-                  <span className="dapp-grow">Full width</span>
-                  {fullWidth ? <CheckIcon /> : null}
-                </Btn>
-                <Btn
-                  c="pl-slash-item"
-                  role="menuitemcheckbox"
-                  aria-checked={rawMode}
-                  onClick={toggleRawMode}
-                >
-                  <span className="dapp-grow">Raw Markdown view</span>
-                  {rawMode ? <CheckIcon /> : null}
-                </Btn>
-                <Btn c="pl-slash-item" role="menuitem" onClick={handleCopyMarkdown}>
-                  Copy Markdown
-                </Btn>
-                <Btn c="pl-slash-item" role="menuitem" onClick={() => createBlankScript(cur)}>
-                  Duplicate Script
-                </Btn>
-                <Btn
-                  c="pl-slash-item"
-                  role="menuitem"
-                  disabled={!dirty || busy !== null}
-                  onClick={handleDiscard}
-                >
-                  Discard edits
-                </Btn>
-              </div>
-            ) : null}
-          </div>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon-sm" aria-label="Script options">
+                <MoreHorizontalIcon />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => createBlankScript()}>
+                <PlusIcon />
+                New Script
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuCheckboxItem
+                checked={fullWidth}
+                onCheckedChange={(checked) => setFullWidth(Boolean(checked))}
+              >
+                Full width
+              </DropdownMenuCheckboxItem>
+              <DropdownMenuCheckboxItem checked={rawMode} onCheckedChange={() => toggleRawMode()}>
+                Raw Markdown view
+              </DropdownMenuCheckboxItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={handleCopyMarkdown}>Copy Markdown</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => createBlankScript(cur)}>Duplicate Script</DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="destructive"
+                disabled={!dirty || busy !== null}
+                onSelect={handleDiscard}
+              >
+                Discard edits
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </header>
 
@@ -853,67 +818,77 @@ function ScriptsStudioPage() {
         ) : (
           <>
             <div className="pl-hero">
-              <div ref={emojiWrapRef} className="pl-block">
-                {curIcon ? (
-                  <button
-                    type="button"
-                    className="pl-icon-btn"
-                    aria-label="Change Script icon"
-                    aria-haspopup="dialog"
-                    aria-expanded={popover === 'emoji'}
-                    onClick={() => setPopover((p) => (p === 'emoji' ? null : 'emoji'))}
-                  >
-                    {curIcon}
-                  </button>
-                ) : null}
-
-                <div className="pl-hover-bar">
-                  <Btn
-                    c={B_GH}
-                    aria-haspopup="dialog"
-                    onClick={() => setPopover((p) => (p === 'emoji' ? null : 'emoji'))}
-                  >
-                    {curIcon ? 'Change icon' : 'Add icon'}
-                  </Btn>
-                  <Btn c={B_GH} onClick={() => setFullWidth((w) => !w)}>
-                    {fullWidth ? 'Centered width' : 'Full width'}
-                  </Btn>
-                  <Btn c={B_GH} onClick={toggleRawMode}>
-                    {rawMode ? 'Rich editor' : 'Raw Markdown'}
-                  </Btn>
-                  {!rawMode ? (
-                    <>
-                      <Btn c={B_GH} onClick={() => plateRef.current?.insertHooksBlock()}>
-                        + A/B Hooks
-                      </Btn>
-                      <Btn c={B_GH} onClick={() => plateRef.current?.insertTitlesDb()}>
-                        + Click Promise
-                      </Btn>
-                    </>
+              <Popover open={emojiOpen} onOpenChange={setEmojiOpen}>
+                <div className="pl-block">
+                  {curIcon ? (
+                    <PopoverTrigger asChild>
+                      <button
+                        type="button"
+                        className="pl-icon-btn"
+                        aria-label="Change Script icon"
+                      >
+                        {curIcon}
+                      </button>
+                    </PopoverTrigger>
                   ) : null}
+
+                  <div className="pl-hover-bar">
+                    {curIcon ? (
+                      <Button variant="ghost" size="xs" onClick={() => setEmojiOpen((o) => !o)}>
+                        Change icon
+                      </Button>
+                    ) : (
+                      <PopoverTrigger asChild>
+                        <Button variant="ghost" size="xs">
+                          Add icon
+                        </Button>
+                      </PopoverTrigger>
+                    )}
+                    <Button variant="ghost" size="xs" onClick={() => setFullWidth((w) => !w)}>
+                      {fullWidth ? 'Centered width' : 'Full width'}
+                    </Button>
+                    <Button variant="ghost" size="xs" onClick={toggleRawMode}>
+                      {rawMode ? 'Rich editor' : 'Raw Markdown'}
+                    </Button>
+                    {!rawMode ? (
+                      <>
+                        <Button variant="ghost" size="xs" onClick={() => plateRef.current?.insertHooksBlock()}>
+                          + A/B Hooks
+                        </Button>
+                        <Button variant="ghost" size="xs" onClick={() => plateRef.current?.insertTitlesDb()}>
+                          + Click Promise
+                        </Button>
+                      </>
+                    ) : null}
+                  </div>
                 </div>
 
-                {popover === 'emoji' ? (
-                  <div className="pl-emoji-pop" role="dialog" aria-label="Choose Script icon">
+                <PopoverContent align="start" className="w-60 p-2" aria-label="Choose Script icon">
+                  <div className="grid grid-cols-5 gap-1">
                     {EMOJIS.map((em) => (
-                      <button
+                      <Button
                         key={em}
-                        type="button"
-                        className="pl-tb-btn"
+                        variant="ghost"
+                        size="icon-sm"
                         aria-label={`Select ${em} icon`}
                         onClick={() => setScriptIcon(em)}
                       >
                         {em}
-                      </button>
+                      </Button>
                     ))}
                     {curIcon ? (
-                      <Btn c={`${B_GH} pl-emoji-rm`} onClick={() => setScriptIcon(null)}>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        className="col-span-5 mt-1"
+                        onClick={() => setScriptIcon(null)}
+                      >
                         Remove
-                      </Btn>
+                      </Button>
                     ) : null}
                   </div>
-                ) : null}
-              </div>
+                </PopoverContent>
+              </Popover>
 
               <textarea
                 ref={titleRef}
@@ -938,11 +913,11 @@ function ScriptsStudioPage() {
               <div className="pl-prop">
                 <label htmlFor="script-project" className="pl-prop-k">Project</label>
                 <div className="pl-prop-v">
-                  <Txt
+                  <InlineInput
                     id="script-project"
                     list="dante-studio-projects"
                     placeholder="Add Project…"
-                    c="pl-inline-inp dapp-grow"
+                    className="pl-inline-inp dapp-grow"
                     value={cur.project}
                     onVal={(project) => update({ project })}
                   />
@@ -955,12 +930,12 @@ function ScriptsStudioPage() {
               <div className="pl-prop">
                 <label htmlFor="script-wpm" className="pl-prop-k">Target Pace</label>
                 <div className="pl-prop-v">
-                  <Txt
+                  <InlineInput
                     id="script-wpm"
                     type="number"
                     min={80}
                     max={240}
-                    c={`pl-inline-inp dapp-w-xs ${TAB}`}
+                    className={`pl-inline-inp dapp-w-xs ${TAB}`}
                     value={cur.targetWpm || ''}
                     onVal={(v) => update({ targetWpm: v === '' ? 0 : Number(v) })}
                     onBlur={() => update({ targetWpm: clampWpm(cur.targetWpm) })}
@@ -983,23 +958,23 @@ function ScriptsStudioPage() {
               <div className="pl-prop">
                 <span className="pl-prop-k">Revision Lock</span>
                 <div className="pl-prop-v">
-                  <Btn c={B_GH} aria-haspopup="dialog" onClick={() => setPopover('share')}>
+                  <Button variant="ghost" size="xs" onClick={() => setShareOpen(true)}>
                     <StatusPill tone={approval ? 'green' : 'neutral'} dot>
                       {approval ? 'SHA-256 Locked' : 'Draft'}
                     </StatusPill>
-                  </Btn>
+                  </Button>
                 </div>
               </div>
             </div>
 
             {rawMode ? (
-              <textarea
+              <Textarea
                 ref={rawRef}
                 id="script-body"
                 rows={16}
                 aria-label="Raw Markdown Script Body"
                 placeholder="Write Markdown and [STAGE CUES]…"
-                className="dapp-textarea mono"
+                className="font-mono min-h-96"
                 value={cur.body}
                 onChange={(e) => update({ body: e.target.value })}
               />
@@ -1024,92 +999,95 @@ function ScriptsStudioPage() {
         )}
       </div>
 
-      {popover === 'cmdk' ? (
-        <div
-          className="pl-cmdk-bd"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Quick Script Switcher"
-          onPointerDown={(e) => {
-            if (e.target === e.currentTarget) setPopover(null)
-          }}
-        >
-          <div className="pl-cmdk">
-            <div className="dapp-flex dapp-gap-2">
-              <SearchIcon className={MUT} />
-              <Txt
-                type="search"
-                autoFocus
-                aria-label="Search Scripts"
-                placeholder="Search Scripts or Projects…"
-                c={`${INP} dapp-grow`}
-                value={cmdQuery}
-                onVal={(v) => {
-                  setCmdQuery(v)
-                  setCmdIdx(0)
-                }}
-                onKeyDown={handleCmdKeyDown}
-              />
-              <Btn onClick={() => createBlankScript()}>
-                <PlusIcon />
-                New Script
-              </Btn>
-            </div>
+      <Dialog open={cmdkOpen} onOpenChange={setCmdkOpen}>
+        <DialogContent className="w-[min(560px,calc(100vw-2rem))] gap-3 p-5">
+          <DialogHeader>
+            <DialogTitle>Quick Script Switcher</DialogTitle>
+          </DialogHeader>
 
-            {projects.length > 0 ? (
-              <div className="dapp-wrap dapp-gap-2">
-                {['All', ...projects].map((p) => (
-                  <Btn
-                    key={p}
-                    aria-pressed={activeCmdProj === p}
-                    c={activeCmdProj === p ? B_PRI : B_SM}
-                    onClick={() => {
-                      setCmdProj(p)
-                      setCmdIdx(0)
-                    }}
-                  >
-                    {p}
-                  </Btn>
-                ))}
-              </div>
-            ) : null}
-
-            <div className="cs-sl">
-              {!cmdScripts.length ? (
-                <div className="dapp-callout">
-                  <strong>No matching Scripts</strong>
-                  <Btn onClick={() => { setCmdQuery(''); setCmdProj('All'); setCmdIdx(0) }}>
-                    Reset filters
-                  </Btn>
-                </div>
-              ) : (
-                cmdScripts.map((s, idx) => {
-                  const on = s.id === cur.id
-                  const focused = idx === safeCmdIdx
-                  const w = wordsOf(s.body)
-                  return (
-                    <Btn
-                      key={s.id}
-                      aria-current={on ? 'true' : undefined}
-                      c={`dapp-list-item${on || focused ? ' is-active' : ''}`}
-                      onMouseEnter={() => setCmdIdx(idx)}
-                      onClick={() => selectScript(s.id)}
-                    >
-                      <span className="dapp-row-label cs-ell">
-                        {icons[s.id] ? `${icons[s.id]} ` : ''}
-                        {s.title || UNTITLED}
-                      </span>
-                      <span className={`${MUT} ${TAB} cs-ell`}>
-                        {s.project || 'General'} · {w} words · {formatDuration(w, clampWpm(s.targetWpm))}
-                      </span>
-                    </Btn>
-                  )
-                })
-              )}
-            </div>
+          <div className="flex items-center gap-2">
+            <SearchIcon className={`${MUT} shrink-0`} />
+            <Input
+              type="search"
+              autoFocus
+              aria-label="Search Scripts"
+              placeholder="Search Scripts or Projects…"
+              value={cmdQuery}
+              onChange={(e) => {
+                setCmdQuery(e.target.value)
+                setCmdIdx(0)
+              }}
+              onKeyDown={handleCmdKeyDown}
+            />
+            <Button variant="secondary" size="sm" onClick={() => createBlankScript()}>
+              <PlusIcon />
+              New Script
+            </Button>
           </div>
-        </div>
-      ) : null}
+
+          {projects.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {['All', ...projects].map((p) => (
+                <Button
+                  key={p}
+                  variant={activeCmdProj === p ? 'default' : 'secondary'}
+                  size="xs"
+                  aria-pressed={activeCmdProj === p}
+                  onClick={() => {
+                    setCmdProj(p)
+                    setCmdIdx(0)
+                  }}
+                >
+                  {p}
+                </Button>
+              ))}
+            </div>
+          ) : null}
+
+          <div className="cs-sl max-h-72 overflow-y-auto">
+            {!cmdScripts.length ? (
+              <div className="dapp-callout">
+                <strong>No matching Scripts</strong>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  onClick={() => {
+                    setCmdQuery('')
+                    setCmdProj('All')
+                    setCmdIdx(0)
+                  }}
+                >
+                  Reset filters
+                </Button>
+              </div>
+            ) : (
+              cmdScripts.map((s, idx) => {
+                const on = s.id === cur.id
+                const focused = idx === safeCmdIdx
+                const w = wordsOf(s.body)
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    aria-current={on ? 'true' : undefined}
+                    className={`dapp-list-item${on || focused ? ' is-active' : ''}`}
+                    onMouseEnter={() => setCmdIdx(idx)}
+                    onClick={() => selectScript(s.id)}
+                  >
+                    <span className="dapp-row-label cs-ell">
+                      {icons[s.id] ? `${icons[s.id]} ` : ''}
+                      {s.title || UNTITLED}
+                    </span>
+                    <span className={`${MUT} ${TAB} cs-ell`}>
+                      {s.project || 'General'} · {w} words · {formatDuration(w, clampWpm(s.targetWpm))}
+                    </span>
+                  </button>
+                )
+              })
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

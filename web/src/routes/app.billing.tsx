@@ -1,5 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
+import { Alert, Badge, Button, Card } from '@/components/ui'
 import {
   asObj,
   bool,
@@ -298,23 +299,23 @@ function BillingAndQuotaPage() {
       />
 
       {cycle === 'monthly' && !dismissed ? (
-        <div role="status" className="dapp-savings-strip">
+        <Alert variant="success" role="status">
           <div className="dapp-flex dapp-gap-2 dapp-grow">
             <SparklesIcon width={15} height={15} />
             <span><strong>Save 20% with annual billing</strong> · {b.annualReminderDays}-day advance email reminder before every renewal</span>
           </div>
           <div className="dapp-flex dapp-gap-2">
-            <button type="button" className="dapp-btn dapp-btn-secondary dapp-btn-sm" onClick={() => setCycle('annual')}>Switch to Annual</button>
-            <button type="button" className="cs-is cs-g" aria-label="Dismiss annual billing banner" onClick={() => setDismissed(true)}><CloseIcon /></button>
+            <Button variant="secondary" size="sm" onClick={() => setCycle('annual')}>Switch to Annual</Button>
+            <Button variant="ghost" size="icon-sm" aria-label="Dismiss annual billing banner" onClick={() => setDismissed(true)}><CloseIcon /></Button>
           </div>
-        </div>
+        </Alert>
       ) : null}
 
       {msg ? <NoticeBanner tone={receipt ? 'success' : tone}>{msg}{receipt ? ` (Receipt: ${receipt})` : ''}</NoticeBanner> : null}
 
       <SectionBlock
         title={`Real-Time Monthly AI Quota Ledger (${b.billingPeriod})`}
-        actions={<span className="dapp-mono-pill dapp-gap-2 tabular"><ClockIcon width={13} height={13} /><span>Resets {nextUtcReset(b.billingPeriod)}</span></span>}
+        actions={<Badge variant="secondary" className="font-mono tabular"><ClockIcon width={13} height={13} /><span>Resets {nextUtcReset(b.billingPeriod)}</span></Badge>}
       >
         <SettingsGroup>
           {loading ? <SectionRow layout="stacked"><SkeletonRows rows={3} /></SectionRow> : (
@@ -352,11 +353,11 @@ function BillingAndQuotaPage() {
             const isRec = !loading && !isCurrent && id === recTier
             const caption = cycle === 'annual' && yrCap ? yrCap : id === 'free' ? 'Free forever · local-first' : 'billed monthly'
             return (
-              <article key={id} className={`dapp-plan-card${isCurrent ? ' dapp-tier-current' : isRec ? ' dapp-tier-rec' : ''}`}>
+              <Card key={id} className={`justify-between gap-5 p-5${isCurrent ? ' dapp-tier-current' : isRec ? ' dapp-tier-rec' : ''}`}>
                 <div className="dapp-stack-sm">
                   <div className="dapp-row-between">
                     <span className="dapp-row-label">{name}</span>
-                    {isCurrent ? <StatusPill tone="neutral">Current Plan</StatusPill> : isRec ? <StatusPill tone="blue">Recommended</StatusPill> : null}
+                    {isCurrent ? <Badge variant="secondary">Current Plan</Badge> : isRec ? <Badge variant="info">Recommended</Badge> : null}
                   </div>
                   <div>
                     <div className="dapp-stat-value">{cycle === 'annual' ? yr : mo}</div>
@@ -369,16 +370,16 @@ function BillingAndQuotaPage() {
                   </div>
                 </div>
                 {!isCurrent && id !== 'free' ? (
-                  <button
-                    type="button"
-                    className={`dapp-btn dapp-btn-block ${isRec ? 'dapp-btn-primary' : 'dapp-btn-secondary'}`}
+                  <Button
+                    variant={isRec ? 'default' : 'secondary'}
+                    className="w-full"
                     disabled={loading || busy}
                     onClick={() => openStripe('checkout', id)}
                   >
                     {RANK[id] > RANK[b.tier] ? `Upgrade to ${name}` : `Switch to ${name}`}
-                  </button>
+                  </Button>
                 ) : null}
-              </article>
+              </Card>
             )
           })}
         </div>
@@ -390,7 +391,7 @@ function BillingAndQuotaPage() {
         actions={!loading ? (
           <>
             <StatusPill tone={statusTone} dot={statusDot}>{statusLabel}</StatusPill>
-            {renewalText ? <span className="dapp-mono-pill tabular">{b.status === 'canceled_at_period_end' ? `Access until ${renewalText}` : `Next billing ${renewalText}`}</span> : null}
+            {renewalText ? <Badge variant="secondary" className="font-mono tabular">{b.status === 'canceled_at_period_end' ? `Access until ${renewalText}` : `Next billing ${renewalText}`}</Badge> : null}
           </>
         ) : null}
       >
@@ -398,9 +399,9 @@ function BillingAndQuotaPage() {
           {loading ? <SectionRow layout="stacked"><SkeletonRows rows={3} /></SectionRow> : (
             <>
               <SectionRow layout="inline" label="Billing Portal & Invoices" description="Download invoices, update payment methods, or review statements in Stripe.">
-                <button type="button" className="dapp-btn dapp-btn-primary" disabled={busy} onClick={() => openStripe('portal')}>
+                <Button disabled={busy} onClick={() => openStripe('portal')}>
                   <span>Manage Billing &amp; Invoices</span><ExternalLinkIcon />
-                </button>
+                </Button>
               </SectionRow>
               <SectionRow
                 layout="inline"
@@ -414,14 +415,14 @@ function BillingAndQuotaPage() {
                 }
                 description="Self-serve refund for any renewal charge within the last 14 days."
               >
-                <button type="button" className="dapp-btn dapp-btn-secondary" disabled={busy} onClick={handleRefund}>
+                <Button variant="secondary" disabled={busy} onClick={handleRefund}>
                   1-Click Self-Serve 14-Day Refund
-                </button>
+                </Button>
               </SectionRow>
               <SectionRow layout="inline" label="Instant Cancellation" description="Cancel in 1 click while keeping full access through period end.">
-                <button type="button" className="dapp-btn dapp-btn-danger" disabled={busy || b.status === 'canceled_at_period_end' || b.status === 'canceled'} onClick={() => setCancelOpen(true)}>
+                <Button variant="destructive-outline" disabled={busy || b.status === 'canceled_at_period_end' || b.status === 'canceled'} onClick={() => setCancelOpen(true)}>
                   {b.status === 'canceled' ? 'Subscription Canceled' : b.status === 'canceled_at_period_end' ? 'Cancellation Scheduled' : '1-Click Cancel Subscription'}
-                </button>
+                </Button>
               </SectionRow>
             </>
           )}

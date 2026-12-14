@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { type CSSProperties, type FormEvent, useCallback, useEffect, useRef, useState } from 'react'
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react'
+import { Alert, Badge, Button, Card, Input, Label, Textarea } from '@/components/ui'
 import { asObj, bool, extractErrorMessage, num, str } from '../components/app/apiClient'
-import { appUi } from '../components/studioAppContext'
 
 interface StagedEditSnapshot {
   id: string
@@ -50,28 +50,18 @@ export function parseDirectorSnapshot(payload: unknown): DirectorSnapshot | null
   }
 }
 
-const TRANSPORT: ReadonlyArray<[string, string, Record<string, unknown>, string]> = [
-  ['Start Prompter / Resume', 'btn btn-ink', { type: 'resume' }, 'Prompter resumed.'],
-  ['Stop Prompter / Pause', 'btn btn-raised', { type: 'pause' }, 'Prompter paused.'],
-  ['Rewind Sentence', 'btn btn-raised', { type: 'rewindSentence' }, 'Rewound one sentence.'],
-  ['Speed −0.5', 'btn btn-muted', { type: 'adjustSpeed', delta: -0.5 }, 'Speed −0.5 wps.'],
-  ['Speed +0.5', 'btn btn-muted', { type: 'adjustSpeed', delta: 0.5 }, 'Speed +0.5 wps.'],
+const TRANSPORT: ReadonlyArray<[string, 'default' | 'secondary' | 'ghost', Record<string, unknown>, string]> = [
+  ['Start Prompter / Resume', 'default', { type: 'resume' }, 'Prompter resumed.'],
+  ['Stop Prompter / Pause', 'secondary', { type: 'pause' }, 'Prompter paused.'],
+  ['Rewind Sentence', 'secondary', { type: 'rewindSentence' }, 'Rewound one sentence.'],
+  ['Speed −0.5', 'ghost', { type: 'adjustSpeed', delta: -0.5 }, 'Speed −0.5 wps.'],
+  ['Speed +0.5', 'ghost', { type: 'adjustSpeed', delta: 0.5 }, 'Speed +0.5 wps.'],
 ]
 
-const MARKERS: ReadonlyArray<[string, string, string]> = [
-  ['Mark Good Take', 'Good Take', 'btn btn-ink'],
-  ['Mark Retake', 'Retake', 'btn btn-raised'],
+const MARKERS: ReadonlyArray<[string, string, 'default' | 'secondary']> = [
+  ['Mark Good Take', 'Good Take', 'default'],
+  ['Mark Retake', 'Retake', 'secondary'],
 ]
-
-const S: Record<string, CSSProperties> = {
-  pair: { maxWidth: 460, margin: '48px auto 72px', padding: '0 20px' },
-  page: { maxWidth: 1020, margin: '32px auto 64px', padding: '0 20px' },
-  h1: { fontSize: 'var(--text-xl)', marginTop: 4 },
-  h2: { fontSize: 'var(--text-lg)' },
-  xs: { fontSize: 'var(--text-xs)' },
-  g: { display: 'grid', gap: 10 },
-  trk: { height: 8, borderRadius: 'var(--radius-pill)', background: 'var(--fill-hover)', overflow: 'hidden' },
-}
 
 export const Route = createFileRoute('/director/$roomId')({
   head: () => ({
@@ -187,105 +177,105 @@ function RemoteDirectorConsolePage() {
 
   if (!token) {
     return (
-      <section style={S.pair}>
-        <div style={appUi.card}>
-          <p className="eyebrow" style={{ margin: 0 }}>Dante Remote Director Console</p>
-          <h1 style={S.h1}>Pair With Room {roomId}</h1>
-          <p className="text-secondary">Enter the 6-digit PIN shown on the host Mac or iOS Studio Remote (max 5 producers).</p>
-          <form onSubmit={handlePinAuth} style={S.g}>
-            <div style={appUi.field}>
-              <label htmlFor="director-name" style={appUi.label}>Producer Label</label>
-              <input id="director-name" type="text" maxLength={48} style={appUi.input} value={producerName} onChange={(e) => setProducerName(e.target.value)} />
+      <section className="mx-auto my-12 max-w-[460px] px-5">
+        <Card>
+          <p className="text-sm text-muted-foreground">Dante Remote Director Console</p>
+          <h1 className="text-2xl font-medium tracking-[-0.025em]">Pair With Room {roomId}</h1>
+          <p className="text-sm text-muted-foreground">Enter the 6-digit PIN shown on the host Mac or iOS Studio Remote (max 5 producers).</p>
+          <form onSubmit={handlePinAuth} className="grid gap-3.5">
+            <div className="grid gap-1.5">
+              <Label htmlFor="director-name">Producer Label</Label>
+              <Input id="director-name" type="text" maxLength={48} value={producerName} onChange={(e) => setProducerName(e.target.value)} />
             </div>
-            <div style={appUi.field}>
-              <label htmlFor="director-pin" style={appUi.label}>6-Digit Pairing PIN</label>
-              <input id="director-pin" type="text" inputMode="numeric" maxLength={6} required placeholder="000000" className="mono" style={{ ...appUi.input, letterSpacing: '0.2em', fontSize: 'var(--text-lg)' }} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))} />
+            <div className="grid gap-1.5">
+              <Label htmlFor="director-pin">6-Digit Pairing PIN</Label>
+              <Input id="director-pin" type="text" inputMode="numeric" maxLength={6} required placeholder="000000" className="font-mono tracking-[0.2em] text-base" value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))} />
             </div>
-            <button type="submit" className="btn btn-ink btn-block" style={{ height: 38 }} disabled={busy}>Pair Director Console</button>
+            <Button type="submit" size="lg" className="w-full" disabled={busy}>Pair Director Console</Button>
           </form>
-          {errorMsg && <p role="alert" style={appUi.errorBanner}>{errorMsg}</p>}
-        </div>
+          {errorMsg ? <Alert variant="destructive">{errorMsg}</Alert> : null}
+        </Card>
       </section>
     )
   }
 
   return (
-    <section style={S.page}>
-      <div style={appUi.stack}>
-        <header style={appUi.card}>
-          <div style={appUi.rowBetween}>
-            <div>
-              <p className="eyebrow" style={{ margin: 0 }}>Live Remote Director Console · Room {roomId}</p>
-              <h1 style={S.h1}>{str(bc, 'scriptTitle') ?? 'Active Prompter Script'}</h1>
+    <section className="mx-auto my-8 max-w-[1020px] px-5">
+      <div className="grid gap-6">
+        <Card>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="grid gap-1">
+              <p className="text-sm text-muted-foreground">Live Remote Director Console · Room {roomId}</p>
+              <h1 className="text-2xl font-medium tracking-[-0.025em]">{str(bc, 'scriptTitle') ?? 'Active Prompter Script'}</h1>
             </div>
-            <div style={appUi.row}>
-              <span className={snapshot?.hostConnected ? 'badge badge-green' : 'badge'}>{snapshot?.hostConnected ? 'Host Connected' : 'Waiting for Host'}</span>
-              <span className="badge tabular">{snapshot?.authenticatedProducers ?? 1} / 5 Producers</span>
-              <span className="badge">{str(bc, 'trackingMode') ?? 'Smart Follow'}</span>
-            </div>
-          </div>
-
-          <div style={{ display: 'grid', gap: 6 }}>
-            <div style={appUi.rowBetween}>
-              <span className="text-secondary" style={S.xs}>Live Prompter Progress ({bc?.isPlaying ?? bc?.isRunning ? 'Prompter Running' : 'Paused'})</span>
-              <span className="mono tabular" style={S.xs}>{pct}%</span>
-            </div>
-            <div role="progressbar" aria-label="Live prompter reading progress" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} style={S.trk}>
-              <div style={{ width: `${pct}%`, height: '100%', background: 'var(--accent)' }} />
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant={snapshot?.hostConnected ? 'success' : 'secondary'}>{snapshot?.hostConnected ? 'Host Connected' : 'Waiting for Host'}</Badge>
+              <Badge variant="secondary" className="tabular-nums">{snapshot?.authenticatedProducers ?? 1} / 5 Producers</Badge>
+              <Badge variant="secondary">{str(bc, 'trackingMode') ?? 'Smart Follow'}</Badge>
             </div>
           </div>
 
-          <div style={appUi.row}>
-            {TRANSPORT.map(([label, cls, cmd, ok]) => (
-              <button key={label} type="button" className={cls} disabled={busy} onClick={() => void sendCmd(cmd, ok)}>{label}</button>
+          <div className="grid gap-1.5">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>Live Prompter Progress ({bc?.isPlaying ?? bc?.isRunning ? 'Prompter Running' : 'Paused'})</span>
+              <span className="font-mono tabular-nums">{pct}%</span>
+            </div>
+            <div role="progressbar" aria-label="Live prompter reading progress" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} className="h-2 overflow-hidden rounded-full bg-secondary">
+              <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${pct}%` }} />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {TRANSPORT.map(([label, variant, cmd, ok]) => (
+              <Button key={label} variant={variant} size="sm" disabled={busy} onClick={() => void sendCmd(cmd, ok)}>{label}</Button>
             ))}
           </div>
-          {statusMsg && <p role="status" style={appUi.statusBanner}>{statusMsg}</p>}
-          {errorMsg && <p role="alert" style={appUi.errorBanner}>{errorMsg}</p>}
-        </header>
+          {statusMsg ? <Alert role="status">{statusMsg}</Alert> : null}
+          {errorMsg ? <Alert variant="destructive">{errorMsg}</Alert> : null}
+        </Card>
 
-        <section style={appUi.card}>
-          <h2 style={S.h2}>Good Take &amp; Retake Markers</h2>
-          <p className="text-secondary">Drop rational-timecode Take markers for Zero-Drift Editor Handoff.</p>
-          <div style={appUi.row}>
-            {MARKERS.map(([btn, label, cls]) => (
-              <button key={label} type="button" className={cls} disabled={busy} onClick={() => void sendCmd({ type: 'dropMarker', label }, `Dropped ${label} marker.`)}>{btn}</button>
+        <Card>
+          <h2 className="text-lg font-medium tracking-[-0.018em]">Good Take &amp; Retake Markers</h2>
+          <p className="text-sm text-muted-foreground">Drop rational-timecode Take markers for Zero-Drift Editor Handoff.</p>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {MARKERS.map(([btn, label, variant]) => (
+              <Button key={label} variant={variant} size="sm" disabled={busy} onClick={() => void sendCmd({ type: 'dropMarker', label }, `Dropped ${label} marker.`)}>{btn}</Button>
             ))}
-            <input type="text" maxLength={80} placeholder="Custom marker note…" aria-label="Custom Take marker label" style={{ ...appUi.input, flex: 1, minWidth: 180 }} value={customMarker} onChange={(e) => setCustomMarker(e.target.value)} />
-            <button type="button" className="btn btn-muted" disabled={busy || !customMarker.trim()} onClick={async () => { const m = customMarker.trim(); if (await sendCmd({ type: 'dropMarker', label: m }, `Dropped marker "${m}".`)) setCustomMarker('') }}>Drop Marker</button>
+            <Input type="text" maxLength={80} placeholder="Custom marker note…" aria-label="Custom Take marker label" className="flex-1 min-w-[180px]" value={customMarker} onChange={(e) => setCustomMarker(e.target.value)} />
+            <Button variant="secondary" size="sm" disabled={busy || !customMarker.trim()} onClick={async () => { const m = customMarker.trim(); if (await sendCmd({ type: 'dropMarker', label: m }, `Dropped marker "${m}".`)) setCustomMarker('') }}>Drop Marker</Button>
           </div>
-        </section>
+        </Card>
 
-        <div className="grid grid-2">
-          <section style={appUi.card}>
-            <h2 style={S.h2}>Staged Non-Jumpy Script Edit</h2>
-            <p className="text-secondary">Queue updated Script lines without jumping talent&apos;s reading line.</p>
+        <div className="grid gap-5 md:grid-cols-2">
+          <Card>
+            <h2 className="text-lg font-medium tracking-[-0.018em]">Staged Non-Jumpy Script Edit</h2>
+            <p className="text-sm text-muted-foreground">Queue updated Script lines without jumping talent&apos;s reading line.</p>
             {snapshot?.pendingStagedEdit && (
-              <div className="well" style={S.g}>
-                <div style={appUi.rowBetween}>
-                  <strong>Pending Edit · {snapshot.pendingStagedEdit.authorLabel}</strong>
-                  <span className="badge">Awaiting host approval</span>
+              <div className="grid gap-2 rounded-xl bg-secondary p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <strong className="text-sm font-medium">Pending Edit · {snapshot.pendingStagedEdit.authorLabel}</strong>
+                  <Badge variant="secondary">Awaiting host approval</Badge>
                 </div>
-                <pre style={{ whiteSpace: 'pre-wrap', ...S.xs }}>{snapshot.pendingStagedEdit.text}</pre>
+                <pre className="whitespace-pre-wrap text-xs text-muted-foreground">{snapshot.pendingStagedEdit.text}</pre>
               </div>
             )}
-            <form onSubmit={async (e) => { e.preventDefault(); if (stagedText.trim() && await sendCmd({ type: 'stageTextUpdate', text: stagedText, label: producerName.trim() || 'Remote Producer' }, 'Staged edit queued.')) setStagedText('') }} style={S.g}>
-              <textarea rows={6} required placeholder="Paste revised upcoming lines or full Script update…" aria-label="Staged Script edit text" style={appUi.textarea} value={stagedText} onChange={(e) => setStagedText(e.target.value)} />
-              <button type="submit" className="btn btn-ink" disabled={busy}>Stage Non-Jumpy Script Edit</button>
+            <form onSubmit={async (e) => { e.preventDefault(); if (stagedText.trim() && await sendCmd({ type: 'stageTextUpdate', text: stagedText, label: producerName.trim() || 'Remote Producer' }, 'Staged edit queued.')) setStagedText('') }} className="grid gap-3">
+              <Textarea rows={6} required placeholder="Paste revised upcoming lines or full Script update…" aria-label="Staged Script edit text" value={stagedText} onChange={(e) => setStagedText(e.target.value)} />
+              <Button type="submit" disabled={busy}>Stage Non-Jumpy Script Edit</Button>
             </form>
-          </section>
+          </Card>
 
-          <section style={appUi.card}>
-            <div style={appUi.rowBetween}>
-              <h2 style={S.h2}>IFB Earpiece Producer Cue</h2>
-              <span className="badge tabular">{cueBytes} / 200 bytes</span>
+          <Card>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-lg font-medium tracking-[-0.018em]">IFB Earpiece Producer Cue</h2>
+              <Badge variant="secondary" className="tabular-nums">{cueBytes} / 200 bytes</Badge>
             </div>
-            <p className="text-secondary">Spoken quietly into talent&apos;s IFB earpiece (max 120 chars, 1 cue per 5s).</p>
-            <form onSubmit={async (e) => { e.preventDefault(); if (ifbCue.trim() && await sendCmd({ type: 'speakProducerCue', text: ifbCue.trim() }, 'IFB earpiece cue sent.')) setIfbCue('') }} style={S.g}>
-              <textarea rows={4} maxLength={120} required placeholder="e.g. Slow down slightly on the pricing slide" aria-label="IFB earpiece producer cue" style={appUi.textarea} value={ifbCue} onChange={(e) => setIfbCue(e.target.value)} />
-              <button type="submit" className="btn btn-ink" disabled={busy || cueBytes > 200}>Send IFB Earpiece Cue</button>
+            <p className="text-sm text-muted-foreground">Spoken quietly into talent&apos;s IFB earpiece (max 120 chars, 1 cue per 5s).</p>
+            <form onSubmit={async (e) => { e.preventDefault(); if (ifbCue.trim() && await sendCmd({ type: 'speakProducerCue', text: ifbCue.trim() }, 'IFB earpiece cue sent.')) setIfbCue('') }} className="grid gap-3">
+              <Textarea rows={4} maxLength={120} required placeholder="e.g. Slow down slightly on the pricing slide" aria-label="IFB earpiece producer cue" value={ifbCue} onChange={(e) => setIfbCue(e.target.value)} />
+              <Button type="submit" disabled={busy || cueBytes > 200}>Send IFB Earpiece Cue</Button>
             </form>
-          </section>
+          </Card>
         </div>
       </div>
     </section>

@@ -1,5 +1,6 @@
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
+import { Button, Input } from '@/components/ui'
 import {
   arr,
   asObj,
@@ -163,10 +164,12 @@ function StudioOverviewPage() {
           </StatusPill>
         }
         actions={
-          <Link to="/app/studio" className="dapp-btn dapp-btn-primary">
-            <ScriptsIcon />
-            <span>Write &amp; Sync Script</span>
-          </Link>
+          <Button asChild>
+            <Link to="/app/studio">
+              <ScriptsIcon />
+              <span>Write &amp; Sync Script</span>
+            </Link>
+          </Button>
         }
       />
 
@@ -176,9 +179,9 @@ function StudioOverviewPage() {
           value={summary.scriptCount}
           meta="Synced to Mac & iOS Studio Remote"
           action={
-            <Link to="/app/studio" className="dapp-btn dapp-btn-secondary dapp-btn-sm">
-              Open Scripts Studio
-            </Link>
+            <Button variant="secondary" size="sm" asChild>
+              <Link to="/app/studio">Open Scripts Studio</Link>
+            </Button>
           }
         />
         <StatCard
@@ -186,9 +189,9 @@ function StudioOverviewPage() {
           value={summary.pendingApprovals}
           meta="Client review & sign-off links"
           action={
-            <Link to="/app/studio" className="dapp-btn dapp-btn-secondary dapp-btn-sm">
-              Manage Client Links
-            </Link>
+            <Button variant="secondary" size="sm" asChild>
+              <Link to="/app/studio">Manage Client Links</Link>
+            </Button>
           }
         />
         <StatCard
@@ -201,9 +204,9 @@ function StudioOverviewPage() {
           value={`${summary.aiGenerateUsed}/${summary.aiGenerateLimit}`}
           meta={`text runs · ${summary.aiImageUsed}/${summary.aiImageLimit} img`}
           action={
-            <Link to="/app/billing" className="dapp-btn dapp-btn-secondary dapp-btn-sm">
-              Billing &amp; AI Quotas
-            </Link>
+            <Button variant="secondary" size="sm" asChild>
+              <Link to="/app/billing">Billing &amp; AI Quotas</Link>
+            </Button>
           }
         />
       </div>
@@ -233,30 +236,26 @@ function StudioOverviewPage() {
                       <strong>{room.roomId}</strong>
                       {room.scriptTitle ? ` · ${room.scriptTitle}` : ''}
                     </span>
-                    <Link
-                      to="/director/$roomId"
-                      params={{ roomId: room.roomId }}
-                      className="dapp-btn dapp-btn-primary dapp-btn-sm"
-                    >
-                      Open Director Console
-                    </Link>
+                    <Button size="sm" asChild>
+                      <Link to="/director/$roomId" params={{ roomId: room.roomId }}>
+                        Open Director Console
+                      </Link>
+                    </Button>
                   </div>
                 </div>
               ))}
             </div>
           ) : null}
           <form onSubmit={openDirectorRoom} className="dapp-row">
-            <input
+            <Input
               type="text"
               placeholder="Room ID (e.g. room_a9f2c1)"
               aria-label="Director Console room ID"
-              className="dapp-input mono dapp-grow"
+              className="font-mono flex-1 min-w-[180px]"
               value={directorRoomInput}
               onChange={(e) => setDirectorRoomInput(e.target.value)}
             />
-            <button type="submit" className="dapp-btn dapp-btn-primary">
-              Launch Console
-            </button>
+            <Button type="submit">Launch Console</Button>
           </form>
         </SurfaceCard>
 
@@ -269,17 +268,15 @@ function StudioOverviewPage() {
             Open an Editor Handoff token to download rational-timebase FCPXML, EDL, Premiere CSV, SRT, and VTT files.
           </p>
           <form onSubmit={openHandoffPack} className="dapp-row">
-            <input
+            <Input
               type="text"
               placeholder="Handoff token"
               aria-label="Editor handoff token"
-              className="dapp-input mono dapp-grow"
+              className="font-mono flex-1 min-w-[180px]"
               value={handoffTokenInput}
               onChange={(e) => setHandoffTokenInput(e.target.value)}
             />
-            <button type="submit" className="dapp-btn dapp-btn-secondary">
-              Open Pack
-            </button>
+            <Button type="submit" variant="secondary">Open Pack</Button>
           </form>
         </SurfaceCard>
       </div>
@@ -294,36 +291,36 @@ function StudioOverviewPage() {
             label="Enterprise SSO, SCIM & Brand Kits"
             description="Configure SAML 2.0 / OIDC identity providers, teams, scoped API keys, and channel pronunciations."
           >
-            <Link to="/app/org" className="dapp-btn dapp-btn-secondary dapp-btn-sm">
-              Open Organization
-            </Link>
+            <Button variant="secondary" size="sm" asChild>
+              <Link to="/app/org">Open Organization</Link>
+            </Button>
           </SectionRow>
           <SectionRow
             layout="inline"
             label="Approve Mac / iOS Device Code"
             description="Authorize a 6-character RFC 8628 sign-in code displayed on Dante macOS or iOS Studio Remote."
           >
-            <Link to="/app/security" hash="device-auth" className="dapp-btn dapp-btn-secondary dapp-btn-sm">
-              Approve Device Code
-            </Link>
+            <Button variant="secondary" size="sm" asChild>
+              <Link to="/app/security" hash="device-auth">Approve Device Code</Link>
+            </Button>
           </SectionRow>
           <SectionRow
             layout="inline"
             label="Enterprise NDA Local-Only Policy"
             description="Enforce strictly local media storage and hosted AI guardrails across every studio seat."
           >
-            <Link to="/app/security" className="dapp-btn dapp-btn-secondary dapp-btn-sm">
-              Review NDA Shield
-            </Link>
+            <Button variant="secondary" size="sm" asChild>
+              <Link to="/app/security">Review NDA Shield</Link>
+            </Button>
           </SectionRow>
           <SectionRow
             layout="inline"
             label="Trust Billing & Self-Serve Controls"
             description="Inspect real-time AI quotas, cancel in 1 click, or trigger an instant 14-day renewal refund."
           >
-            <Link to="/app/billing" className="dapp-btn dapp-btn-secondary dapp-btn-sm">
-              1-Click Cancel &amp; 14-Day Refund
-            </Link>
+            <Button variant="secondary" size="sm" asChild>
+              <Link to="/app/billing">1-Click Cancel &amp; 14-Day Refund</Link>
+            </Button>
           </SectionRow>
         </SettingsGroup>
       </SectionBlock>

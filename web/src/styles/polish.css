@@ -167,7 +167,7 @@ body {
   font-size: var(--text-sm);
   line-height: var(--leading);
   letter-spacing: var(--tracking);
-  font-feature-settings: "cv11", "ss01", "ss03";
+  font-feature-settings: "kern" 1, "liga" 1;
   font-optical-sizing: auto;
   color: var(--text-primary);
   background: var(--bg);

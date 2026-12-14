@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { type ChangeEvent, type ComponentType, createElement as E, type FormEvent, Fragment, type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import { Avatar, AvatarFallback, Badge, Button, Input, Label, NativeSelect, Textarea } from '@/components/ui'
 import {
   arr, asObj, bool, ConfirmDialog, CopyButton, Disclosure, DownloadIcon, EmptyState,
   formatUtcShort, getContrastRatio, getJson, type JsonObj, KeyIcon, NoticeBanner, num,
@@ -62,7 +63,7 @@ const CATS = ['all:All', 'members:Members', 'sso:SSO & SCIM', 'api-keys:API Keys
   const [id, label] = x.split(':')
   return { id: id as Cat, label: label ?? '' }
 })
-const BC = { p: 'primary', s: 'secondary', d: 'danger' } as const
+const BV = { p: 'default', s: 'secondary', d: 'destructive-outline' } as const
 
 const objs = (v: unknown, ...k: string[]) => (Array.isArray(v) ? v : arr(asObj(v), ...k)).map(asObj).filter((x): x is JsonObj => Boolean(x))
 const byId = <T,>(v: unknown, k: string[], fn: (o: JsonObj, id: string) => T) => objs(v, ...k).flatMap((o) => { const id = str(o, 'id'); return id ? [fn(o, id)] : [] })
@@ -111,15 +112,17 @@ const flw = (...ch: ReactNode[]) => dv('flex dapp-wrap dapp-gap-2', ...ch)
 const bw = (...ch: ReactNode[]) => dv('between dapp-wrap dapp-gap-2', ...ch)
 const tx = (...ch: ReactNode[]) => E('span', null, ...ch)
 const sp = (ch: ReactNode, c = 'muted', title?: string) => E('span', { className: `dapp-${c}`, title }, ch)
-const fld = (l: string, ch: ReactNode, c = '') => dv(`field${c}`, sp(l, 'label'), ch)
+const fld = (l: string, ch: ReactNode, c = '') => dv(`field${c}`, <Label>{l}</Label>, ch)
 const hd = (t: string, d: string) => E('div', null, E('h2', { className: 'dapp-section-title' }, t), E('p', { className: 'dapp-section-desc' }, d))
-const chip = (l: string, onClick: () => void) => E('button', { key: l, type: 'button', className: 'dapp-chip', onClick }, l)
-const ti = (ph: string, value: string, on: (v: string) => void) => E('input', { placeholder: ph, 'aria-label': ph, className: 'dapp-input dapp-grow', value, onChange: onV(on) })
+const chip = (l: string, onClick: () => void) => <Button key={l} variant="outline" size="xs" onClick={onClick}>{l}</Button>
+const ti = (ph: string, value: string, on: (v: string) => void) => <Input placeholder={ph} aria-label={ph} className="flex-1 min-w-0" value={value} onChange={onV(on)} />
 const bar = (background: string) => E('div', { className: 'dapp-brand-bar', style: { background } })
 const frm = (fn: () => Promise<void> | void, c: string, ...ch: ReactNode[]) => E('form', { className: `dapp-${c}`, onSubmit: (e: FormEvent) => { e.preventDefault(); void fn() } }, ...ch)
-const btn = (l: string, on?: (() => void) | 'submit', m: 'p' | 'ps' | 'ss' | 'ds' = 'ss', dis?: boolean, ic?: ComponentType, aria?: string) =>
-  E('button', { type: on === 'submit' ? 'submit' : 'button', className: `dapp-btn dapp-btn-${BC[m[0] as keyof typeof BC]}${m[1] ? ' dapp-btn-sm' : ''}`, disabled: dis, 'aria-label': aria, onClick: on === 'submit' ? undefined : on }, ic ? E(ic) : null, l || null)
+const btn = (l: string, on?: (() => void) | 'submit', m: 'p' | 'ps' | 'ss' | 'ds' = 'ss', dis?: boolean, ic?: ComponentType, aria?: string) => (
+  <Button type={on === 'submit' ? 'submit' : 'button'} variant={BV[m[0] as keyof typeof BV]} size={!l ? 'icon-sm' : m[1] ? 'sm' : 'default'} disabled={dis} aria-label={aria} onClick={on === 'submit' ? undefined : on}>{ic ? E(ic) : null}{l || null}</Button>
+)
 const pill = (ch: ReactNode, tone?: StatusPillTone, dot?: boolean, cl?: string) => <StatusPill tone={tone} dot={dot} className={cl}>{ch}</StatusPill>
+const mBadge = (ch: ReactNode, key?: string) => <Badge key={key} variant="secondary" className="font-mono text-[11px]">{ch}</Badge>
 const emp = (ic: ComponentType, title: string, description: string) => <EmptyState icon={E(ic)} title={title} description={description} />
 const cp = (value: string, label: string, size?: 'sm' | 'md') => <CopyButton value={value} label={label} size={size} />
 const sg = (ch: ReactNode) => <SettingsGroup>{ch}</SettingsGroup>
@@ -131,8 +134,9 @@ const srs = (key: string | undefined, label: ReactNode, ...ch: ReactNode[]) => <
 const disc = (title: ReactNode, summary: ReactNode, ch: ReactNode, key?: string, open?: boolean, onToggle?: (v: boolean) => void) =>
   <Disclosure key={key} title={title} summary={summary} open={open} onToggle={onToggle}>{ch}</Disclosure>
 const drop = (t: string, s: string, open: boolean, onT: (v: boolean) => void, ch: ReactNode) => sc(disc(t, s, ch, undefined, open, onT), 'none')
-const sel = (value: string, on: (x: string) => void, o: Pair[], aria: string, c = '', disabled?: boolean, required?: boolean, title?: string) =>
-  E('select', { 'aria-label': aria, className: `dapp-select${c}`, value, disabled, required, title, onChange: onV(on) }, o.map(([k, l]) => E('option', { key: k, value: k }, l)))
+const sel = (value: string, on: (x: string) => void, o: Pair[], aria: string, c = '', disabled?: boolean, required?: boolean, title?: string) => (
+  <NativeSelect aria-label={aria} className={c} value={value} disabled={disabled} required={required} title={title} onChange={onV(on)}>{o.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</NativeSelect>
+)
 const secBox = (tone: StatusPillTone, p: string, sec: string, label: string, onDone: () => void, ack?: boolean, onAck?: (v: boolean) => void) =>
   sc(<>
     {bw(pill(p, tone, true), cp(sec, label))}
@@ -221,8 +225,9 @@ function OrganizationConsolePage() {
   const upUi = <K extends keyof typeof ui>(k: K, v: (typeof ui)[K]) => setUi((p) => ({ ...p, [k]: v }))
   const upD = <K extends keyof OrgData>(k: K, fn: (v: OrgData[K]) => OrgData[K]) => setD((p) => ({ ...p, [k]: fn(p[k]) }))
   const setP = (id: string, k: 'term' | 'ph', v: string) => setProns((p) => p.map((x) => (x.id === id ? { ...x, [k]: v } : x)))
-  const fi = (k: StrKey, ph: string, o?: { c?: string; t?: string; req?: boolean; aria?: string; r?: RefObject<HTMLInputElement | null> }) =>
-    E('input', { ref: o?.r, type: o?.t ?? 'text', required: o?.req, placeholder: ph, 'aria-label': o?.aria ?? ph, className: `dapp-input${o?.c ?? ''}`, value: f[k], onChange: onV((v) => up(k, v as FS[typeof k])) })
+  const fi = (k: StrKey, ph: string, o?: { c?: string; t?: string; req?: boolean; aria?: string; r?: RefObject<HTMLInputElement | null> }) => (
+    <Input ref={o?.r} type={o?.t ?? 'text'} required={o?.req} placeholder={ph} aria-label={o?.aria ?? ph} className={o?.c} value={f[k]} onChange={onV((v) => up(k, v as FS[typeof k]))} />
+  )
   const origin = typeof window !== 'undefined' ? window.location.origin : ''
   const scimUrl = `${origin}${AS}scim/v2`
   const spAcs = `${origin}${AS}sso/saml2/callback`
@@ -384,13 +389,13 @@ function OrganizationConsolePage() {
 
     !loading && tab === 'members' && dv('stack',
       sb('Members & RBAC Roles',
-        flw(fl(E(SearchIcon), fi('q', 'Search members… (/)', { t: 'search', c: ' dapp-w-sm', r: searchRef })), btn('Invite Member', () => upUi('inv', !ui.inv), 'p', false, PlusIcon)),
+        flw(fl(E(SearchIcon), fi('q', 'Search members… (/)', { t: 'search', c: 'w-48', r: searchRef })), btn('Invite Member', () => upUi('inv', !ui.inv), 'p', false, PlusIcon)),
         undefined,
         drop('Invite a teammate', ui.inv ? 'Hide' : 'Email · Team · Role', ui.inv, (v) => upUi('inv', v),
           frm(() => !needOrg() && orgId ? post(`${AO}invite-member`, { organizationId: orgId, email: f.invEmail.trim(), role: f.invRole, teamId: f.invTeam || undefined }, `Invited ${f.invEmail.trim()}.`, 'Invite failed.', async () => { up('invEmail', ''); upUi('inv', false); await load() }) : undefined, 'row',
-            fi('invEmail', 'teammate@studio.tv', { t: 'email', req: true, aria: 'Member email', c: ' dapp-grow' }),
-            sel(f.invTeam, (v) => up('invTeam', v), [['', 'Default team'], ...d.teams.map((t): Pair => [t.id, t.name])], 'Invite team', ' dapp-w-sm'),
-            sel(f.invRole, (v) => up('invRole', v as Role), ROLE_OPTS, 'Member RBAC role', ' dapp-w-xs'),
+            fi('invEmail', 'teammate@studio.tv', { t: 'email', req: true, aria: 'Member email', c: 'flex-1 min-w-0' }),
+            sel(f.invTeam, (v) => up('invTeam', v), [['', 'Default team'], ...d.teams.map((t): Pair => [t.id, t.name])], 'Invite team', 'w-44'),
+            sel(f.invRole, (v) => up('invRole', v as Role), ROLE_OPTS, 'Member RBAC role', 'w-28'),
             btn('Send Invite', 'submit', 'p'),
           ),
         ),
@@ -398,9 +403,9 @@ function OrganizationConsolePage() {
           const isYou = m.uid === session?.user.id
           const sole = m.role === 'owner' && owners <= 1
           return sri(m.id,
-            dv('flex dapp-gap-3', E('span', { className: 'dapp-avatar', 'aria-hidden': 'true' }, initOf(m.name || m.email)), E('div', { className: 'dapp-grow', style: { minWidth: 0, overflowWrap: 'anywhere' } }, fl(tx(m.name), isYou && sp('(you)'), pill(m.team)), sp(`${m.email}${m.at ? ` · Joined ${formatUtcShort(m.at)}` : ''}`, 'mono-sm'))),
+            dv('flex dapp-gap-3', <Avatar aria-hidden="true"><AvatarFallback>{initOf(m.name || m.email)}</AvatarFallback></Avatar>, E('div', { className: 'dapp-grow', style: { minWidth: 0, overflowWrap: 'anywhere' } }, fl(tx(m.name), isYou && sp('(you)'), pill(m.team)), sp(`${m.email}${m.at ? ` · Joined ${formatUtcShort(m.at)}` : ''}`, 'mono-sm'))),
             undefined,
-            sel(m.role, (v) => orgId && void post(`${AO}update-member-role`, { organizationId: orgId, memberId: m.id, role: v }, `Role updated to ${v}.`, 'Update failed.', () => upD('members', (p) => p.map((x) => (x.id === m.id ? { ...x, role: v as Role } : x)))), ROLE_OPTS, `Role for ${m.email}`, ' dapp-w-xs', sole, false, sole ? 'At least one owner required' : undefined),
+            sel(m.role, (v) => orgId && void post(`${AO}update-member-role`, { organizationId: orgId, memberId: m.id, role: v }, `Role updated to ${v}.`, 'Update failed.', () => upD('members', (p) => p.map((x) => (x.id === m.id ? { ...x, role: v as Role } : x)))), ROLE_OPTS, `Role for ${m.email}`, 'w-28', sole, false, sole ? 'At least one owner required' : undefined),
             btn('Remove', () => orgId && ask(`Remove ${m.name}?`, `${m.email} will lose access.`, 'Remove Member', `${AO}remove-member`, { organizationId: orgId, memberIdOrEmail: m.id }, 'Remove failed.', () => { upD('members', (p) => p.filter((x) => x.id !== m.id)); setMsg(`Removed ${m.email}.`) }), 'ds', sole || isYou, TrashIcon, `Remove ${m.email}`),
           )
         })),
@@ -411,7 +416,7 @@ function OrganizationConsolePage() {
         undefined,
         drop('Create a studio team', ui.team ? 'Hide' : 'Group producers & editors', ui.team, (v) => upUi('team', v),
           frm(() => orgId && f.team.trim() ? post(`${AO}create-team`, { name: f.team.trim(), organizationId: orgId }, 'Team created.', 'Create failed.', async () => { up('team', ''); upUi('team', false); await load() }) : undefined, 'row',
-            fi('team', 'Team name (e.g. Production Crew)', { req: true, aria: 'New team name', c: ' dapp-grow' }),
+            fi('team', 'Team name (e.g. Production Crew)', { req: true, aria: 'New team name', c: 'flex-1 min-w-0' }),
             btn('Create Team', 'submit', 'p', !orgId),
           ),
         ),
@@ -420,7 +425,7 @@ function OrganizationConsolePage() {
             bw(fl(tx(t.name), t.count !== undefined && pill(`${t.count} seats`, undefined, false, 'tabular'), teamId === t.id && pill('Active', 'green', true)), fl(teamId !== t.id && btn('Set Active', () => void post(`${AO}set-active-team`, { teamId: t.id }, 'Active team updated.', 'Join team first.', async () => { setTeamId(t.id); await refreshSession() })), btn('Remove', () => orgId && ask(`Remove "${t.name}"?`, 'Members remain in the organization.', 'Remove Team', `${AO}remove-team`, { teamId: t.id, organizationId: orgId }, 'Cannot remove team.', async () => { if (teamId === t.id) setTeamId(null); setMsg(`Removed "${t.name}".`); await load() }), 'ds', teamId === t.id, undefined, `Remove ${t.name}`))),
             d.members.length > 0 && disc('Assign member', 'Add seat',
               frm(() => assign[t.id] ? post(`${AO}add-team-member`, { teamId: t.id, userId: assign[t.id] }, 'Member added.', 'Add failed.', async () => { setAssign((p) => ({ ...p, [t.id]: '' })); await load() }) : undefined, 'row',
-                sel(assign[t.id] ?? '', (v) => setAssign((p) => ({ ...p, [t.id]: v })), [['', 'Select member…'], ...d.members.map((m): Pair => [m.uid, `${m.name} (${m.email})`])], `Member to add to ${t.name}`, ' dapp-grow', false, true),
+                sel(assign[t.id] ?? '', (v) => setAssign((p) => ({ ...p, [t.id]: v })), [['', 'Select member…'], ...d.members.map((m): Pair => [m.uid, `${m.name} (${m.email})`])], `Member to add to ${t.name}`, 'flex-1 min-w-0', false, true),
                 btn('Add to Team', 'submit'),
               ),
             ),
@@ -432,7 +437,7 @@ function OrganizationConsolePage() {
     !loading && tab === 'sso' && dv('stack',
       sb('Enterprise Readiness Checklist', undefined, undefined,
         sg(readiness.map(([l, desc, tone, p, to, hash, lt]) =>
-          sri(l, l, desc, pill(p, tone, tone !== 'blue'), to && <Link to={to} hash={hash} className="dapp-btn dapp-btn-secondary dapp-btn-sm">{lt}</Link>),
+          sri(l, l, desc, pill(p, tone, tone !== 'blue'), to && <Button asChild variant="secondary" size="sm"><Link to={to} hash={hash}>{lt}</Link></Button>),
         )),
       ),
       dv('grid-2',
@@ -445,7 +450,7 @@ function OrganizationConsolePage() {
           <TabBar ariaLabel="SSO protocol" variant="pill" value={f.proto} onChange={(id) => up('proto', id as 'saml' | 'oidc')} items={[{ id: 'saml', label: 'SAML 2.0' }, { id: 'oidc', label: 'OIDC' }]} />
           {frm(registerSso, 'stack-sm',
             ...ssoInputs.map(([k, ph, t, req]) => E('div', { key: k }, fi(k, ph, { t, req }))),
-            f.proto === 'saml' && E('textarea', { rows: 3, placeholder: 'SAML IdP Metadata XML or PEM Certificate', 'aria-label': 'SAML IdP metadata', className: 'dapp-textarea mono', value: f.meta, onChange: onV((v) => up('meta', v)) }),
+            f.proto === 'saml' && <Textarea rows={3} placeholder="SAML IdP Metadata XML or PEM Certificate" aria-label="SAML IdP metadata" className="font-mono" value={f.meta} onChange={onV((v) => up('meta', v))} />,
             bw(sp('Testing Mode until DNS verified'), btn('Register SSO', 'submit', 'p')),
           )}
           {d.sso.length > 0 && sg(d.sso.map((p) => {
@@ -461,7 +466,7 @@ function OrganizationConsolePage() {
 
         sc(<>
           {bw(hd('SCIM 2.0 Directory Sync', 'Provision seats from Okta or Entra ID.'), pill(ui.scim || hasSso ? 'Active' : 'Ready', ui.scim || hasSso ? 'green' : 'neutral', true))}
-          {fld('SCIM 2.0 Base URL', dv('row', E('input', { id: 'scim-url', readOnly: true, 'aria-label': 'SCIM 2.0 Base URL', className: 'dapp-input mono dapp-grow', value: scimUrl }), cp(scimUrl, 'Copy URL', 'md')))}
+          {fld('SCIM 2.0 Base URL', dv('row', <Input id="scim-url" readOnly aria-label="SCIM 2.0 Base URL" className="font-mono flex-1 min-w-0" value={scimUrl} />, cp(scimUrl, 'Copy URL', 'md')))}
           {fl(btn('Generate SCIM Token', () => !needOrg() && orgId && void post(`${AS}scim/generate-token`, { organizationId: orgId, providerId: `scim-${orgId}` }, 'SCIM token generated.', 'Token generation failed.', (data) => { const tok = str(asObj(data), 'scimToken', 'token'); if (tok) upUi('scim', tok) }), 'p'))}
           {ui.scim && secBox('green', 'One-Time SCIM Token', ui.scim, 'Copy Token', () => upUi('scim', null))}
         </>),
@@ -483,7 +488,7 @@ function OrganizationConsolePage() {
       ),
       !d.keys.length ? emp(KeyIcon, 'No machine API keys yet', 'Create a scoped key for OBS Studio or CI.') : sg(d.keys.map((k) =>
         sri(k.id,
-          flw(tx(k.name), sp(k.prefix, 'mono-pill'), pill(k.scopes.length ? `${k.scopes.length} scopes` : 'Default')),
+          flw(tx(k.name), mBadge(k.prefix), pill(k.scopes.length ? `${k.scopes.length} scopes` : 'Default')),
           sp(`${k.at ? `Created ${formatUtcShort(k.at)}` : 'Active'}${k.used ? ` · Used ${formatUtcShort(k.used)}` : ' · Unused'}${k.exp ? ` · Expires ${formatUtcShort(k.exp)}` : ' · No expiry'}${k.scopes.length ? ` · ${k.scopes.join(', ')}` : ''}`, 'mono-sm tabular'),
           btn('Revoke', () => ask(`Revoke "${k.name}"?`, `Clients using ${k.prefix} will lose access.`, 'Revoke Key', `${AS}api-key/delete`, { keyId: k.id }, 'Revoke failed.', () => { upD('keys', (p) => p.filter((x) => x.id !== k.id)); setMsg(`Revoked "${k.name}".`) }), 'ds', false, undefined, `Revoke ${k.name}`),
         ),
@@ -501,7 +506,7 @@ function OrganizationConsolePage() {
                 {bar(k.hex)}
                 {srs(undefined, undefined,
                   bw(sp(k.name, 'row-label'), pill(`${k.wpm} WPM`, undefined, false, 'tabular')),
-                  bw(fl(E('span', { className: 'dapp-swatch', 'aria-hidden': 'true', style: { background: k.hex } }), sp(k.hex.toUpperCase(), 'mono-pill')), cp(k.hex.toUpperCase(), 'Copy Hex')),
+                  bw(fl(E('span', { className: 'dapp-swatch', 'aria-hidden': 'true', style: { background: k.hex } }), mBadge(k.hex.toUpperCase())), cp(k.hex.toUpperCase(), 'Copy Hex')),
                   sp(k.prons.length ? k.prons.map(([a, b]) => `${a} → ${b}`).join(' · ') : 'No custom pronunciations'),
                 )}
               </>, 'none', undefined, k.id),
@@ -510,10 +515,10 @@ function OrganizationConsolePage() {
           sc(<>
             <h3 className="dapp-section-title">New Channel Brand Kit</h3>
             {frm(createKit, 'stack-sm',
-              dv('row', fld('Brand Kit Name', fi('kit', 'YouTube Main 4K', { req: true, aria: 'Brand kit name' }), ' dapp-grow'), fld('Target WPM', E('input', { type: 'number', min: 80, max: 240, 'aria-label': 'Target WPM', className: 'dapp-input tabular', value: f.wpm, onChange: onV((v) => up('wpm', Number(v) || 145)) }), ' dapp-w-xs')),
-              fld('Accent Color', flw(E('input', { type: 'color', 'aria-label': 'Brand accent color', className: 'dapp-swatch', value: hex, onChange: onV((v) => up('hex', v)) }), fi('hex', '#3b5bdb', { aria: 'Brand accent hex', c: ' mono dapp-w-xs' }), pill(ratio >= 4.5 ? `WCAG AA ${ratio}:1` : `Low contrast ${ratio}:1`, ratio >= 4.5 ? 'green' : 'amber', true))),
+              dv('row', fld('Brand Kit Name', fi('kit', 'YouTube Main 4K', { req: true, aria: 'Brand kit name' }), ' dapp-grow'), fld('Target WPM', <Input type="number" min={80} max={240} aria-label="Target WPM" className="tabular" value={f.wpm} onChange={onV((v) => up('wpm', Number(v) || 145))} />, ' dapp-w-xs')),
+              fld('Accent Color', flw(E('input', { type: 'color', 'aria-label': 'Brand accent color', className: 'dapp-swatch', value: hex, onChange: onV((v) => up('hex', v)) }), fi('hex', '#3b5bdb', { aria: 'Brand accent hex', c: 'font-mono w-28' }), pill(ratio >= 4.5 ? `WCAG AA ${ratio}:1` : `Low contrast ${ratio}:1`, ratio >= 4.5 ? 'green' : 'amber', true))),
               dv('stack-sm',
-                bw(sp('Shared Pronunciations', 'label'), btn('Add', () => setProns((p) => [...p, { id: `p${Date.now()}${p.length}`, term: '', ph: '' }]), 'ss', false, PlusIcon)),
+                bw(<Label>Shared Pronunciations</Label>, btn('Add', () => setProns((p) => [...p, { id: `p${Date.now()}${p.length}`, term: '', ph: '' }]), 'ss', false, PlusIcon)),
                 ...prons.map((r) => E('div', { key: r.id, className: 'dapp-row' },
                   ti('Term (Dante)', r.term, (v) => setP(r.id, 'term', v)),
                   ti('Phonetic (DAHN-tay)', r.ph, (v) => setP(r.id, 'ph', v)),
@@ -530,14 +535,14 @@ function OrganizationConsolePage() {
             bw(sp('Live Teleprompter Preview', 'eyebrow'), pill(`${f.wpm} WPM`, undefined, false, 'tabular')),
             dv('row-label', f.kit.trim() || 'Channel Kit Preview'),
             dv('callout', E('strong', { style: { color: hex } }, `[SPEAKABILITY · ${f.wpm} WPM]`), tx('Keep cadence steady and land every Good Take cleanly.')),
-            validProns.length ? flw(...validProns.map((p) => E('span', { key: p.id, className: 'dapp-mono-pill' }, `${p.term} → ${p.ph}`))) : sp('Add pronunciations to preview cues.'),
+            validProns.length ? flw(...validProns.map((p) => mBadge(`${p.term} → ${p.ph}`, p.id))) : sp('Add pronunciations to preview cues.'),
           ),
         ),
       ),
     ),
 
     !loading && tab === 'audit' && sb('Immutable Audit Log',
-      flw(fi('aq', 'Filter actor, action, target…', { t: 'search', c: ' dapp-w-sm' }), btn('CSV', () => exportAudit('csv'), 'ss', !visLogs.length, DownloadIcon), btn('JSON', () => exportAudit('json'), 'ss', !visLogs.length, DownloadIcon)),
+      flw(fi('aq', 'Filter actor, action, target…', { t: 'search', c: 'w-56' }), btn('CSV', () => exportAudit('csv'), 'ss', !visLogs.length, DownloadIcon), btn('JSON', () => exportAudit('json'), 'ss', !visLogs.length, DownloadIcon)),
       undefined,
       <TabBar ariaLabel="Audit category" variant="pill" value={ui.cat} onChange={(id) => upUi('cat', id as Cat)} items={CATS} />,
       !visLogs.length ? emp(OrgIcon, 'No matching audit events', 'SSO, NDA, approval, and SCIM events appear here.') : sg(visLogs.map((l) => {
@@ -548,7 +553,7 @@ function OrganizationConsolePage() {
         ]
         return disc(
           E('span', { className: 'dapp-flex dapp-wrap dapp-gap-2' }, sp(formatUtcShort(l.ts), 'mono-sm tabular', l.ts), tx(l.actor), pill(l.act, toneOf(l.act, l.st)), sp(l.tgt)),
-          l.ip ? sp(l.ip.slice(0, 12), 'mono-pill') : l.st,
+          l.ip ? mBadge(l.ip.slice(0, 12)) : l.st,
           E('dl', { className: 'dapp-grid-2' }, details.map(([k, v]) => E('div', { key: k }, E('dt', { className: 'dapp-label' }, k), E('dd', { className: 'dapp-mono-sm' }, v)))),
           l.id,
         )
