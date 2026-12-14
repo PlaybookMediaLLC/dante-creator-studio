@@ -10,8 +10,12 @@
   --mono: var(--font-mono);
   --mac: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-sans);
 
-  /* WCAG 2.1 AA contrast override for secondary copy (>= 4.8:1 on light, >= 7:1 on dark) */
-  --text-secondary: light-dark(oklch(0% 0 0 / .58), oklch(100% 0 0 / .62));
+  /* OpenAI pure monochrome surfaces & WCAG 2.1 AA ink contrast */
+  --bg: light-dark(#fff, #0d0d0d);
+  --bg-subtle: light-dark(#f9f9f9, #141414);
+  --bg-muted: light-dark(#f4f4f4, #1a1a1a);
+  --fg: light-dark(#0d0d0d, #ececec);
+  --text-secondary: light-dark(#5d5d5d, #a3a3a3);
 
   --ink: var(--fg);
   --ink-2: var(--text-secondary);

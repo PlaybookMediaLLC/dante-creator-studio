@@ -1,10 +1,9 @@
-import { useEffect, useState } from 'react'
 import { Link } from '@tanstack/react-router'
+import { useEffect, useState } from 'react'
 import { HEADER_LINKS } from '../../data/navigation'
 import { SITE } from '../../data/site'
 import { DanteMark } from '../icons/Icons'
 import { useDownloadModal } from './DownloadContext'
-import { ThemeToggle } from './ThemeToggle'
 
 export function SiteHeader() {
   const [scrolled, setScrolled] = useState(false)
@@ -51,13 +50,19 @@ export function SiteHeader() {
               {item.label}
             </Link>
           ))}
-          <ThemeToggle className="mobile-only" />
         </nav>
 
         <div className="top-cta">
-          <ThemeToggle className="desktop-only" />
-          <Link className="btn btn-raised" to="/docs" onClick={() => setMenuOpen(false)}>
-            Docs
+          <Link className="btn btn-ghost" to="/app" onClick={() => setMenuOpen(false)}>
+            Sign in
+          </Link>
+          <Link
+            className="btn btn-raised"
+            to="/app"
+            search={{ mode: 'signup' }}
+            onClick={() => setMenuOpen(false)}
+          >
+            Sign up
           </Link>
           <button
             type="button"

@@ -1,5 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
+import { type CSSProperties, useEffect, useState } from 'react'
+import { arr, asObj, getJson, num, str } from '../components/app/apiClient'
 import { appUi } from '../components/studioAppContext'
 
 type HandoffFormat = 'fcpxml' | 'edl' | 'csv' | 'srt' | 'vtt'
@@ -26,226 +27,104 @@ interface HandoffPackPayload {
   markers: HandoffMarker[]
 }
 
-const FORMAT_CARDS: Array<{
-  format: HandoffFormat
-  label: string
-  ext: string
-  nle: string
-}> = [
-  { format: 'fcpxml', label: 'Final Cut Pro XML', ext: '.fcpxml', nle: 'Final Cut Pro & DaVinci Resolve' },
-  { format: 'edl', label: 'CMX 3600 EDL', ext: '.edl', nle: 'DaVinci Resolve, Avid & Premiere' },
-  { format: 'csv', label: 'Premiere Pro CSV', ext: '.csv', nle: 'Adobe Premiere Pro Markers' },
-  { format: 'srt', label: 'SubRip Captions', ext: '.srt', nle: 'Universal NLE & YouTube' },
-  { format: 'vtt', label: 'WebVTT Captions', ext: '.vtt', nle: 'Web Players & Social' },
+const FORMATS: ReadonlyArray<[HandoffFormat, string, string, string]> = [
+  ['fcpxml', 'Final Cut Pro XML', '.fcpxml', 'Final Cut Pro & DaVinci Resolve'],
+  ['edl', 'CMX 3600 EDL', '.edl', 'DaVinci Resolve, Avid & Premiere'],
+  ['csv', 'Premiere Pro CSV', '.csv', 'Adobe Premiere Pro Markers'],
+  ['srt', 'SubRip Captions', '.srt', 'Universal NLE & YouTube'],
+  ['vtt', 'WebVTT Captions', '.vtt', 'Web Players & Social'],
 ]
 
-const HANDOFF_CTRL_OR_SPACE_RE = /[\u0000-\u0020\u007f]/
-const HANDOFF_UNSAFE_PATH_RE = /\\|%(?:2[ef]|5c|25(?:2[ef]|5c))|(?:^|\/)\.\.?(?:\/|$)/i
-const R2_HOST_SUFFIX = '.r2.cloudflarestorage.com'
+const CTRL_RE = /[\u0000-\u0020\u007f]/
+const UNSAFE_PATH_RE = /\\|%(?:2[ef]|5c|25(?:2[ef]|5c))|(?:^|\/)\.\.?(?:\/|$)/i
+const R2_SUFFIX = '.r2.cloudflarestorage.com'
 
 export function sanitizeHandoffDownloadUrl(raw: string | undefined): string | null {
   if (!raw) return null
-  const trimmed = raw.trim()
-  if (!trimmed || HANDOFF_CTRL_OR_SPACE_RE.test(trimmed) || trimmed.includes('\\')) {
-    return null
-  }
-
-  if (trimmed.startsWith('/')) {
-    if (trimmed.startsWith('//') || !trimmed.startsWith('/api/v1/handoff/')) {
-      return null
-    }
-    if (HANDOFF_UNSAFE_PATH_RE.test(trimmed)) {
-      return null
-    }
+  const s = raw.trim()
+  if (!s || CTRL_RE.test(s) || s.includes('\\')) return null
+  if (s.startsWith('/')) {
+    if (s.startsWith('//') || !s.startsWith('/api/v1/handoff/') || UNSAFE_PATH_RE.test(s)) return null
     try {
-      const parsed = new URL(trimmed, 'https://creators.usedante.app')
-      if (
-        parsed.origin !== 'https://creators.usedante.app' ||
-        !parsed.pathname.startsWith('/api/v1/handoff/') ||
-        HANDOFF_UNSAFE_PATH_RE.test(parsed.pathname)
-      ) {
-        return null
-      }
-      return `${parsed.pathname}${parsed.search}`
-    } catch {
-      return null
-    }
+      const u = new URL(s, 'https://creators.usedante.app')
+      if (u.origin !== 'https://creators.usedante.app' || !u.pathname.startsWith('/api/v1/handoff/') || UNSAFE_PATH_RE.test(u.pathname)) return null
+      return `${u.pathname}${u.search}`
+    } catch { return null }
   }
-
   try {
-    const parsed = new URL(trimmed)
-    if (parsed.protocol !== 'https:') return null
-    if (parsed.username || parsed.password) return null
-    if (parsed.port && parsed.port !== '443') return null
-    const host = parsed.hostname.toLowerCase()
-    if (!host || host.endsWith('.')) return null
-    const isAllowedHost =
+    const u = new URL(s)
+    const host = u.hostname.toLowerCase()
+    const okHost =
       host === 'creators.usedante.app' ||
       host === 'api.usedante.app' ||
-      (host.endsWith(R2_HOST_SUFFIX) &&
-        host.length > R2_HOST_SUFFIX.length &&
-        !host.startsWith('.'))
-    if (!isAllowedHost) return null
-    if (HANDOFF_UNSAFE_PATH_RE.test(parsed.pathname)) return null
-    return parsed.toString()
-  } catch {
-    return null
-  }
+      (host.endsWith(R2_SUFFIX) && host.length > R2_SUFFIX.length && !host.startsWith('.'))
+    if (u.protocol !== 'https:' || u.username || u.password || (u.port && u.port !== '443') || !host || host.endsWith('.') || !okHost || UNSAFE_PATH_RE.test(u.pathname)) return null
+    return u.toString()
+  } catch { return null }
 }
 
-function asObj(v: unknown): Record<string, unknown> | null {
-  return typeof v === 'object' && v !== null && !Array.isArray(v)
-    ? (v as Record<string, unknown>)
-    : null
-}
-
-function inferHandoffFormat(filename: string): HandoffFormat | null {
-  const lower = filename.trim().toLowerCase()
-  if (lower.endsWith('.fcpxml')) return 'fcpxml'
-  if (lower.endsWith('.edl')) return 'edl'
-  if (lower.endsWith('.csv')) return 'csv'
-  if (lower.endsWith('.srt')) return 'srt'
-  if (lower.endsWith('.vtt')) return 'vtt'
-  return null
-}
-
-function extractHandoffErrorMessage(body: unknown, fallback: string): string {
-  const rec = asObj(body)
-  if (!rec) return fallback
-  if (typeof rec.message === 'string' && rec.message.trim()) {
-    return rec.message.trim()
-  }
-  const errObj = asObj(rec.error)
-  if (typeof errObj?.message === 'string' && errObj.message.trim()) {
-    return errObj.message.trim()
-  }
-  if (typeof rec.error === 'string' && rec.error.trim()) {
-    return rec.error.trim()
-  }
-  return fallback
-}
+const inferFmt = (fn: string): HandoffFormat | null =>
+  FORMATS.find(([, , ext]) => fn.trim().toLowerCase().endsWith(ext))?.[0] ?? null
 
 export function normalizeHandoff(raw: unknown, token?: string): HandoffPackPayload | null {
   const rec = asObj(raw)
   if (!rec) return null
-  const pack = asObj(rec.handoff) ?? asObj(rec.pack) ?? rec
-  const downloadsObj = asObj(pack.downloads) ?? {}
-  const markersRaw = Array.isArray(pack.markers) ? pack.markers : []
-
+  const p = asObj(rec.handoff) ?? asObj(rec.pack) ?? rec
+  const dlObj = asObj(p.downloads) ?? {}
   const downloads: Partial<Record<HandoffFormat, string>> = {}
 
-  // Legacy downloads map as baseline fallback
-  for (const format of ['fcpxml', 'edl', 'csv', 'srt', 'vtt'] as const) {
-    const legacyRaw = downloadsObj[format]
-    if (typeof legacyRaw === 'string') {
-      const sanitized = sanitizeHandoffDownloadUrl(legacyRaw)
-      if (sanitized) downloads[format] = sanitized
-    }
+  for (const [fmt] of FORMATS) {
+    const ok = typeof dlObj[fmt] === 'string' ? sanitizeHandoffDownloadUrl(dlObj[fmt]) : null
+    if (ok) downloads[fmt] = ok
   }
-
-  // Go `/v1/handoff/{token}` `inlineFiles` (`?file=<filename>`)
-  const inlineFilesRaw = Array.isArray(pack.inlineFiles) ? pack.inlineFiles : []
   if (token) {
-    const encodedToken = encodeURIComponent(token)
-    for (const entry of inlineFilesRaw) {
-      const fileRec = asObj(entry)
-      const filename = typeof fileRec?.filename === 'string' ? fileRec.filename.trim() : ''
-      if (!filename) continue
-      const fmt = inferHandoffFormat(filename)
-      if (!fmt) continue
-      const candidate = `/api/v1/handoff/${encodedToken}?file=${encodeURIComponent(filename)}`
-      const sanitized = sanitizeHandoffDownloadUrl(candidate)
-      if (sanitized) downloads[fmt] = sanitized
+    const enc = encodeURIComponent(token)
+    for (const e of arr(p, 'inlineFiles')) {
+      const fn = str(asObj(e), 'filename')?.trim()
+      const fmt = fn ? inferFmt(fn) : null
+      const ok = fn && fmt ? sanitizeHandoffDownloadUrl(`/api/v1/handoff/${enc}?file=${encodeURIComponent(fn)}`) : null
+      if (fmt && ok) downloads[fmt] = ok
     }
   }
-
-  // Go `/v1/handoff/{token}` `r2Assets` (presigned R2 `downloadUrl`)
-  const r2AssetsRaw = Array.isArray(pack.r2Assets) ? pack.r2Assets : []
-  for (const entry of r2AssetsRaw) {
-    const assetRec = asObj(entry)
-    if (!assetRec) continue
-    const filename =
-      typeof assetRec.filename === 'string' && assetRec.filename.trim()
-        ? assetRec.filename.trim()
-        : typeof assetRec.objectKey === 'string'
-          ? assetRec.objectKey.trim()
-          : ''
-    const fmt = filename ? inferHandoffFormat(filename) : null
-    if (!fmt) continue
-    const rawUrl =
-      typeof assetRec.downloadUrl === 'string'
-        ? assetRec.downloadUrl
-        : typeof assetRec.download_url === 'string'
-          ? assetRec.download_url
-          : undefined
-    const sanitized = sanitizeHandoffDownloadUrl(rawUrl)
-    if (sanitized) downloads[fmt] = sanitized
+  for (const e of arr(p, 'r2Assets')) {
+    const a = asObj(e)
+    const fn = str(a, 'filename', 'objectKey')?.trim()
+    const fmt = fn ? inferFmt(fn) : null
+    const ok = fmt ? sanitizeHandoffDownloadUrl(str(a, 'downloadUrl', 'download_url')) : null
+    if (fmt && ok) downloads[fmt] = ok
   }
 
   return {
-    scriptTitle:
-      typeof pack.scriptTitle === 'string'
-        ? pack.scriptTitle
-        : typeof pack.script_title === 'string'
-          ? pack.script_title
-          : 'Editor Handoff Pack',
-    project:
-      typeof pack.project === 'string' ? pack.project : 'Studio Production',
-    frameRateLabel:
-      typeof pack.frameRateLabel === 'string'
-        ? pack.frameRateLabel
-        : typeof pack.fps === 'string'
-          ? pack.fps
-          : '23.976 fps',
-    rationalTimebase:
-      typeof pack.rationalTimebase === 'string'
-        ? pack.rationalTimebase
-        : typeof pack.rational_timebase === 'string'
-          ? pack.rational_timebase
-          : '1001/24000s',
-    startTimecode:
-      typeof pack.startTimecode === 'string'
-        ? pack.startTimecode
-        : typeof pack.start_tc === 'string'
-          ? pack.start_tc
-          : '01:00:00:00',
-    dropFrame: Boolean(pack.dropFrame ?? pack.drop_frame ?? false),
-    roughCutDurationSaved:
-      typeof pack.roughCutDurationSaved === 'string'
-        ? pack.roughCutDurationSaved
-        : typeof pack.rough_cut_duration_saved === 'string'
-          ? pack.rough_cut_duration_saved
-          : '0m 00s',
-    takeCount:
-      typeof pack.takeCount === 'number'
-        ? pack.takeCount
-        : typeof pack.take_count === 'number'
-          ? pack.take_count
-          : 0,
-    goodTakeCount:
-      typeof pack.goodTakeCount === 'number'
-        ? pack.goodTakeCount
-        : typeof pack.good_take_count === 'number'
-          ? pack.good_take_count
-          : 0,
-    revisionSha256:
-      typeof pack.revisionSha256 === 'string'
-        ? pack.revisionSha256
-        : typeof pack.revision_sha256 === 'string'
-          ? pack.revision_sha256
-          : undefined,
+    scriptTitle: str(p, 'scriptTitle', 'script_title') ?? 'Editor Handoff Pack',
+    project: str(p, 'project') ?? 'Studio Production',
+    frameRateLabel: str(p, 'frameRateLabel', 'fps') ?? '23.976 fps',
+    rationalTimebase: str(p, 'rationalTimebase', 'rational_timebase') ?? '1001/24000s',
+    startTimecode: str(p, 'startTimecode', 'start_tc') ?? '01:00:00:00',
+    dropFrame: Boolean(p.dropFrame ?? p.drop_frame ?? false),
+    roughCutDurationSaved: str(p, 'roughCutDurationSaved', 'rough_cut_duration_saved') ?? '0m 00s',
+    takeCount: num(p, 'takeCount', 'take_count') ?? 0,
+    goodTakeCount: num(p, 'goodTakeCount', 'good_take_count') ?? 0,
+    revisionSha256: str(p, 'revisionSha256', 'revision_sha256'),
     downloads,
-    markers: markersRaw
-      .map((m) => asObj(m))
+    markers: arr(p, 'markers')
+      .map(asObj)
       .filter((m): m is Record<string, unknown> => m !== null)
-      .map((m, idx) => ({
-        id: typeof m.id === 'string' ? m.id : `marker-${idx}`,
+      .map((m, i) => ({
+        id: typeof m.id === 'string' ? m.id : `marker-${i}`,
         timecode: String(m.timecode ?? '01:00:00:00'),
-        kind:
-          m.kind === 'Good Take' || m.kind === 'Retake' ? m.kind : 'Note',
+        kind: m.kind === 'Good Take' || m.kind === 'Retake' ? m.kind : 'Note',
         note: String(m.note ?? m.label ?? ''),
       })),
   }
+}
+
+const S: Record<string, CSSProperties> = {
+  narrow: { maxWidth: 820, margin: '48px auto', padding: '0 20px' },
+  page: { maxWidth: 960, margin: '36px auto 64px', padding: '0 20px' },
+  h1: { fontSize: 'var(--text-xl)', marginTop: 4 },
+  h2: { fontSize: 'var(--text-lg)' },
+  xs: { fontSize: 'var(--text-xs)' },
+  g8: { display: 'grid', gap: 8 },
 }
 
 export const Route = createFileRoute('/handoff/$token')({
@@ -264,203 +143,101 @@ function EditorHandoffPackPage() {
   const [pack, setPack] = useState<HandoffPackPayload | null>(null)
   const [loading, setLoading] = useState(true)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
-  const [downloadNote, setDownloadNote] = useState<string | null>(null)
+  const [note, setNote] = useState<string | null>(null)
 
   useEffect(() => {
     let active = true
-    const controller = new AbortController()
-    setPack(null)
-    setDownloadNote(null)
-    setLoading(true)
-    setErrorMsg(null)
-    fetch(`/api/v1/handoff/${encodeURIComponent(token)}`, {
-      cache: 'no-store',
-      signal: controller.signal,
+    const ctrl = new AbortController()
+    setPack(null); setNote(null); setLoading(true); setErrorMsg(null)
+    void getJson(`/api/v1/handoff/${encodeURIComponent(token)}`, { signal: ctrl.signal, fallbackError: 'Handoff Pack link is invalid or expired.' }).then((res) => {
+      if (!active || ctrl.signal.aborted) return
+      if (!res.ok) setErrorMsg(res.error)
+      else {
+        const norm = normalizeHandoff(res.data, token)
+        if (!norm) setErrorMsg('Malformed Handoff Pack response.')
+        else setPack(norm)
+      }
+      setLoading(false)
     })
-      .then(async (res) => {
-        const body: unknown = await res.json().catch(() => null)
-        if (!res.ok) {
-          throw new Error(
-            extractHandoffErrorMessage(
-              body,
-              'Editor Handoff Pack link is invalid or has expired.',
-            ),
-          )
-        }
-        const normalized = normalizeHandoff(body, token)
-        if (!normalized) {
-          throw new Error('Malformed Editor Handoff Pack response.')
-        }
-        return normalized
-      })
-      .then((data) => {
-        if (active && !controller.signal.aborted) setPack(data)
-      })
-      .catch((err: unknown) => {
-        if (active && !controller.signal.aborted) {
-          setErrorMsg(
-            err instanceof Error ? err.message : 'Unable to load Editor Handoff Pack.',
-          )
-        }
-      })
-      .finally(() => {
-        if (active && !controller.signal.aborted) setLoading(false)
-      })
-    return () => {
-      active = false
-      controller.abort()
-    }
+    return () => { active = false; ctrl.abort() }
   }, [token])
 
-  if (loading) {
+  if (loading || errorMsg || !pack) {
     return (
-      <section style={{ maxWidth: 820, margin: '48px auto', padding: '0 20px' }}>
+      <section style={S.narrow}>
         <div style={appUi.card}>
-          <p className="eyebrow" style={{ margin: 0 }}>
-            Zero-Drift Editor Handoff
-          </p>
-          <p className="text-secondary">Loading rational-timebase Handoff Pack…</p>
+          <p className="eyebrow" style={{ margin: 0 }}>Zero-Drift Editor Handoff</p>
+          {loading ? (
+            <p className="text-secondary">Loading rational-timebase Handoff Pack…</p>
+          ) : (
+            <>
+              <h1 style={S.h1}>Handoff Pack Unavailable</h1>
+              <p role="alert" style={appUi.errorBanner}>{errorMsg ?? 'This handoff link could not be loaded.'}</p>
+            </>
+          )}
         </div>
       </section>
     )
   }
 
-  if (errorMsg || !pack) {
-    return (
-      <section style={{ maxWidth: 820, margin: '48px auto', padding: '0 20px' }}>
-        <div style={appUi.card}>
-          <p className="eyebrow" style={{ margin: 0 }}>
-            Zero-Drift Editor Handoff
-          </p>
-          <h1 style={{ fontSize: 'var(--text-xl)' }}>Handoff Pack Unavailable</h1>
-          <p role="alert" style={appUi.errorBanner}>
-            {errorMsg ?? 'This handoff link could not be loaded.'}
-          </p>
-        </div>
-      </section>
-    )
-  }
-
-  const hasExplicitDownloads = Object.values(pack.downloads).some(
-    (href) => typeof href === 'string' && href.length > 0,
-  )
-
-  const resolveDownloadHref = (format: HandoffFormat): string | null => {
-    const explicit = sanitizeHandoffDownloadUrl(pack.downloads[format])
-    if (explicit) return explicit
-    if (hasExplicitDownloads) return null
-    return `/api/v1/handoff/${encodeURIComponent(token)}?format=${encodeURIComponent(format)}`
-  }
+  const hasExplicit = Object.values(pack.downloads).some((h) => typeof h === 'string' && h.length > 0)
+  const slug = pack.scriptTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+  const kvs: Array<[string, string, string]> = [
+    ['Rational Frame Rate', `${pack.frameRateLabel} (${pack.rationalTimebase})`, 'mono'],
+    ['Start Timecode', `${pack.startTimecode} · ${pack.dropFrame ? 'Drop-Frame (DF)' : 'Non-Drop-Frame (NDF)'}`, 'mono'],
+    ['Takes Included', `${pack.goodTakeCount} Good Takes / ${pack.takeCount} Total Takes`, 'tabular'],
+    ...(pack.revisionSha256 ? [['Locked Script SHA-256', pack.revisionSha256.slice(0, 16), 'mono'] as [string, string, string]] : []),
+  ]
 
   return (
-    <section style={{ maxWidth: 960, margin: '36px auto 64px', padding: '0 20px' }}>
+    <section style={S.page}>
       <div style={appUi.stack}>
         <header style={appUi.card}>
           <div style={appUi.rowBetween}>
             <div>
-              <p className="eyebrow" style={{ margin: 0 }}>
-                Dante Zero-Drift Editor Handoff Pack · {pack.project}
-              </p>
-              <h1 style={{ fontSize: 'var(--text-xl)', marginTop: 4 }}>
-                {pack.scriptTitle}
-              </h1>
+              <p className="eyebrow" style={{ margin: 0 }}>Dante Zero-Drift Editor Handoff Pack · {pack.project}</p>
+              <h1 style={S.h1}>{pack.scriptTitle}</h1>
             </div>
-            <span className="badge badge-green">
-              Rough-Cut Saved: {pack.roughCutDurationSaved}
-            </span>
+            <span className="badge badge-green">Rough-Cut Saved: {pack.roughCutDurationSaved}</span>
           </div>
-
           <dl className="kv">
-            <div>
-              <dt>Rational Frame Rate</dt>
-              <dd className="mono">
-                {pack.frameRateLabel} ({pack.rationalTimebase})
-              </dd>
-            </div>
-            <div>
-              <dt>Start Timecode</dt>
-              <dd className="mono">
-                {pack.startTimecode} · {pack.dropFrame ? 'Drop-Frame (DF)' : 'Non-Drop-Frame (NDF)'}
-              </dd>
-            </div>
-            <div>
-              <dt>Takes Included</dt>
-              <dd className="tabular">
-                {pack.goodTakeCount} Good Takes / {pack.takeCount} Total Takes
-              </dd>
-            </div>
-            {pack.revisionSha256 && (
-              <div>
-                <dt>Locked Script SHA-256</dt>
-                <dd className="mono">{pack.revisionSha256.slice(0, 16)}</dd>
-              </div>
-            )}
+            {kvs.map(([k, v, cls]) => <div key={k}><dt>{k}</dt><dd className={cls}>{v}</dd></div>)}
           </dl>
         </header>
 
         <section style={appUi.card}>
-          <h2 style={{ fontSize: 'var(--text-lg)' }}>
-            1-Click NLE &amp; Caption Downloads
-          </h2>
-          <p className="text-secondary">
-            Every export preserves exact integer-rational frame timing so markers and captions never drift on long-form shoots.
-          </p>
+          <h2 style={S.h2}>1-Click NLE &amp; Caption Downloads</h2>
+          <p className="text-secondary">Exact integer-rational frame timing — zero marker or caption drift.</p>
           <div className="grid grid-3">
-            {FORMAT_CARDS.map((item) => {
-              const href = resolveDownloadHref(item.format)
+            {FORMATS.map(([fmt, label, ext, nle]) => {
+              const href = sanitizeHandoffDownloadUrl(pack.downloads[fmt]) ?? (hasExplicit ? null : `/api/v1/handoff/${encodeURIComponent(token)}?format=${encodeURIComponent(fmt)}`)
               return (
-                <article key={item.format} className="well" style={{ display: 'grid', gap: 8 }}>
-                  <div style={appUi.rowBetween}>
-                    <strong>{item.label}</strong>
-                    <span className="badge mono">{item.ext}</span>
-                  </div>
-                  <p className="text-secondary" style={{ fontSize: 'var(--text-xs)' }}>
-                    {item.nle}
-                  </p>
+                <article key={fmt} className="well" style={S.g8}>
+                  <div style={appUi.rowBetween}><strong>{label}</strong><span className="badge mono">{ext}</span></div>
+                  <p className="text-secondary" style={S.xs}>{nle}</p>
                   {href ? (
-                    <a
-                      href={href}
-                      download={`${pack.scriptTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-')}${item.ext}`}
-                      className="btn btn-ink btn-sm"
-                      onClick={() =>
-                        setDownloadNote(`Started ${item.label} (${item.ext}) download.`)
-                      }
-                    >
-                      Download {item.format.toUpperCase()}
+                    <a href={href} download={`${slug}${ext}`} className="btn btn-ink btn-sm" onClick={() => setNote(`Started ${label} (${ext}) download.`)}>
+                      Download {fmt.toUpperCase()}
                     </a>
-                  ) : (
-                    <button type="button" className="btn btn-muted btn-sm" disabled>
-                      Not included in pack
-                    </button>
-                  )}
+                  ) : <button type="button" className="btn btn-muted btn-sm" disabled>Not included in pack</button>}
                 </article>
               )
             })}
           </div>
-          {downloadNote && (
-            <p role="status" style={appUi.statusBanner}>
-              {downloadNote}
-            </p>
-          )}
+          {note && <p role="status" style={appUi.statusBanner}>{note}</p>}
         </section>
 
         <section style={appUi.card}>
-          <h2 style={{ fontSize: 'var(--text-lg)' }}>
-            Take &amp; Director Console Markers ({pack.markers.length})
-          </h2>
+          <h2 style={S.h2}>Take &amp; Director Console Markers ({pack.markers.length})</h2>
           {pack.markers.length === 0 ? (
-            <p className="text-secondary">
-              All Take boundaries and captions are embedded in the downloadable files above.
-            </p>
+            <p className="text-secondary">All Take boundaries and captions are embedded above.</p>
           ) : (
             <div style={{ display: 'grid', gap: 6 }}>
-              {pack.markers.map((marker) => (
-                <div key={marker.id} className="well" style={appUi.rowBetween}>
-                  <span className="mono tabular">{marker.timecode}</span>
-                  <span className={marker.kind === 'Good Take' ? 'badge badge-green' : 'badge'}>
-                    {marker.kind}
-                  </span>
-                  <span style={{ flex: 1 }}>{marker.note}</span>
+              {pack.markers.map((m) => (
+                <div key={m.id} className="well" style={appUi.rowBetween}>
+                  <span className="mono tabular">{m.timecode}</span>
+                  <span className={m.kind === 'Good Take' ? 'badge badge-green' : 'badge'}>{m.kind}</span>
+                  <span style={{ flex: 1 }}>{m.note}</span>
                 </div>
               ))}
             </div>

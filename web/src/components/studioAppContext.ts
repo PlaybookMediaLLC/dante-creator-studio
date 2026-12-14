@@ -38,6 +38,7 @@ export interface StudioAppContextValue {
   activeOrg: OrganizationSummary | null
   switchOrganization: (orgId: string) => Promise<void>
   refreshSession: () => Promise<void>
+  refreshScripts: () => Promise<void>
   signOut: () => Promise<void>
 }
 
@@ -52,95 +53,28 @@ export function useStudioAppContext(): StudioAppContextValue {
       activeOrg: null,
       switchOrganization: async () => {},
       refreshSession: async () => {},
+      refreshScripts: async () => {},
       signOut: async () => {},
     }
   }
   return ctx
 }
 
+const BG = 'var(--dapp-card, var(--bg))'
+const BD = '1px solid var(--dapp-border, var(--line-strong))'
+const FG = 'var(--dapp-fg, var(--text-primary))'
+
 export const appUi: Record<string, CSSProperties> = {
-  shell: {
-    maxWidth: 1240,
-    margin: '0 auto',
-    padding: '28px var(--outer) 64px',
-    display: 'grid',
-    gridTemplateColumns: 'minmax(220px, 256px) minmax(0, 1fr)',
-    gap: 24,
-    alignItems: 'start',
-  },
-  sidebar: {
-    position: 'sticky',
-    top: 76,
-    display: 'grid',
-    gap: 16,
-  },
-  stack: {
-    display: 'grid',
-    gap: 20,
-  },
-  card: {
-    background: 'var(--bg)',
-    borderRadius: 'var(--radius-md)',
-    boxShadow: 'var(--border-inset)',
-    padding: 20,
-    display: 'grid',
-    gap: 14,
-  },
-  field: {
-    display: 'grid',
-    gap: 6,
-  },
-  label: {
-    fontSize: 'var(--text-xs)',
-    color: 'var(--text-secondary)',
-    fontWeight: 500,
-  },
-  input: {
-    width: '100%',
-    minHeight: 34,
-    padding: '6px 10px',
-    borderRadius: 'var(--radius-sm)',
-    border: '1px solid var(--line-strong)',
-    background: 'var(--bg-subtle)',
-    color: 'var(--text-primary)',
-    fontSize: 'var(--text-sm)',
-  },
-  textarea: {
-    width: '100%',
-    padding: '10px 12px',
-    borderRadius: 'var(--radius-sm)',
-    border: '1px solid var(--line-strong)',
-    background: 'var(--bg-subtle)',
-    color: 'var(--text-primary)',
-    fontSize: 'var(--text-sm)',
-    lineHeight: 1.55,
-    resize: 'vertical',
-  },
-  row: {
-    display: 'flex',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: 10,
-  },
-  rowBetween: {
-    display: 'flex',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  statusBanner: {
-    padding: '10px 12px',
-    borderRadius: 'var(--radius-sm)',
-    background: 'var(--bg-sunken)',
-    boxShadow: 'var(--border-inset)',
-    fontSize: 'var(--text-xs)',
-  },
-  errorBanner: {
-    padding: '10px 12px',
-    borderRadius: 'var(--radius-sm)',
-    background: 'var(--red-halo)',
-    color: 'var(--red-ink)',
-    fontSize: 'var(--text-xs)',
-  },
+  shell: { maxWidth: 1120, margin: '0 auto', display: 'grid', gap: 24 },
+  sidebar: { display: 'flex', flexDirection: 'column', gap: 12 },
+  stack: { display: 'grid', gap: 24 },
+  card: { background: BG, borderRadius: 14, border: BD, padding: 20, display: 'grid', gap: 14 },
+  field: { display: 'grid', gap: 6 },
+  label: { fontSize: 12, color: 'var(--dapp-fg-muted, var(--text-secondary))', fontWeight: 500 },
+  input: { width: '100%', minHeight: 32, padding: '6px 10px', borderRadius: 7, border: BD, background: BG, color: FG, fontSize: 13 },
+  textarea: { width: '100%', padding: '10px 12px', borderRadius: 7, border: BD, background: BG, color: FG, fontSize: 13, lineHeight: 1.55, resize: 'vertical' },
+  row: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 },
+  rowBetween: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  statusBanner: { padding: '10px 14px', borderRadius: 10, background: 'var(--dapp-subtle, var(--bg-sunken))', border: BD, color: FG, fontSize: 12.5 },
+  errorBanner: { padding: '10px 14px', borderRadius: 10, background: 'var(--dapp-red-bg, var(--red-halo))', color: 'var(--dapp-red, var(--red-ink))', fontSize: 12.5 },
 }

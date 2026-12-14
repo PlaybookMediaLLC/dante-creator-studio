@@ -12,6 +12,14 @@ export default defineConfig({
   build: {
     cssTarget: ['chrome123', 'safari17.5', 'firefox120'],
   },
+  environments: {
+    ssr: {
+      build: {
+        minify: true,
+        sourcemap: 'hidden',
+      },
+    },
+  },
   server: {
     fs: {
       allow: [searchForWorkspaceRoot(process.cwd()), repoChangelog],
