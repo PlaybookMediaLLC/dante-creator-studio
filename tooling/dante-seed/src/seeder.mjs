@@ -19,6 +19,7 @@ import { assertAllOriginsSafe, redactCapabilityUrl, redactToken } from './safety
  *   password: string
  *   dryRun: boolean
  *   showSecrets: boolean
+ *   freshReviews?: boolean
  *   fetchImpl?: typeof fetch
  *   dnsLookupImpl?: (hostname: string, opts: { all: true }) => Promise<Array<{ address: string }>>
  *   verifyLocalEmailImpl?: (email: string) => Promise<boolean>
@@ -26,6 +27,15 @@ import { assertAllOriginsSafe, redactCapabilityUrl, redactToken } from './safety
  *   onStageDone?: ProgressCallback
  * }} SeedRunOptions
  */
+
+/**
+ * Converts an http(s) origin to its matching ws(s) origin for Director WebSocket links.
+ * @param {string} httpOrigin
+ * @returns {string}
+ */
+function toWsOrigin(httpOrigin) {
+  return httpOrigin.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:')
+}
 
 /**
  * Executes the fail-closed local workspace seed workflow.
@@ -50,7 +60,7 @@ export async function runWorkspaceSeed(options) {
       origins: safeOrigins,
       modules: [...moduleSet],
       planned: {
-        users: fixtures.users.map((u) => ({ email: u.email, role: u.role })),
+        users: fixtures.users.map((u) => ({ name: u.name, email: u.email, role: u.role, title: u.title })),
         orgs: fixtures.orgs.map((o) => ({
           name: o.name,
           slug: o.slug,
@@ -101,7 +111,7 @@ export async function runWorkspaceSeed(options) {
 
   // 2. Users (idempotent sign-in first, then sign-up)
   notifyStart('users', `Seeding ${fixtures.users.length} local studio account(s)...`)
-  /** @type {Map<string, { key: string, userId: string, email: string, name: string, role: string, created: boolean, jar: Map<string, string> }>} */
+  /** @type {Map<string, { key: string, userId: string, email: string, name: string, role: string, title: string, created: boolean, jar: Map<string, string> }>} */
   const usersByKey = new Map()
   for (const spec of fixtures.users) {
     const ensured = await client.ensureUser({
@@ -109,7 +119,7 @@ export async function runWorkspaceSeed(options) {
       email: spec.email,
       password: options.password,
     })
-    usersByKey.set(spec.key, { ...ensured, key: spec.key, role: spec.role })
+    usersByKey.set(spec.key, { ...ensured, key: spec.key, role: spec.role, title: spec.title })
   }
   const owner = usersByKey.get('owner')
   if (!owner) {
@@ -144,7 +154,9 @@ export async function runWorkspaceSeed(options) {
     }
 
     // Add non-owner studio users as verified org members
-    const memberResults = []
+    const memberResults = [
+      { email: owner.email, name: owner.name, role: owner.role, addedToAuth: false },
+    ]
     for (const user of usersByKey.values()) {
       if (user.key === 'owner') continue
       const res = await client.ensureOrganizationMember(
@@ -154,7 +166,12 @@ export async function runWorkspaceSeed(options) {
         user,
         ownerJwt,
       )
-      memberResults.push({ email: user.email, role: user.role, addedToAuth: res.addedToAuth })
+      memberResults.push({
+        email: user.email,
+        name: user.name,
+        role: user.role,
+        addedToAuth: res.addedToAuth,
+      })
     }
 
     // Teams
@@ -165,7 +182,12 @@ export async function runWorkspaceSeed(options) {
           .map((k) => usersByKey.get(k)?.userId)
           .filter((id) => typeof id === 'string' && id.length > 0)
         const teamRes = await client.ensureTeam(owner.jar, ensuredOrg.id, teamSpec.name, memberIds)
-        teamResults.push(teamRes)
+        teamResults.push({
+          ...teamRes,
+          memberEmails: teamSpec.memberKeys
+            .map((k) => usersByKey.get(k)?.email)
+            .filter((email) => typeof email === 'string'),
+        })
       }
     }
 
@@ -194,18 +216,31 @@ export async function runWorkspaceSeed(options) {
   let scriptsSummary = null
   if (moduleSet.has('scripts')) {
     notifyStart('scripts', `Syncing ${fixtures.scripts.length} teleprompter script(s) to Go /v1/sync...`)
-    scriptsSummary = await client.pushScripts(primaryOwnerJwt, fixtures.scripts)
+    const pushed = await client.pushScripts(primaryOwnerJwt, fixtures.scripts)
+    scriptsSummary = {
+      ...pushed,
+      items: fixtures.scripts.map((s) => ({
+        id: s.id,
+        title: s.title,
+        project: s.project,
+        targetWpm: s.targetWpm,
+        hookCount: s.hooks.length,
+        titleVariantCount: s.titleVariants.length,
+      })),
+    }
     notifyDone(
       'scripts',
       `${scriptsSummary.savedCount} script(s) synced (revisionSeq=${scriptsSummary.nextRevisionSeq})`,
     )
   }
 
-  // 5. Client Approval Links (idempotent: 1 open + 1 SHA-256 locked)
+  // 5. Client Approval Links (idempotent by default; --fresh-reviews mints fresh capability URLs)
   let reviewsSummary = []
   if (moduleSet.has('reviews')) {
     notifyStart('reviews', 'Ensuring Client Approval links & SHA-256 Revision Lock...')
-    const rawReviews = await client.ensureReviews(primaryOwnerJwt, fixtures.reviews)
+    const rawReviews = await client.ensureReviews(primaryOwnerJwt, fixtures.reviews, {
+      freshReviews: Boolean(options.freshReviews),
+    })
     reviewsSummary = rawReviews.map((r) => ({
       ...r,
       url: r.url ? (options.showSecrets ? r.url : redactCapabilityUrl(r.url)) : null,
@@ -224,7 +259,9 @@ export async function runWorkspaceSeed(options) {
     const rawHandoff = await client.createHandoffPack(primaryOwnerJwt, fixtures.handoffPack)
     handoffSummary = {
       id: rawHandoff.id,
+      scriptTitle: rawHandoff.scriptTitle,
       fileCount: rawHandoff.fileCount,
+      files: rawHandoff.files,
       url: options.showSecrets ? rawHandoff.url : redactCapabilityUrl(rawHandoff.url),
     }
     notifyDone('handoff', `Handoff pack ready (${handoffSummary.fileCount} NLE/caption files)`)
@@ -266,8 +303,10 @@ export async function runWorkspaceSeed(options) {
         : '••••••'
     directorSummary = {
       roomId: createdRoom.roomId,
+      scriptTitle: fixtures.directorRoom.scriptTitle,
       pinDisplay,
       url: createdRoom.url,
+      wsUrl: `${toWsOrigin(safeOrigins.webOrigin)}/api/v1/director/${createdRoom.roomId}/ws`,
     }
     notifyDone('director', `Director room live (${createdRoom.roomId})`)
   }
@@ -283,8 +322,10 @@ export async function runWorkspaceSeed(options) {
         ? options.password
         : '(redacted — pass --show-secrets to print)',
       users: Array.from(usersByKey.values()).map((u) => ({
+        id: u.userId,
         email: u.email,
         name: u.name,
+        title: u.title,
         role: u.role,
         created: u.created,
       })),
@@ -296,16 +337,23 @@ export async function runWorkspaceSeed(options) {
     apiKey: apiKeySummary,
     director: directorSummary,
     urls: {
+      marketingHome: `${safeOrigins.webOrigin}/`,
       studioApp: `${safeOrigins.webOrigin}/app`,
       scriptsStudio: `${safeOrigins.webOrigin}/app/studio`,
       orgConsole: `${safeOrigins.webOrigin}/app/org`,
       securityNda: `${safeOrigins.webOrigin}/app/security`,
       billing: `${safeOrigins.webOrigin}/app/billing`,
+      resetPassword: `${safeOrigins.webOrigin}/app/reset-password`,
+      authReadyz: `${safeOrigins.authOrigin}/readyz`,
+      authJwks: `${safeOrigins.authOrigin}/api/auth/jwks`,
+      apiReadyz: `${safeOrigins.apiOrigin}/readyz`,
+      apiVersion: `${safeOrigins.apiOrigin}/version`,
       reviews: reviewsSummary
         .filter((r) => Boolean(r.url))
-        .map((r) => ({ key: r.key, locked: r.locked, url: r.url })),
+        .map((r) => ({ key: r.key, id: r.id, title: r.title, locked: r.locked, url: r.url })),
       handoff: handoffSummary?.url ?? null,
       director: directorSummary?.url ?? null,
+      directorWs: directorSummary?.wsUrl ?? null,
     },
   }
 }

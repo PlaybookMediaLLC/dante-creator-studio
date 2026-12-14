@@ -676,7 +676,14 @@ export class DanteSeedClient {
       const key = String(kit.name || '').toLowerCase()
       if (existingNames.has(key)) {
         const match = existing.find((k) => String(k.name || '').toLowerCase() === key)
-        results.push({ id: String(match?.id || ''), name: String(kit.name), created: false })
+        results.push({
+          id: String(match?.id || ''),
+          name: String(kit.name),
+          channelHandle: String(match?.channel_handle || kit.channel_handle || ''),
+          primaryColorHex: String(match?.primary_color_hex || kit.primary_color_hex || ''),
+          accentColorHex: String(match?.accent_color_hex || kit.accent_color_hex || ''),
+          created: false,
+        })
         continue
       }
       const createRes = await this.apiRequest(
@@ -693,6 +700,9 @@ export class DanteSeedClient {
       results.push({
         id: String(createRes.data?.id || ''),
         name: String(kit.name),
+        channelHandle: String(kit.channel_handle || ''),
+        primaryColorHex: String(kit.primary_color_hex || ''),
+        accentColorHex: String(kit.accent_color_hex || ''),
         created: true,
       })
     }
@@ -726,11 +736,13 @@ export class DanteSeedClient {
 
   /**
    * Idempotently ensures client approval links exist (creating 1 open + 1 SHA-256 locked).
+   * Pass `freshReviews: true` to mint fresh clickable capability links on re-runs.
    * Throws on non-2xx list, create, comment, or approve_lock responses.
    * @param {string} jwt
    * @param {Array<any>} reviewSpecs
+   * @param {{ freshReviews?: boolean }} [opts]
    */
-  async ensureReviews(jwt, reviewSpecs) {
+  async ensureReviews(jwt, reviewSpecs, opts = {}) {
     const existingRes = await this.apiRequest(jwt, 'GET', '/v1/reviews')
     if (!existingRes.ok) {
       throw new Error(`Failed to list existing reviews: ${formatApiError(existingRes)}`)
@@ -741,16 +753,19 @@ export class DanteSeedClient {
 
     const results = []
     for (const spec of reviewSpecs) {
-      const existing = existingReviews.find(
-        (r) =>
-          r.scriptId === spec.revision.scriptId &&
-          r.title === spec.revision.title &&
-          r.revoked === false,
-      )
+      const existing = opts.freshReviews
+        ? null
+        : existingReviews.find(
+            (r) =>
+              r.scriptId === spec.revision.scriptId &&
+              r.title === spec.revision.title &&
+              r.revoked === false,
+          )
       if (existing) {
         results.push({
           key: spec.key,
           id: String(existing.id),
+          scriptId: spec.revision.scriptId,
           title: spec.revision.title,
           locked: Boolean(existing.locked),
           url: null, // Raw capability token is one-time only and never returned on list
@@ -814,6 +829,7 @@ export class DanteSeedClient {
       results.push({
         key: spec.key,
         id: String(createRes.data.id || ''),
+        scriptId: spec.revision.scriptId,
         title: spec.revision.title,
         locked,
         url: `${this.webOrigin}/review/${token}`,
@@ -836,8 +852,12 @@ export class DanteSeedClient {
     }
     return {
       id: String(res.data.id || ''),
+      scriptTitle: String(packSpec.scriptTitle || ''),
       url: `${this.webOrigin}/handoff/${res.data.token}`,
       fileCount: Array.isArray(packSpec.inlineFiles) ? packSpec.inlineFiles.length : 0,
+      files: Array.isArray(packSpec.inlineFiles)
+        ? packSpec.inlineFiles.map((f) => String(f.filename || ''))
+        : [],
     }
   }
 

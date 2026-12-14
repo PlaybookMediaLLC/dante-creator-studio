@@ -22,16 +22,19 @@ npm run dev:seed
 ### Non-Interactive & CI Usage
 
 ```bash
-# Seed the full preset immediately without prompts (redacts secrets by default)
+# Seed the full preset and print all clickable local links, accounts, teams, scripts, PINs & IDs
 npm run dev:seed -- --yes --preset full
 
-# Print full local dev password, API key, room PIN & one-time capability URLs
-npm run dev:seed -- --yes --preset full --show-secrets
+# Re-run and mint fresh clickable /review/<token> approval links
+npm run dev:seed -- --yes --preset full --fresh-reviews
+
+# Mask sensitive tokens/password/PIN when recording a demo or sharing terminal output
+npm run dev:seed -- --yes --preset full --redact-secrets
 
 # Preview planned seed operations without writing
 npm run dev:seed -- --yes --dry-run
 
-# Machine-readable JSON output (use npm -s to suppress npm command headers)
+# Machine-readable JSON output (redacts secrets by default; pass --show-secrets to include)
 npm -s run dev:seed -- --json --preset agency | jq .
 ```
 

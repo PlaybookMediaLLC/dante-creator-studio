@@ -36,6 +36,7 @@ export const ALL_MODULES = /** @type {const} */ ([
  *   json: boolean
  *   help: boolean
  *   showSecrets: boolean
+ *   freshReviews: boolean
  * }} CliOptions
  */
 
@@ -58,6 +59,10 @@ export function modulesForPreset(preset) {
 
 /**
  * Parses argv (without node & script path) into validated CliOptions.
+ * Defaults to showing full local dev links/accounts/PINs in human terminal output
+ * (safe because all origins are strictly loopback-only) and redacting in `--json`
+ * mode unless `--show-secrets` is passed. Pass `--redact-secrets` to mask in terminal too.
+ *
  * @param {string[]} argv
  * @param {NodeJS.ProcessEnv} [env]
  * @returns {CliOptions}
@@ -76,10 +81,13 @@ export function parseCliArgs(argv, env = process.env) {
     dryRun: false,
     json: false,
     help: false,
-    showSecrets: false,
+    showSecrets: true,
+    freshReviews: false,
   }
 
   let explicitModules = false
+  let explicitShowSecrets = false
+  let explicitRedactSecrets = false
 
   /**
    * @param {number} i
@@ -108,7 +116,13 @@ export function parseCliArgs(argv, env = process.env) {
       opts.json = true
       opts.yes = true
     } else if (arg === '--show-secrets') {
-      opts.showSecrets = true
+      explicitShowSecrets = true
+      explicitRedactSecrets = false
+    } else if (arg === '--redact-secrets') {
+      explicitRedactSecrets = true
+      explicitShowSecrets = false
+    } else if (arg === '--fresh-reviews') {
+      opts.freshReviews = true
     } else if (arg === '--preset' || arg.startsWith('--preset=')) {
       const val = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : requireValue(i, '--preset')
       if (!arg.includes('=')) i += 1
@@ -175,6 +189,16 @@ export function parseCliArgs(argv, env = process.env) {
     }
   }
 
+  if (explicitRedactSecrets) {
+    opts.showSecrets = false
+  } else if (explicitShowSecrets) {
+    opts.showSecrets = true
+  } else {
+    // Human local terminal gets full clickable URLs/credentials by default;
+    // machine `--json` output stays redacted by default unless `--show-secrets` is passed.
+    opts.showSecrets = !opts.json
+  }
+
   if (!opts.help && opts.password.length < 12) {
     throw new Error(
       'Dev password (--password or DANTE_SEED_PASSWORD) must be at least 12 characters to satisfy Better Auth policy.',
@@ -201,9 +225,11 @@ Options:
   --api-origin <url>        Local Go dante-api origin (default: ${DEFAULT_API_ORIGIN})
   --database-url <url>      Optional loopback Postgres URL for @studio.local email verification
   --password <str>          Local dev password (min 12 chars; prefer DANTE_SEED_PASSWORD env var)
+  --fresh-reviews           Mint fresh clickable /review/<token> links even if reviews already exist
   --dry-run                 Validate safety + show planned seed actions without writing
-  --json                    Output machine-readable JSON report (implies --yes)
-  --show-secrets            Include full dev password, API key, room PIN & capability URLs
+  --json                    Output machine-readable JSON report (implies --yes; redacts secrets unless --show-secrets)
+  --show-secrets            Print full dev password, API key, room PIN & capability URLs (default in terminal)
+  --redact-secrets          Mask dev password, API key, room PIN & capability tokens in output
   -h, --help                Show this help message
 
 Environment Variables:

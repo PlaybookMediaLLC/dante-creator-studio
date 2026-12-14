@@ -22,63 +22,138 @@ const MODULE_LABELS = [
 ]
 
 /**
- * Formats a concise human-readable cheat-sheet summary for Clack's `note()`.
+ * Formats the complete local workspace reference (every link, seeded account,
+ * organization, team, brand kit, script, client review, handoff pack, live
+ * Remote Director room, org API key, and backend endpoint) for Clack's `note()`.
  * Strictly respects redaction produced by `runWorkspaceSeed()`.
  * @param {any} report
  */
 export function formatSeedSummaryNote(report) {
   const lines = [
-    `Web App Console:   ${report.urls.studioApp}`,
-    `Scripts Studio:    ${report.urls.scriptsStudio}`,
-    `Org & Teams:       ${report.urls.orgConsole}`,
-    `Security & NDA:    ${report.urls.securityNda}`,
-    `Billing Console:   ${report.urls.billing}`,
+    '── Web App & Studio Console Links ──────────────────────────────────────',
+    `  Studio Overview:    ${report.urls.studioApp}`,
+    `  Scripts Studio:     ${report.urls.scriptsStudio}`,
+    `  Org & Teams:        ${report.urls.orgConsole}`,
+    `  Security & NDA:     ${report.urls.securityNda}`,
+    `  Trust Billing:      ${report.urls.billing}`,
+    `  Reset Password:     ${report.urls.resetPassword}`,
+    `  Marketing Home:     ${report.urls.marketingHome}`,
     '',
-    `Dev Accounts (password: ${report.credentials.devPasswordDisplay}):`,
+    '── Local Backend Service Endpoints ─────────────────────────────────────',
+    `  dante-auth Ready:   ${report.urls.authReadyz}`,
+    `  dante-auth JWKS:    ${report.urls.authJwks}`,
+    `  dante-api Ready:    ${report.urls.apiReadyz}`,
+    `  dante-api Version:  ${report.urls.apiVersion}`,
+    '',
+    `── Seeded Dev Accounts (Password: ${report.credentials.devPasswordDisplay}) ──`,
     ...report.credentials.users.map(
-      (u) => `  • ${u.email} (${u.role}${u.created ? ', new' : ', existing'})`,
+      (u) =>
+        `  • ${u.email}  [${u.role}] — ${u.name} (${u.title || 'Member'})${u.id ? `  id=${u.id}` : ''} (${u.created ? 'created' : 'existing'})`,
     ),
     '',
-    `Organizations:`,
-    ...report.orgs.map(
-      (o) =>
-        `  • ${o.name} [${o.slug}] — ${o.teams.length} team(s), ${o.brandKits.length} brand kit(s)`,
-    ),
+    '── Organizations, Teams & Brand Kits ───────────────────────────────────',
   ]
 
-  if (report.urls.reviews.length > 0) {
-    lines.push('', 'Client Approval Links:')
-    for (const r of report.urls.reviews) {
-      lines.push(`  • [${r.locked ? 'SHA-256 LOCKED' : 'OPEN REVIEW'}] ${r.url}`)
+  for (const org of report.orgs) {
+    lines.push(
+      `  • ${org.name}  [slug: ${org.slug}]  id=${org.id} (${org.created ? 'created' : 'existing'})`,
+    )
+    if (Array.isArray(org.members) && org.members.length > 0) {
+      lines.push(
+        `      Members (${org.members.length}): ${org.members.map((m) => `${m.email} (${m.role})`).join(', ')}`,
+      )
     }
-  } else if (report.reviews.length > 0) {
-    lines.push('', 'Client Approval Links: existing reviews preserved (tokens are one-time only).')
+    if (Array.isArray(org.teams) && org.teams.length > 0) {
+      for (const team of org.teams) {
+        const roster =
+          Array.isArray(team.memberEmails) && team.memberEmails.length > 0
+            ? ` → ${team.memberEmails.join(', ')}`
+            : ''
+        lines.push(`      Team: ${team.name} (id=${team.id})${roster}`)
+      }
+    }
+    if (Array.isArray(org.brandKits) && org.brandKits.length > 0) {
+      for (const kit of org.brandKits) {
+        const meta = [kit.channelHandle, kit.primaryColorHex, kit.accentColorHex]
+          .filter(Boolean)
+          .join(' · ')
+        lines.push(`      Brand Kit: ${kit.name}${meta ? ` (${meta})` : ''}`)
+      }
+    }
   }
 
-  if (report.urls.handoff) {
-    lines.push('', `Editor Handoff Pack (23.976fps NLE):`, `  • ${report.urls.handoff}`)
+  if (report.scripts) {
+    lines.push(
+      '',
+      `── Synced Teleprompter Scripts (revisionSeq=${report.scripts.nextRevisionSeq}) ──`,
+    )
+    if (Array.isArray(report.scripts.items) && report.scripts.items.length > 0) {
+      for (const script of report.scripts.items) {
+        lines.push(
+          `  • ${script.title}`,
+          `      id=${script.id} · project="${script.project}" · ${script.targetWpm} WPM · ${script.hookCount} hook(s)`,
+        )
+      }
+    } else {
+      lines.push(`  • ${report.scripts.savedCount} script(s) synced`)
+    }
+  }
+
+  if (Array.isArray(report.reviews) && report.reviews.length > 0) {
+    lines.push('', '── Client Approval Links (Zero-Login Review Portal) ────────────────────')
+    let hasMissingToken = false
+    for (const r of report.reviews) {
+      const badge = r.locked ? 'SHA-256 LOCKED' : 'OPEN REVIEW'
+      if (r.url) {
+        lines.push(`  • [${badge}] ${r.title}`, `      ${r.url}  (id=${r.id})`)
+      } else {
+        hasMissingToken = true
+        lines.push(
+          `  • [${badge}] ${r.title}`,
+          `      id=${r.id} (existing — one-time token not re-issued; run with --fresh-reviews for new links)`,
+        )
+      }
+    }
+    if (hasMissingToken) {
+      lines.push('  Tip: Run `npm run dev:seed -- --yes --fresh-reviews` to mint fresh clickable review URLs.')
+    }
+  }
+
+  if (report.handoff) {
+    lines.push(
+      '',
+      '── Zero-Drift 23.976fps Editor Handoff Pack ────────────────────────────',
+      `  URL:    ${report.handoff.url}`,
+      `  ID:     ${report.handoff.id}`,
+      `  Files (${report.handoff.fileCount}): ${(report.handoff.files || []).join(', ')}`,
+    )
   }
 
   if (report.director) {
     lines.push(
       '',
-      `Live Remote Director Room:`,
-      `  • ${report.director.url}  (PIN: ${report.director.pinDisplay})`,
+      '── Live Remote Director Room (WebSocket) ───────────────────────────────',
+      `  URL:    ${report.director.url}`,
+      `  PIN:    ${report.director.pinDisplay}`,
+      `  Room:   ${report.director.roomId}`,
+      `  WS:     ${report.director.wsUrl}`,
     )
   }
 
   if (report.apiKey) {
     lines.push(
       '',
-      `Org-Scoped Automation API Key (${report.apiKey.scopes.join(', ')}):`,
-      `  • ${report.apiKey.keyDisplay}`,
+      '── Org-Scoped Automation API Key ───────────────────────────────────────',
+      `  Key:    ${report.apiKey.keyDisplay}`,
+      `  ID:     ${report.apiKey.id}`,
+      `  Scopes: ${report.apiKey.scopes.join(', ')}`,
     )
   }
 
   if (report.secretsRedacted) {
     lines.push(
       '',
-      `Note: Sensitive tokens, dev password & PIN are redacted. Re-run with --show-secrets to print raw values.`,
+      'Note: Sensitive tokens, dev password & PIN are redacted. Re-run with --show-secrets to print raw values.',
     )
   }
 
@@ -239,6 +314,7 @@ export async function runCli(argv = process.argv.slice(2)) {
       password: opts.password,
       dryRun,
       showSecrets: opts.showSecrets,
+      freshReviews: opts.freshReviews,
       onStageStart: (_stage, msg) => {
         if (spinner) {
           spinner.start(msg)
@@ -264,7 +340,7 @@ export async function runCli(argv = process.argv.slice(2)) {
       return 0
     }
 
-    p.note(formatSeedSummaryNote(report), 'Seeded Local Workspace Ready')
+    p.note(formatSeedSummaryNote(report), 'Seeded Local Workspace — Full Reference')
     p.outro(`Open ${report.urls.studioApp} in your browser to start developing!`)
     return 0
   } catch (err) {

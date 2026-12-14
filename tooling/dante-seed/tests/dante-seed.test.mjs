@@ -166,8 +166,14 @@ test('CLI arg parser enforces password policy on both --password and DANTE_SEED_
   assert.equal(parsed.yes, true)
   assert.equal(parsed.preset, 'solo')
   assert.equal(parsed.dryRun, true)
+  assert.equal(parsed.showSecrets, true, 'terminal mode defaults to printing full local dev credentials & links')
+  assert.equal(parsed.freshReviews, false)
   assert.ok(parsed.modules.includes('scripts'))
   assert.ok(!parsed.modules.includes('teams'))
+
+  const redactedTerm = parseCliArgs(['--yes', '--redact-secrets', '--fresh-reviews'])
+  assert.equal(redactedTerm.showSecrets, false)
+  assert.equal(redactedTerm.freshReviews, true)
 
   const dashPass = parseCliArgs(['--password', '-DashStartPass2026!'])
   assert.equal(dashPass.password, '-DashStartPass2026!')
@@ -175,7 +181,11 @@ test('CLI arg parser enforces password policy on both --password and DANTE_SEED_
   const jsonMode = parseCliArgs(['--json', '--modules=reviews,handoff'])
   assert.equal(jsonMode.json, true)
   assert.equal(jsonMode.yes, true)
+  assert.equal(jsonMode.showSecrets, false, '--json mode defaults to redacted secrets')
   assert.deepEqual(jsonMode.modules, ['users', 'orgs', 'reviews', 'handoff'])
+
+  const jsonRevealed = parseCliArgs(['--json', '--show-secrets'])
+  assert.equal(jsonRevealed.showSecrets, true)
 
   assert.throws(() => parseCliArgs(['--preset', 'enterprise']), /Invalid --preset/)
   assert.throws(() => parseCliArgs(['--password', 'short']), /at least 12 characters/)
@@ -698,11 +708,35 @@ test('full workspace seed + idempotent re-run + secret redaction against strict 
     assert.equal(mock.state.handoffs.length, 2)
     assert.equal(mock.state.rooms.length, 2)
 
-    // With showSecrets: true, password, PIN & handoff token are shown
+    // With showSecrets: true, full links, accounts, teams, brand kits, scripts, password, PIN & handoff files are printed
     const noteRevealed = formatSeedSummaryNote(run2)
     assert.ok(noteRevealed.includes('DanteDevStudio!2026'))
     assert.ok(noteRevealed.includes('654321'))
     assert.ok(noteRevealed.includes('hotok_secret_value'))
+    assert.ok(noteRevealed.includes('/app/reset-password'))
+    assert.ok(noteRevealed.includes('/api/auth/jwks'))
+    assert.ok(noteRevealed.includes('Studio Owner & Host'))
+    assert.ok(noteRevealed.includes('@PlaybookStudio'))
+    assert.ok(noteRevealed.includes('flagship-launch-23976.fcpxml'))
+    assert.ok(noteRevealed.includes('Zero-Drift NLE Pipeline'))
+    assert.ok(noteRevealed.includes('ws://127.0.0.1:'))
+
+    // Run 3 with freshReviews: true mints fresh clickable review links
+    const run3 = await runWorkspaceSeed({
+      preset: 'full',
+      modules: ['users', 'orgs', 'reviews'],
+      webOrigin: mock.origin,
+      authOrigin: mock.origin,
+      apiOrigin: mock.origin,
+      password: 'DanteDevStudio!2026',
+      dryRun: false,
+      showSecrets: true,
+      freshReviews: true,
+      verifyLocalEmailImpl: mock.verifyEmail,
+    })
+    assert.equal(run3.reviews.filter((r) => r.created).length, 2)
+    assert.equal(run3.urls.reviews.length, 2)
+    assert.ok(formatSeedSummaryNote(run3).includes('/review/revtok_secret_value'))
   } finally {
     await mock.close()
   }
