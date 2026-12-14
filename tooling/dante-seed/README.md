@@ -1,41 +1,41 @@
-# `@dante/dev-seed-cli` — Clack Local Workspace Seeder
+# `@dante/dev-seed-cli` — Unified 1-Command Clack Local Dev CLI
 
-Interactive [`@clack/prompts`](https://github.com/bombshell-dev/clack) CLI that populates a fresh local **Dante Cloud SaaS** stack (`PostgreSQL 16` + `Redis 7` + `dante-auth` + Go `dante-api` + Vite web app) with realistic, ready-to-develop studio data via real API calls.
+Single-command interactive [`@clack/prompts`](https://github.com/bombshell-dev/clack) control center that manages and seeds your entire local **Dante Cloud SaaS** stack (`PostgreSQL 16` + `Redis 7` + `dante-auth` + Go `dante-api` + Vite web app) from one entrypoint—with zero manual setup even on a fresh clone.
 
-## Quickstart
+## 1-Command Quickstart
 
 ```bash
-# 1. Install the standalone seeder CLI dependency (fresh clone)
-npm run dev:seed:install
-
-# 2. Start PostgreSQL, Redis, dante-auth (9899), and dante-api (9898)
-#    (Override POSTGRES_HOST_PORT=5434 if port 5432 is already in use locally)
-docker compose up -d --build
-
-# 3. Start Vite web app locally (4173)
-npm run web:dev
-
-# 4. Run the interactive Clack workspace seeder
-npm run dev:seed
+npm run dev
 ```
+
+*(Alias: `npm run dev:seed`)*
+
+On first run, `tooling/dante-seed/bin/bootstrap.mjs` automatically installs `@clack/prompts` if missing and launches the interactive Clack menu where **all** options stem from one place:
+
+1. **Start full local stack & seed workspace (Recommended)** — starts Docker Compose (`postgres`, `redis`, `dante-auth`, `dante-api`, auto-picking free Postgres/Redis host ports if `5432`/`6379` are busy), writes gitignored `web/.dev.vars`, ensures Vite (`127.0.0.1:4173`) is running, seeds your chosen preset/modules, and prints the complete clickable workspace reference.
+2. **Seed workspace (stack already running)** — pick preset (`full` / `agency` / `solo`), toggle modules, choose fresh review links / redaction / dry-run / custom local endpoints, and print every link & credential.
+3. **Mint fresh clickable Review, Handoff & Director links** — one-click refresh of `/review/<token>`, `/handoff/<token>`, and `/director/<roomId>` (+ 6-digit PIN).
+4. **Check local stack status & health** — inspects Docker containers and `/readyz` probes across `dante-auth`, `dante-api`, and Vite.
+5. **Reset & wipe local dev database, then re-seed clean slate** — confirmed `docker compose down -v`, restart, and fresh seed.
+6. **Stop local Docker Compose stack** — runs `docker compose down` preserving database volumes.
 
 ### Non-Interactive & CI Usage
 
 ```bash
-# Seed the full preset and print all clickable local links, accounts, teams, scripts, PINs & IDs
-npm run dev:seed -- --yes --preset full
+# Start full local stack (Docker + Vite) and seed everything non-interactively
+npm run dev -- --yes --action start --preset full
 
-# Re-run and mint fresh clickable /review/<token> approval links
-npm run dev:seed -- --yes --preset full --fresh-reviews
+# Seed against an already-running stack and mint fresh review links
+npm run dev -- --yes --preset full --fresh-reviews
+
+# Check stack status as JSON
+npm -s run dev -- --json --action status | jq .
 
 # Mask sensitive tokens/password/PIN when recording a demo or sharing terminal output
-npm run dev:seed -- --yes --preset full --redact-secrets
+npm run dev -- --yes --preset full --redact-secrets
 
-# Preview planned seed operations without writing
-npm run dev:seed -- --yes --dry-run
-
-# Machine-readable JSON output (redacts secrets by default; pass --show-secrets to include)
-npm -s run dev:seed -- --json --preset agency | jq .
+# Dry-run preview (no writes)
+npm -s run dev -- --json --dry-run --preset agency | jq .
 ```
 
 ## What Gets Seeded
@@ -46,7 +46,7 @@ npm -s run dev:seed -- --json --preset agency | jq .
 | **Organizations & Teams** | Idempotent | `Playbook Flagship Studio` (`Production Crew`, `Editing Desk`) & `Acme Agency Sandbox` (`Client Review Pod`) |
 | **Channel Brand Kits** | Idempotent | `YouTube Flagship 4K`, `Shorts Vertical Lab`, `Enterprise Keynote Desk` |
 | **Synced Scripts** | Idempotent | 3 multi-cue teleprompter scripts with A/B hooks and Anti-Clickbait title variants |
-| **Client Approval Links** | Idempotent | 1 open review with client comment + 1 cryptographically locked SHA-256 Revision Lock |
+| **Client Approval Links** | Idempotent (`--fresh-reviews` mints new) | 1 open review with client comment + 1 cryptographically locked SHA-256 Revision Lock |
 | **Org Automation API Key** | Idempotent | Reuses existing `Local Dev Automation Key` (`scripts:read`, `director:control`) or mints once |
 | **Editor Handoff Pack** | Ephemeral per run | Fresh rational `23.976fps` (`1001/24000s`, `01:00:00:00` start TC) `.fcpxml`, `.edl`, `.csv`, `.srt`, `.vtt` |
 | **Remote Director Room** | Ephemeral per run | Fresh live WebSocket room with 6-digit pairing PIN |

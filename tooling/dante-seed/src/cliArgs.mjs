@@ -8,6 +8,15 @@ export const DEFAULT_DEV_PASSWORD = 'DanteDevStudio!2026'
 
 export const VALID_PRESETS = /** @type {const} */ (['full', 'agency', 'solo'])
 
+export const VALID_ACTIONS = /** @type {const} */ ([
+  'start',
+  'seed',
+  'status',
+  'fresh-links',
+  'reset',
+  'stop',
+])
+
 export const ALL_MODULES = /** @type {const} */ ([
   'users',
   'orgs',
@@ -22,9 +31,13 @@ export const ALL_MODULES = /** @type {const} */ ([
 
 /**
  * @typedef {'full' | 'agency' | 'solo'} SeedPreset
+ * @typedef {typeof VALID_ACTIONS[number]} CliAction
  * @typedef {typeof ALL_MODULES[number]} SeedModule
  * @typedef {{
+ *   action: CliAction | null
  *   yes: boolean
+ *   build: boolean
+ *   confirmReset: boolean
  *   preset: SeedPreset
  *   modules: SeedModule[]
  *   webOrigin: string
@@ -70,7 +83,10 @@ export function modulesForPreset(preset) {
 export function parseCliArgs(argv, env = process.env) {
   /** @type {CliOptions} */
   const opts = {
+    action: null,
     yes: false,
+    build: false,
+    confirmReset: false,
     preset: 'full',
     modules: [...ALL_MODULES],
     webOrigin: env.DANTE_SEED_WEB_ORIGIN || DEFAULT_WEB_ORIGIN,
@@ -110,6 +126,10 @@ export function parseCliArgs(argv, env = process.env) {
       opts.help = true
     } else if (arg === '-y' || arg === '--yes' || arg === '--non-interactive') {
       opts.yes = true
+    } else if (arg === '--build') {
+      opts.build = true
+    } else if (arg === '--confirm-reset') {
+      opts.confirmReset = true
     } else if (arg === '--dry-run') {
       opts.dryRun = true
     } else if (arg === '--json') {
@@ -123,6 +143,13 @@ export function parseCliArgs(argv, env = process.env) {
       explicitShowSecrets = false
     } else if (arg === '--fresh-reviews') {
       opts.freshReviews = true
+    } else if (arg === '--action' || arg.startsWith('--action=')) {
+      const val = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : requireValue(i, '--action')
+      if (!arg.includes('=')) i += 1
+      if (!VALID_ACTIONS.includes(/** @type {CliAction} */ (val))) {
+        throw new Error(`Invalid --action "${val}". Expected one of: ${VALID_ACTIONS.join(', ')}.`)
+      }
+      opts.action = /** @type {CliAction} */ (val)
     } else if (arg === '--preset' || arg.startsWith('--preset=')) {
       const val = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : requireValue(i, '--preset')
       if (!arg.includes('=')) i += 1
@@ -210,13 +237,18 @@ export function parseCliArgs(argv, env = process.env) {
 
 export function formatHelpText() {
   return `
-Dante Cloud Local Workspace Seeder (@dante/dev-seed-cli)
+Dante Cloud — Unified Local Dev CLI (@dante/dev-seed-cli)
 
-Usage:
-  npm run dev:seed -- [options]
-  npm -s run dev:seed -- --json            # Pure JSON stdout (no npm banner)
+Single Command Quickstart:
+  npm run dev                              # Interactive Clack menu (start stack, seed, status, reset, stop)
+  npm run dev -- --yes                     # Non-interactive seed against running stack
+  npm run dev -- --yes --action start      # Start Docker + Vite + seed full workspace
+  npm -s run dev -- --json --dry-run       # Machine-readable JSON output (no npm banner)
 
 Options:
+  --action <name>           One of: ${VALID_ACTIONS.join(', ')} (interactive menu when omitted)
+  --build                   Rebuild Docker images when starting/resetting stack
+  --confirm-reset           Required for non-interactive \`--action reset\` (wipes Docker volumes)
   -y, --yes                 Run non-interactively using defaults or provided flags
   --preset <name>           Seed profile: full (default), agency, or solo
   --modules <csv>           Comma-separated modules: ${ALL_MODULES.join(',')}

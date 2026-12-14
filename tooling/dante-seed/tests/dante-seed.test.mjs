@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -9,7 +11,7 @@ import { promisify } from 'node:util'
 
 import { parseCliArgs } from '../src/cliArgs.mjs'
 import { DanteSeedClient, mergeSetCookies } from '../src/client.mjs'
-import { formatSeedSummaryNote } from '../src/prompts.mjs'
+import { formatSeedSummaryNote, formatStackStatusNote } from '../src/prompts.mjs'
 import {
   assertAllOriginsSafe,
   assertOriginResolvesToLoopback,
@@ -19,9 +21,11 @@ import {
   validateLoopbackOrigin,
 } from '../src/safety.mjs'
 import { runWorkspaceSeed } from '../src/seeder.mjs'
+import { ensureLocalWebDevVars, pickAvailablePort, waitForEndpoint } from '../src/stack.mjs'
 
 const execFileAsync = promisify(execFile)
 const BIN_PATH = resolve(fileURLToPath(new URL('../bin/dante-seed.mjs', import.meta.url)))
+const BOOTSTRAP_PATH = resolve(fileURLToPath(new URL('../bin/bootstrap.mjs', import.meta.url)))
 const CANONICAL_ROLES = new Set(['owner', 'admin', 'creator', 'editor'])
 
 test('safety guard accepts strict loopback origins only', () => {
@@ -187,6 +191,11 @@ test('CLI arg parser enforces password policy on both --password and DANTE_SEED_
   const jsonRevealed = parseCliArgs(['--json', '--show-secrets'])
   assert.equal(jsonRevealed.showSecrets, true)
 
+  const actionParsed = parseCliArgs(['--action', 'start', '--build', '--yes'])
+  assert.equal(actionParsed.action, 'start')
+  assert.equal(actionParsed.build, true)
+
+  assert.throws(() => parseCliArgs(['--action', 'deploy-prod']), /Invalid --action/)
   assert.throws(() => parseCliArgs(['--preset', 'enterprise']), /Invalid --preset/)
   assert.throws(() => parseCliArgs(['--password', 'short']), /at least 12 characters/)
   assert.throws(
@@ -797,7 +806,7 @@ test('CLI subprocess blocks production domain, returns clean JSON on invalid fla
   assert.match(errPayload.error, /Invalid --preset/)
 
   const { stdout } = await execFileAsync(process.execPath, [
-    BIN_PATH,
+    BOOTSTRAP_PATH,
     '--json',
     '--dry-run',
     '--preset',
@@ -807,4 +816,127 @@ test('CLI subprocess blocks production domain, returns clean JSON on invalid fla
   assert.equal(parsed.dryRun, true)
   assert.equal(parsed.preset, 'solo')
   assert.equal(parsed.planned.users.length, 1)
+
+  // Non-interactive `--action reset` without `--confirm-reset` MUST fail closed
+  let resetErr = null
+  try {
+    await execFileAsync(process.execPath, [BOOTSTRAP_PATH, '--json', '--action', 'reset'])
+  } catch (err) {
+    resetErr = err
+  }
+  assert.ok(resetErr, 'expected non-interactive reset without --confirm-reset to fail closed')
+  const resetPayload = JSON.parse(String(resetErr.stderr).trim())
+  assert.equal(resetPayload.ok, false)
+  assert.match(resetPayload.error, /--confirm-reset/)
+})
+
+test('stack helpers pick free local port, preserve unrelated web/.dev.vars keys, fail fast on early exit, and format stack status', async () => {
+  const picked = await pickAvailablePort([5432, 5434, 5435], async (port) => port === 5434)
+  assert.equal(picked, 5434)
+
+  const tmpRepo = mkdtempSync(resolve(tmpdir(), 'dante-seed-stack-'))
+  try {
+    mkdirSync(resolve(tmpRepo, 'web'), { recursive: true })
+    const devVarsPath = resolve(tmpRepo, 'web', '.dev.vars')
+
+    // Pre-populate unrelated developer secrets, comments, and a prefix-colliding stale port
+    writeFileSync(
+      devVarsPath,
+      [
+        '# Local developer secrets — must NEVER be wiped',
+        'GEMINI_API_KEY=local-gemini-test-key',
+        '# DANTE_AUTH_ORIGIN=http://127.0.0.1:9899',
+        'DANTE_AUTH_ORIGIN=http://127.0.0.1:98990',
+        'RESEND_API_KEY=local-resend-test-key',
+        '',
+      ].join('\n'),
+      'utf8',
+    )
+
+    const res1 = ensureLocalWebDevVars(
+      {
+        webOrigin: 'http://127.0.0.1:4173',
+        authOrigin: 'http://127.0.0.1:9899',
+        apiOrigin: 'http://127.0.0.1:9898',
+      },
+      tmpRepo,
+    )
+    assert.equal(res1.updated, true)
+    const content = readFileSync(res1.path, 'utf8')
+    assert.match(content, /^# Local developer secrets — must NEVER be wiped$/m)
+    assert.match(content, /^GEMINI_API_KEY=local-gemini-test-key$/m)
+    assert.match(content, /^RESEND_API_KEY=local-resend-test-key$/m)
+    assert.match(content, /^DANTE_AUTH_ORIGIN=http:\/\/127\.0\.0\.1:9899$/m)
+    assert.match(content, /^DANTE_GO_API_ORIGIN=http:\/\/127\.0\.0\.1:9898$/m)
+    assert.ok(!content.includes(':98990'), 'stale colliding origin must be replaced')
+
+    // Second call is idempotent
+    const res2 = ensureLocalWebDevVars(
+      {
+        webOrigin: 'http://127.0.0.1:4173',
+        authOrigin: 'http://127.0.0.1:9899',
+        apiOrigin: 'http://127.0.0.1:9898',
+      },
+      tmpRepo,
+    )
+    assert.equal(res2.updated, false)
+
+    // Rejects non-loopback origins before touching disk
+    assert.throws(
+      () =>
+        ensureLocalWebDevVars(
+          {
+            webOrigin: 'http://127.0.0.1:4173',
+            authOrigin: 'https://auth.usedante.app',
+            apiOrigin: 'http://127.0.0.1:9898',
+          },
+          tmpRepo,
+        ),
+      /SAFETY BLOCK/,
+    )
+  } finally {
+    rmSync(tmpRepo, { recursive: true, force: true })
+  }
+
+  let attempts = 0
+  await waitForEndpoint('http://127.0.0.1:9898/readyz', {
+    timeoutMs: 3000,
+    intervalMs: 10,
+    fetchImpl: async () => {
+      attempts += 1
+      return new Response('ok', { status: attempts >= 2 ? 200 : 503 })
+    },
+  })
+  assert.equal(attempts, 2)
+
+  // Fail fast when spawned process exits early
+  await assert.rejects(
+    () =>
+      waitForEndpoint('http://127.0.0.1:4173/', {
+        timeoutMs: 10_000,
+        intervalMs: 10,
+        getAbortError: () => 'Vite dev server exited early (code=1)',
+      }),
+    /exited early/,
+  )
+
+  const statusNote = formatStackStatusNote({
+    origins: {
+      webOrigin: 'http://127.0.0.1:4173',
+      authOrigin: 'http://127.0.0.1:9899',
+      apiOrigin: 'http://127.0.0.1:9898',
+    },
+    health: {
+      web: { healthy: true },
+      auth: { healthy: true },
+      api: { healthy: false },
+    },
+    docker: {
+      dockerAvailable: true,
+      services: [{ service: 'postgres', state: 'running', health: 'healthy' }],
+    },
+  })
+  assert.ok(statusNote.includes('[READY]'))
+  assert.ok(statusNote.includes('[OFFLINE]'))
+  assert.ok(statusNote.includes('postgres: running (healthy)'))
 })
