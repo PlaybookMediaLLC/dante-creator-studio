@@ -2,10 +2,11 @@ import { breadcrumbScript } from '../data/seo'
 import { createFileRoute } from '@tanstack/react-router'
 import { BandFrame } from '../components/layout/BandFrame'
 import { FinalCtaBand } from '../components/sections/FinalCtaBand'
-import { CHANGELOG_RELEASES, formatReleaseDate, releaseAnchor } from '../data/changelog'
 import { SITE } from '../data/site'
+import { getChangelogReleases } from '../server/changelog'
 
 export const Route = createFileRoute('/changelog')({
+  loader: () => getChangelogReleases(),
   head: () => ({
     meta: [
       { title: `Release Notes & Changelog — ${SITE.name}` },
@@ -27,6 +28,7 @@ export const Route = createFileRoute('/changelog')({
 })
 
 function ChangelogPage() {
+  const releases = Route.useLoaderData()
   return (
     <>
       <BandFrame variant="plain">
@@ -44,17 +46,17 @@ function ChangelogPage() {
 
       <BandFrame>
         <div className="pad prose is-left">
-          {CHANGELOG_RELEASES.map((rel) => (
+          {releases.map((rel) => (
             <section
               key={rel.version}
               className="release"
-              aria-labelledby={releaseAnchor(rel.version)}
+              aria-labelledby={rel.anchor}
             >
               <p className="eyebrow release-meta">
                 <span className="tag-version">v{rel.version}</span>
-                <time dateTime={rel.isoDate}>{formatReleaseDate(rel.isoDate)}</time>
+                <time dateTime={rel.isoDate}>{rel.formattedDate}</time>
               </p>
-              <h2 id={releaseAnchor(rel.version)}>Version {rel.version}</h2>
+              <h2 id={rel.anchor}>Version {rel.version}</h2>
               {rel.sections.length === 0 && (
                 <p>Maintenance release with build and website fixes only.</p>
               )}

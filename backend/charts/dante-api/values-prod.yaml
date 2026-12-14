@@ -1,0 +1,81 @@
+# Production overrides for dante-api.
+# Usage:
+#   helm upgrade --install dante-api ./charts/dante-api -f ./charts/dante-api/values-prod.yaml
+
+replicaCount: 3
+
+image:
+  repository: ghcr.io/playbookmediallc/dante-api
+  tag: "1.0.0"
+  pullPolicy: IfNotPresent
+
+config:
+  useEnt: true
+  entAutoMigrate: false
+  requireProdStores: true
+  entSlowQueryThreshold: "100ms"
+  httpServerShutdownTimeout: "25s"
+  shutdownReadinessDelay: "5s"
+  corsAllowedOrigins: "https://creators.usedante.app"
+  # Narrowed to cluster ingress pod CIDR — override to match your cluster's actual ingress/pod CIDR.
+  trustedProxyCIDRs:
+    - "10.244.0.0/16"
+  trustCloudflareIP: true
+  auth:
+    origin: "https://auth.usedante.app"
+    jwksURL: "https://auth.usedante.app/api/auth/jwks"
+    jwtIssuer: "https://creators.usedante.app"
+    jwtAudience: "dante-api"
+  billing:
+    returnURL: "https://creators.usedante.app/app/billing"
+    appleEnvironment: "Production"
+    # Set to the numeric App Store Connect Apple ID (int64) for StoreKit 2 Server Notification verification.
+    appleAppID: ""
+    appleBundleID: "com.playbookmedia.dante"
+    emailFrom: "Dante for Creators <billing@usedante.app>"
+
+secrets:
+  # Single ExternalSecret / SealedSecret holding:
+  #   DANTE_DATABASE_URL, DANTE_REDIS_ADDR,
+  #   DANTE_AUTH_WEBHOOK_SECRET, DANTE_AUTH_SERVICE_SECRET,
+  #   DANTE_STRIPE_SECRET_KEY, DANTE_STRIPE_WEBHOOK_SECRET,
+  #   DANTE_R2_ACCESS_KEY_ID, DANTE_R2_SECRET_ACCESS_KEY,
+  #   DANTE_RESEND_API_KEY, DANTE_GEMINI_API_KEY, DANTE_METRICS_TOKEN
+  existingSecret: "dante-api-secrets"
+
+hpa:
+  enabled: true
+  minReplicas: 3
+  maxReplicas: 12
+  cpu: 70
+
+podDisruptionBudget:
+  minAvailable: 2
+
+serviceMonitor:
+  enabled: true
+  interval: 15s
+  authorizationSecret:
+    name: "dante-api-secrets"
+    key: "DANTE_METRICS_TOKEN"
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    cpu: 1000m
+    memory: 1Gi
+
+terminationGracePeriodSeconds: 60
+
+migrationJob:
+  enabled: true
+
+networkPolicy:
+  enabled: true
+
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: ScheduleAnyway

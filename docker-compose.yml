@@ -1,0 +1,131 @@
+# Local Development Stack — NOT for staging or production.
+# Composes local dev services for Dante Cloud SaaS:
+#   - PostgreSQL 16 (shared local database for dante-auth & dante-api Ent ORM)
+#   - Redis 7 (local Remote Director Pub/Sub + real-time JWT/API-key revocation)
+#   - dante-auth (standalone Node Better Auth 1.7.30 with all 18 enterprise plugins)
+#   - dante-api (Go HTTP + gRPC microservice with 19 Ent middlewares + podcli)
+#
+# WARNING: Uses hardcoded dev-only credentials and sslmode=disable. NEVER deploy this
+# compose file to staging or production (use backend/charts/dante-api with values-prod.yaml).
+#
+# Usage:
+#   docker compose up --build
+#   # Then run Vite frontend locally pointing to http://127.0.0.1:9899 & http://127.0.0.1:9898
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-dante_cloud}
+      POSTGRES_USER: ${POSTGRES_USER:-dante}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dante_local_dev_password}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - dante_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dante} -d ${POSTGRES_DB:-dante_cloud}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - dante_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  dante-auth:
+    build:
+      context: ./web
+      dockerfile: Dockerfile.auth
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      PORT: "9899"
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://127.0.0.1:4173}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-dev-only-better-auth-secret-replace-in-production-32chars}
+      DANTE_SCIM_CREDENTIAL_HASH_SECRET: ${DANTE_SCIM_CREDENTIAL_HASH_SECRET:-dev-only-scim-secret-replace-in-production-32chars}
+      DANTE_AUTH_WEBHOOK_SECRET: ${DANTE_AUTH_WEBHOOK_SECRET:-dev-only-webhook-secret-replace-in-production-32chars}
+      DANTE_AUTH_SERVICE_SECRET: ${DANTE_AUTH_SERVICE_SECRET:-dev-only-service-secret-replace-in-production-32chars}
+      DANTE_GO_API_ORIGIN: http://127.0.0.1:9898
+      DANTE_AUTH_AUTO_MIGRATE: "true"
+      DATABASE_URL: postgres://${POSTGRES_USER:-dante}:${POSTGRES_PASSWORD:-dante_local_dev_password}@postgres:5432/${POSTGRES_DB:-dante_cloud}?sslmode=disable
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      DANTE_EMAIL_FROM: ${DANTE_EMAIL_FROM:-Dante for Creators <auth@usedante.app>}
+      APPLE_CLIENT_ID: ${APPLE_CLIENT_ID:-}
+      APPLE_CLIENT_SECRET: ${APPLE_CLIENT_SECRET:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+    ports:
+      - "127.0.0.1:9899:9899"
+      - "127.0.0.1:9898:9898"
+      - "127.0.0.1:9999:9999"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9899/healthz || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+  dante-api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    # Share dante-auth's loopback namespace in local compose so both services communicate
+    # over http://127.0.0.1 without weakening production HTTPS/SSRF origin validation.
+    network_mode: "service:dante-auth"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      dante-auth:
+        condition: service_healthy
+    environment:
+      DANTE_HOST: "0.0.0.0"
+      DANTE_PORT: "9898"
+      DANTE_GRPC_PORT: "9999"
+      DANTE_USE_ENT: "true"
+      DANTE_ENT_AUTO_MIGRATE: "true"
+      DANTE_DATABASE_URL: postgres://${POSTGRES_USER:-dante}:${POSTGRES_PASSWORD:-dante_local_dev_password}@postgres:5432/${POSTGRES_DB:-dante_cloud}?sslmode=disable
+      DANTE_REDIS_ADDR: redis:6379
+      DANTE_AUTH_ORIGIN: http://127.0.0.1:9899
+      DANTE_JWKS_URL: http://127.0.0.1:9899/api/auth/jwks
+      DANTE_JWT_ISSUER: ${BETTER_AUTH_URL:-http://127.0.0.1:4173}
+      DANTE_JWT_AUDIENCE: dante-api
+      DANTE_AUTH_WEBHOOK_SECRET: ${DANTE_AUTH_WEBHOOK_SECRET:-dev-only-webhook-secret-replace-in-production-32chars}
+      DANTE_AUTH_SERVICE_SECRET: ${DANTE_AUTH_SERVICE_SECRET:-dev-only-service-secret-replace-in-production-32chars}
+      DANTE_CORS_ALLOWED_ORIGINS: ${DANTE_CORS_ALLOWED_ORIGINS:-http://127.0.0.1:4173,http://localhost:4173,https://creators.usedante.app}
+      DANTE_GEMINI_API_KEY: ${DANTE_GEMINI_API_KEY:-}
+      DANTE_STRIPE_SECRET_KEY: ${DANTE_STRIPE_SECRET_KEY:-}
+      DANTE_STRIPE_WEBHOOK_SECRET: ${DANTE_STRIPE_WEBHOOK_SECRET:-}
+      DANTE_R2_ACCOUNT_ID: ${DANTE_R2_ACCOUNT_ID:-}
+      DANTE_R2_BUCKET: ${DANTE_R2_BUCKET:-}
+      DANTE_R2_ACCESS_KEY_ID: ${DANTE_R2_ACCESS_KEY_ID:-}
+      DANTE_R2_SECRET_ACCESS_KEY: ${DANTE_R2_SECRET_ACCESS_KEY:-}
+      DANTE_RESEND_API_KEY: ${DANTE_RESEND_API_KEY:-}
+      DANTE_APPLE_ENVIRONMENT: ${DANTE_APPLE_ENVIRONMENT:-Production}
+    healthcheck:
+      test: ["CMD", "/app/podcli", "check", "http", "http://127.0.0.1:9898/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+volumes:
+  dante_pgdata:
+  dante_redisdata:

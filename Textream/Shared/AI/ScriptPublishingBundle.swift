@@ -629,20 +629,49 @@ nonisolated struct ScriptPublishingBundle: Identifiable, Codable, Equatable, Sen
 
     /// Computes a deterministic SHA-256 fingerprint of the current publishing selections for Revision Lock.
     nonisolated func computeRevisionHash(scriptText: String, winningTitle: String) -> String {
-        let joined = [
+        let titlesPart = platformTitles.map { "\($0.platform.rawValue):\($0.title)" }.joined(separator: "|")
+        let descriptionPart: String = descriptionPack.map { pack in
+            let takeaways = pack.keyTakeaways.joined(separator: ",")
+            let hashtags = pack.hashtags.joined(separator: ",")
+            let refs = pack.sourceReferences.map {
+                "\($0.label)|\($0.urlString)|\($0.verifiedLocal)|\($0.rationale)"
+            }.joined(separator: ";")
+            return [
+                pack.shortSummary,
+                pack.fullDescription,
+                takeaways,
+                hashtags,
+                pack.pinnedComment,
+                refs
+            ].joined(separator: "\u{1E}")
+        } ?? ""
+        let captionsPart = captionPacks.map {
+            "\($0.localeIdentifier):\($0.cueCount):\($0.timecodeLocked):\($0.srtContent):\($0.vttContent)"
+        }.joined(separator: "|")
+        let socialPart = socialCaptions.map {
+            "\($0.platform.rawValue):\($0.caption):\($0.hashtags.joined(separator: ",")):\($0.callToAction)"
+        }.joined(separator: "|")
+        let formatsPart = formatOutputs.map { "\($0.presetID):\($0.outputFilename):\($0.fileSizeBytes)" }.joined(separator: "|")
+        let licenseLedgerPart = assetLicenseLedger.map {
+            "\($0.assetName):\($0.kind.rawValue):\($0.licenseStatus.rawValue):\($0.sourceProvider):\($0.licenseReference):\($0.attributionText)"
+        }.joined(separator: "|")
+        let brandPart = brandAudit.map { "\($0.brandKitName):\($0.scores.overallScore):\($0.deterministicChecksPassed)" } ?? ""
+        let parts: [String] = [
             scriptID.uuidString,
             scriptText,
             winningTitle,
             selectedCandidate?.assetID ?? "",
-            platformTitles.map { "\($0.platform.rawValue):\($0.title)" }.joined(separator: "|"),
+            titlesPart,
             chapterPack?.formattedCopyBlock ?? "",
-            descriptionPack?.fullDescription ?? "",
-            captionPacks.map { "\($0.localeIdentifier):\($0.cueCount):\($0.srtContent)" }.joined(separator: "|"),
-            socialCaptions.map { "\($0.platform.rawValue):\($0.caption)" }.joined(separator: "|"),
-            formatOutputs.map { "\($0.presetID):\($0.outputFilename):\($0.fileSizeBytes)" }.joined(separator: "|"),
+            descriptionPart,
+            captionsPart,
+            socialPart,
+            formatsPart,
+            licenseLedgerPart,
             copyrightAudit?.overallSeverity.rawValue ?? "",
-            brandAudit.map { "\($0.brandKitName):\($0.scores.overallScore):\($0.deterministicChecksPassed)" } ?? ""
-        ].joined(separator: "\u{1F}")
+            brandPart
+        ]
+        let joined = parts.joined(separator: "\u{1F}")
         let data = Data(joined.utf8)
         #if canImport(CryptoKit)
         let digest = SHA256.hash(data: data)
@@ -708,10 +737,31 @@ actor PublishingBundleStore {
         decoder.dateDecodingStrategy = .iso8601
         guard let decoded = try? decoder.decode(ScriptPublishingBundle.self, from: data),
               decoded.scriptID == scriptID else {
+            backUpCorruptBundleFileIfPresent(at: url, scriptID: scriptID)
             return ScriptPublishingBundle(scriptID: scriptID)
         }
         cache[scriptID] = decoded
         return decoded
+    }
+
+    /// Moves an unreadable/mismatched regular JSON bundle aside into a timestamped `.corrupt-`
+    /// backup file so subsequent saves never silently destroy recoverable user data.
+    private func backUpCorruptBundleFileIfPresent(at url: URL, scriptID: UUID) {
+        let stamp = Int(Date().timeIntervalSince1970)
+        let suffix = UUID().uuidString.prefix(8).lowercased()
+        let backupURL = directoryURL.appendingPathComponent(
+            "\(scriptID.uuidString.lowercased()).corrupt-\(stamp)-\(suffix).json",
+            isDirectory: false
+        )
+        #if canImport(Darwin)
+        var st = stat()
+        guard lstat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+            return
+        }
+        _ = rename(url.path, backupURL.path)
+        #else
+        try? FileManager.default.moveItem(at: url, to: backupURL)
+        #endif
     }
 
     func save(_ bundle: ScriptPublishingBundle) throws {

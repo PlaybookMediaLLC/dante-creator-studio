@@ -128,6 +128,8 @@ final class StudioRemoteClient: LANScriptSyncBridge {
     @ObservationIgnored private var lastEndpoint: NWEndpoint?
     @ObservationIgnored private var lastPairingPIN: String = ""
     @ObservationIgnored private var authTimeoutTask: Task<Void, Never>?
+    @ObservationIgnored private var inboundDecodeTailTask: Task<Void, Never>?
+    @ObservationIgnored private var inboundDecodeSequence: UInt64 = 0
     @ObservationIgnored private var partialMessageBuffer = Data()
     @ObservationIgnored private var pendingSyncContinuations: [String: CheckedContinuation<(scripts: [DanteScript], snippets: [StudioSnippet]?), Error>] = [:]
     @ObservationIgnored private var pendingSyncTimeouts: [String: Task<Void, Never>] = [:]
@@ -138,6 +140,7 @@ final class StudioRemoteClient: LANScriptSyncBridge {
         browser?.cancel()
         connection?.cancel()
         authTimeoutTask?.cancel()
+        inboundDecodeTailTask?.cancel()
         for (_, timeout) in pendingSyncTimeouts {
             timeout.cancel()
         }
@@ -280,6 +283,9 @@ final class StudioRemoteClient: LANScriptSyncBridge {
         connectionGeneration &+= 1
         authTimeoutTask?.cancel()
         authTimeoutTask = nil
+        inboundDecodeTailTask?.cancel()
+        inboundDecodeTailTask = nil
+        inboundDecodeSequence &+= 1
         partialMessageBuffer.removeAll(keepingCapacity: false)
         failAllPendingSyncs(with: StudioRemoteClientError.notConnected)
         connection?.cancel()
@@ -444,14 +450,40 @@ final class StudioRemoteClient: LANScriptSyncBridge {
                             completePayload = data
                         }
 
+                        // Serialize inbound frame completions in strict FIFO order while keeping
+                        // >16 KB multi-script JSON decodes off @MainActor to avoid UI hitches.
                         if completePayload.count > 16_384 {
-                            // Decode large multi-script sync payloads off @MainActor to avoid UI hitches.
-                            Task.detached(priority: .userInitiated) { [weak self] in
-                                let decoded = try? StudioRemoteServerMessage.decode(from: completePayload)
-                                await MainActor.run {
-                                    guard let self, self.connectionGeneration == generation, let decoded else { return }
+                            self.inboundDecodeSequence &+= 1
+                            let seq = self.inboundDecodeSequence
+                            let previousTask = self.inboundDecodeTailTask
+                            let decodeTask = Task.detached(priority: .userInitiated) {
+                                try? StudioRemoteServerMessage.decode(from: completePayload)
+                            }
+                            self.inboundDecodeTailTask = Task { @MainActor [weak self] in
+                                await previousTask?.value
+                                let decoded = await decodeTask.value
+                                guard let self,
+                                      self.connectionGeneration == generation,
+                                      !Task.isCancelled else { return }
+                                if self.inboundDecodeSequence == seq {
+                                    self.inboundDecodeTailTask = nil
+                                }
+                                if let decoded {
                                     self.applyDecodedMessage(decoded)
                                 }
+                            }
+                        } else if let previousTask = self.inboundDecodeTailTask {
+                            self.inboundDecodeSequence &+= 1
+                            let seq = self.inboundDecodeSequence
+                            self.inboundDecodeTailTask = Task { @MainActor [weak self] in
+                                await previousTask.value
+                                guard let self,
+                                      self.connectionGeneration == generation,
+                                      !Task.isCancelled else { return }
+                                if self.inboundDecodeSequence == seq {
+                                    self.inboundDecodeTailTask = nil
+                                }
+                                self.handleIncomingData(completePayload)
                             }
                         } else {
                             self.handleIncomingData(completePayload)
@@ -469,6 +501,9 @@ final class StudioRemoteClient: LANScriptSyncBridge {
     private func handleRemoteDisconnect(message: String?) {
         authTimeoutTask?.cancel()
         authTimeoutTask = nil
+        inboundDecodeTailTask?.cancel()
+        inboundDecodeTailTask = nil
+        inboundDecodeSequence &+= 1
         partialMessageBuffer.removeAll(keepingCapacity: false)
         failAllPendingSyncs(with: StudioRemoteClientError.notConnected)
         connectionGeneration &+= 1
@@ -543,6 +578,9 @@ final class StudioRemoteClient: LANScriptSyncBridge {
                 lastPairingPIN = ""
                 authTimeoutTask?.cancel()
                 authTimeoutTask = nil
+                inboundDecodeTailTask?.cancel()
+                inboundDecodeTailTask = nil
+                inboundDecodeSequence &+= 1
                 partialMessageBuffer.removeAll(keepingCapacity: false)
                 failAllPendingSyncs(
                     with: StudioRemoteClientError.serverError(result.error ?? "Invalid pairing PIN.")
@@ -658,6 +696,10 @@ final class StudioRemoteClient: LANScriptSyncBridge {
             throw StudioRemoteClientError.encodingFailed
         }
 
+        if Task.isCancelled {
+            throw StudioRemoteClientError.cancelled
+        }
+
         guard isAuthenticated, connection === activeConn else {
             throw StudioRemoteClientError.notConnected
         }
@@ -670,7 +712,7 @@ final class StudioRemoteClient: LANScriptSyncBridge {
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                if preCancelledSyncRequestIDs.remove(requestID) != nil {
+                if Task.isCancelled || preCancelledSyncRequestIDs.remove(requestID) != nil {
                     continuation.resume(throwing: StudioRemoteClientError.cancelled)
                     return
                 }

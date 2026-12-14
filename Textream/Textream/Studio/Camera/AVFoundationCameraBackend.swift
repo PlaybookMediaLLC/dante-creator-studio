@@ -361,6 +361,34 @@ final class AVFoundationCameraBackend: MacCameraCaptureBackend {
         _ = semaphore.wait(timeout: .now() + clampedTimeout)
     }
 
+    /// Serializes `AVCaptureVideoDataOutput` attachment strictly onto `captureQueue` so
+    /// `AVCaptureSession.beginConfiguration()/addOutput/commitConfiguration()` never races
+    /// with session startup or teardown.
+    nonisolated func attachVideoDataOutput(_ output: AVCaptureVideoDataOutput) -> Bool {
+        captureQueue.sync {
+            guard let session = self.queueSession else { return false }
+            session.beginConfiguration()
+            guard session.canAddOutput(output) else {
+                session.commitConfiguration()
+                return false
+            }
+            session.addOutput(output)
+            session.commitConfiguration()
+            return true
+        }
+    }
+
+    /// Serializes `AVCaptureVideoDataOutput` removal strictly onto `captureQueue`.
+    nonisolated func detachVideoDataOutput(_ output: AVCaptureVideoDataOutput) {
+        captureQueue.sync {
+            guard let session = self.queueSession else { return }
+            guard session.outputs.contains(output) else { return }
+            session.beginConfiguration()
+            session.removeOutput(output)
+            session.commitConfiguration()
+        }
+    }
+
     func startObservingEnvironment(
         onDevicesChanged: @escaping @MainActor @Sendable () -> Void,
         onSystemSleep: @escaping @MainActor @Sendable () -> Void

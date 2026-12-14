@@ -1,0 +1,371 @@
+{{- if and .Values.grpcRoute.enabled (not .Values.service.grpcPort) }}
+{{- fail "grpcRoute.enabled requires service.grpcPort" }}
+{{- end }}
+{{- $httpPort := .Values.service.httpPort | default 9898 }}
+{{- $grpcPort := .Values.service.grpcPort }}
+{{- $podAnnotations := dict }}
+{{- if not .Values.serviceMonitor.enabled }}
+{{- $_ := set $podAnnotations "prometheus.io/scrape" "true" }}
+{{- $_ := set $podAnnotations "prometheus.io/port" $httpPort }}
+{{- $_ := set $podAnnotations "prometheus.io/path" "/metrics" }}
+{{- end }}
+{{- range $key, $value := .Values.podAnnotations }}
+{{- $_ := set $podAnnotations $key $value }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "dante-api.fullname" . }}
+  namespace: {{ include "dante-api.namespace" . | quote }}
+  labels:
+    {{- include "dante-api.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.hpa.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "dante-api.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "dante-api.selectorLabels" . | nindent 8 }}
+      {{- if $podAnnotations }}
+      annotations:
+        {{- range $key, $value := $podAnnotations }}
+        {{ $key }}: {{ include "dante-api.scalar" $value | quote }}
+        {{- end }}
+      {{- end }}
+    spec:
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds | default 60 }}
+      serviceAccountName: {{ include "dante-api.serviceAccountName" . | quote }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken | default false }}
+      enableServiceLinks: {{ .Values.enableServiceLinks }}
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: dante-api
+          image: {{ include "dante-api.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          args:
+            - --host={{ .Values.config.host | default "0.0.0.0" }}
+            - --port={{ $httpPort }}
+            {{- if $grpcPort }}
+            - --grpc-port={{ $grpcPort }}
+            {{- else }}
+            - --grpc-port=0
+            {{- end }}
+            - --use-ent={{ .Values.config.useEnt }}
+            - --ent-auto-migrate={{ .Values.config.entAutoMigrate }}
+            {{- if .Values.config.requireProdStores }}
+            - --require-prod-stores=true
+            {{- end }}
+            {{- with .Values.config.entSlowQueryThreshold }}
+            - --ent-slow-query-threshold={{ . }}
+            {{- end }}
+            {{- with .Values.config.httpServerShutdownTimeout }}
+            - --http-server-shutdown-timeout={{ . }}
+            {{- end }}
+            {{- with .Values.config.shutdownReadinessDelay }}
+            - --shutdown-readiness-delay={{ . }}
+            {{- end }}
+            {{- if .Values.config.trustCloudflareIP }}
+            - --trust-cloudflare-ip=true
+            {{- end }}
+            {{- with .Values.extraArgs }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          env:
+            - name: DANTE_POD_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- with .Values.config.corsAllowedOrigins }}
+            - name: DANTE_CORS_ALLOWED_ORIGINS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.config.trustedProxyCIDRs }}
+            - name: DANTE_TRUSTED_PROXY_CIDRS
+              {{- if kindIs "slice" .Values.config.trustedProxyCIDRs }}
+              value: {{ join "," .Values.config.trustedProxyCIDRs | quote }}
+              {{- else }}
+              value: {{ .Values.config.trustedProxyCIDRs | quote }}
+              {{- end }}
+            {{- end }}
+            {{- with .Values.config.auth.origin }}
+            - name: DANTE_AUTH_ORIGIN
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.config.auth.jwksURL }}
+            - name: DANTE_JWKS_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.config.auth.jwtIssuer }}
+            - name: DANTE_JWT_ISSUER
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.config.auth.jwtAudience }}
+            - name: DANTE_JWT_AUDIENCE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.config.billing.returnURL }}
+            - name: DANTE_BILLING_RETURN_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.config.billing.stripePriceCreatorPro }}
+            - name: DANTE_STRIPE_PRICE_CREATOR_PRO
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.config.billing.stripePriceStudio }}
+            - name: DANTE_STRIPE_PRICE_STUDIO
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.config.billing.stripePriceEnterprise }}
+            - name: DANTE_STRIPE_PRICE_ENTERPRISE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.config.billing.stripeAnnualPriceCreatorPro }}
+            - name: DANTE_STRIPE_ANNUAL_PRICE_CREATOR_PRO
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.config.billing.stripeAnnualPriceStudio }}
+            - name: DANTE_STRIPE_ANNUAL_PRICE_STUDIO
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.config.billing.stripeAnnualPriceEnterprise }}
+            - name: DANTE_STRIPE_ANNUAL_PRICE_ENTERPRISE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.config.billing.appleEnvironment }}
+            - name: DANTE_APPLE_ENVIRONMENT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.config.billing.appleAppID }}
+            - name: DANTE_APPLE_APP_ID
+              value: {{ include "dante-api.scalar" . | quote }}
+            {{- end }}
+            {{- with .Values.config.billing.appleBundleID }}
+            - name: DANTE_APPLE_BUNDLE_ID
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.config.billing.emailFrom }}
+            - name: DANTE_EMAIL_FROM
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.config.r2.accountID }}
+            - name: DANTE_R2_ACCOUNT_ID
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.config.r2.bucket }}
+            - name: DANTE_R2_BUCKET
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.config.r2.endpoint }}
+            - name: DANTE_R2_ENDPOINT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- $pgSecret := include "dante-api.secretName" (dict "root" . "specific" .Values.secrets.postgres.secretName) }}
+            {{- if $pgSecret }}
+            - name: DANTE_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $pgSecret | quote }}
+                  key: {{ .Values.secrets.postgres.urlKey | quote }}
+                  optional: false
+            {{- end }}
+            {{- $redisSecret := include "dante-api.secretName" (dict "root" . "specific" .Values.secrets.redis.secretName) }}
+            {{- if $redisSecret }}
+            - name: DANTE_REDIS_ADDR
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $redisSecret | quote }}
+                  key: {{ .Values.secrets.redis.addrKey | quote }}
+                  optional: false
+            {{- end }}
+            {{- $authSecret := include "dante-api.secretName" (dict "root" . "specific" .Values.secrets.betterAuth.secretName) }}
+            {{- if $authSecret }}
+            - name: DANTE_AUTH_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $authSecret | quote }}
+                  key: {{ .Values.secrets.betterAuth.webhookSecretKey | quote }}
+                  optional: false
+            - name: DANTE_AUTH_SERVICE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $authSecret | quote }}
+                  key: {{ .Values.secrets.betterAuth.serviceSecretKey | quote }}
+                  optional: {{ not .Values.config.requireProdStores }}
+            {{- end }}
+            {{- $stripeSecret := include "dante-api.secretName" (dict "root" . "specific" .Values.secrets.stripe.secretName) }}
+            {{- if $stripeSecret }}
+            - name: DANTE_STRIPE_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $stripeSecret | quote }}
+                  key: {{ .Values.secrets.stripe.secretKeyKey | quote }}
+                  optional: true
+            - name: DANTE_STRIPE_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $stripeSecret | quote }}
+                  key: {{ .Values.secrets.stripe.webhookSecretKey | quote }}
+                  optional: true
+            {{- end }}
+            {{- $r2Secret := include "dante-api.secretName" (dict "root" . "specific" .Values.secrets.r2.secretName) }}
+            {{- if $r2Secret }}
+            - name: DANTE_R2_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $r2Secret | quote }}
+                  key: {{ .Values.secrets.r2.accessKeyIDKey | quote }}
+                  optional: true
+            - name: DANTE_R2_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $r2Secret | quote }}
+                  key: {{ .Values.secrets.r2.secretAccessKeyKey | quote }}
+                  optional: true
+            {{- end }}
+            {{- $resendSecret := include "dante-api.secretName" (dict "root" . "specific" .Values.secrets.resend.secretName) }}
+            {{- if $resendSecret }}
+            - name: DANTE_RESEND_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $resendSecret | quote }}
+                  key: {{ .Values.secrets.resend.apiKeyKey | quote }}
+                  optional: true
+            {{- end }}
+            {{- $geminiSecret := include "dante-api.secretName" (dict "root" . "specific" .Values.secrets.gemini.secretName) }}
+            {{- if $geminiSecret }}
+            - name: DANTE_GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $geminiSecret | quote }}
+                  key: {{ .Values.secrets.gemini.apiKeyKey | quote }}
+                  optional: true
+            {{- end }}
+            {{- $metricsSecret := include "dante-api.secretName" (dict "root" . "specific" .Values.secrets.metrics.secretName) }}
+            {{- if $metricsSecret }}
+            - name: DANTE_METRICS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $metricsSecret | quote }}
+                  key: {{ .Values.secrets.metrics.tokenKey | quote }}
+                  optional: false
+            {{- end }}
+            {{- with .Values.extraEnvs }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.envFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ $httpPort }}
+              protocol: TCP
+            {{- if $grpcPort }}
+            - name: grpc
+              containerPort: {{ $grpcPort }}
+              protocol: TCP
+            {{- end }}
+          {{- if .Values.probes.startup.enabled }}
+          startupProbe:
+            exec:
+              command:
+                - /app/podcli
+                - check
+                - http
+                - --timeout=2s
+                - http://127.0.0.1:{{ $httpPort }}/healthz
+            initialDelaySeconds: {{ .Values.probes.startup.initialDelaySeconds }}
+            timeoutSeconds: {{ .Values.probes.startup.timeoutSeconds }}
+            failureThreshold: {{ .Values.probes.startup.failureThreshold }}
+            successThreshold: {{ .Values.probes.startup.successThreshold }}
+            periodSeconds: {{ .Values.probes.startup.periodSeconds }}
+          {{- end }}
+          livenessProbe:
+            exec:
+              command:
+                - /app/podcli
+                - check
+                - http
+                - --timeout=2s
+                - http://127.0.0.1:{{ $httpPort }}/healthz
+            initialDelaySeconds: {{ .Values.probes.liveness.initialDelaySeconds }}
+            timeoutSeconds: {{ .Values.probes.liveness.timeoutSeconds }}
+            failureThreshold: {{ .Values.probes.liveness.failureThreshold }}
+            successThreshold: {{ .Values.probes.liveness.successThreshold }}
+            periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
+          readinessProbe:
+            exec:
+              command:
+                - /app/podcli
+                - check
+                - http
+                - --timeout=2s
+                - http://127.0.0.1:{{ $httpPort }}/readyz
+            initialDelaySeconds: {{ .Values.probes.readiness.initialDelaySeconds }}
+            timeoutSeconds: {{ .Values.probes.readiness.timeoutSeconds }}
+            failureThreshold: {{ .Values.probes.readiness.failureThreshold }}
+            successThreshold: {{ .Values.probes.readiness.successThreshold }}
+            periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
+          {{- with .Values.extraVolumeMounts }}
+          volumeMounts:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- with .Values.extraVolumes }}
+      volumes:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- range . }}
+        - maxSkew: {{ .maxSkew }}
+          topologyKey: {{ .topologyKey | quote }}
+          whenUnsatisfiable: {{ .whenUnsatisfiable | quote }}
+          {{- if .labelSelector }}
+          labelSelector:
+            {{- toYaml .labelSelector | nindent 12 }}
+          {{- else }}
+          labelSelector:
+            matchLabels:
+              {{- include "dante-api.selectorLabels" $ | nindent 14 }}
+          {{- end }}
+        {{- end }}
+      {{- end }}

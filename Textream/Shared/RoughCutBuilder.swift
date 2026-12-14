@@ -786,9 +786,12 @@ nonisolated enum RoughCutBuilder {
         plan: RoughCutPlan,
         timebase: VideoTimebase,
         includeDisabledRetakes: Bool,
-        clampTo24Hours: Bool
+        clampTo24Hours: Bool,
+        startFrameOffset: Int64 = 0
     ) -> QuantizedTimeline {
-        let frameCap: Int64 = clampTo24Hours ? maxFramesBelow24Hours(for: timebase) : Int64.max / 4
+        let frameCap: Int64 = clampTo24Hours
+            ? max(0, maxFramesBelow24Hours(for: timebase) - max(0, startFrameOffset))
+            : Int64.max / 4
 
         var primaryClips: [QuantizedPrimaryClip] = []
         primaryClips.reserveCapacity(plan.clips.count)
@@ -1035,15 +1038,23 @@ nonisolated enum RoughCutBuilder {
         return exportFCPXML(from: record, options: options, timebase: tb, mediaFilename: mediaFilename)
     }
 
-    /// Exports a DTD-valid `.FCPXML` v1.10 rough-cut timeline using exact rational `VideoTimebase`.
+    /// Exports a DTD-valid `.FCPXML` v1.10 rough-cut timeline using exact rational `VideoTimebase`
+    /// and optional camera start timecode offset (for example `01:00:00:00`).
     static func exportFCPXML(
         from record: TakeTranscriptRecord,
         options: RoughCutOptions = .default,
         timebase: VideoTimebase,
-        mediaFilename: String? = nil
+        mediaFilename: String? = nil,
+        startTimecodeSeconds: Double = 0
     ) -> String {
         let plan = build(from: record, options: options)
-        return exportFCPXML(from: record, plan: plan, timebase: timebase, mediaFilename: mediaFilename)
+        return exportFCPXML(
+            from: record,
+            plan: plan,
+            timebase: timebase,
+            mediaFilename: mediaFilename,
+            startTimecodeSeconds: startTimecodeSeconds
+        )
     }
 
     /// Exports a DTD-valid `.FCPXML` v1.10 rough-cut timeline from a precomputed `RoughCutPlan`.
@@ -1051,7 +1062,8 @@ nonisolated enum RoughCutBuilder {
         from record: TakeTranscriptRecord,
         plan: RoughCutPlan,
         timebase: VideoTimebase,
-        mediaFilename: String? = nil
+        mediaFilename: String? = nil,
+        startTimecodeSeconds: Double = 0
     ) -> String {
         let quantized = quantize(
             record: record,
@@ -1063,9 +1075,18 @@ nonisolated enum RoughCutBuilder {
 
         // Graceful fallback for 0-word takes: emit a valid single-gap FCPXML v1.10 document.
         guard !quantized.primaryClips.isEmpty else {
-            return NLEMarkerExporter.exportFCPXML(from: record, timebase: timebase)
+            return NLEMarkerExporter.exportFCPXML(
+                from: record,
+                timebase: timebase,
+                startTimecodeSeconds: startTimecodeSeconds
+            )
         }
 
+        let startFrames = ExportTimecodeConfig(
+            timebase: timebase,
+            startTimecodeSeconds: startTimecodeSeconds
+        ).startFrameOffset
+        let tcStartStr = timebase.fcpxmlTime(forFrameCount: startFrames)
         let tcFormat = timebase.isDropFrame ? "DF" : "NDF"
         let oneFrameStr = timebase.fcpxmlTime(forFrameCount: 1)
         let seqDurationStr = timebase.fcpxmlTime(forFrameCount: quantized.totalSequenceFrames)
@@ -1083,8 +1104,8 @@ nonisolated enum RoughCutBuilder {
         spineLines.reserveCapacity(quantized.primaryClips.count * 3)
 
         for (primaryIdx, primary) in quantized.primaryClips.enumerated() {
-            let offsetStr = timebase.fcpxmlTime(forFrameCount: primary.recordStartFrame)
-            let startStr = timebase.fcpxmlTime(forFrameCount: primary.sourceStartFrame)
+            let offsetStr = timebase.fcpxmlTime(forFrameCount: startFrames + primary.recordStartFrame)
+            let startStr = timebase.fcpxmlTime(forFrameCount: startFrames + primary.sourceStartFrame)
             let durStr = timebase.fcpxmlTime(forFrameCount: primary.durationFrames)
             let clipName = xmlAttributeEscape("\(rawTitleBase) — Clip \(primaryIdx + 1)", maxLength: maxXMLAttributeLength)
 
@@ -1102,8 +1123,8 @@ nonisolated enum RoughCutBuilder {
 
                 // DTD order: connected <asset-clip> elements MUST precede <marker>/<chapter-marker>.
                 for disabled in disabledClips {
-                    let dOffsetStr = timebase.fcpxmlTime(forFrameCount: disabled.parentLocalOffsetFrame)
-                    let dStartStr = timebase.fcpxmlTime(forFrameCount: disabled.sourceStartFrame)
+                    let dOffsetStr = timebase.fcpxmlTime(forFrameCount: startFrames + disabled.parentLocalOffsetFrame)
+                    let dStartStr = timebase.fcpxmlTime(forFrameCount: startFrames + disabled.sourceStartFrame)
                     let dDurStr = timebase.fcpxmlTime(forFrameCount: disabled.durationFrames)
                     let preview = disabled.discarded.previewText.trimmingCharacters(in: .whitespacesAndNewlines)
                     let rawRetakeName = preview.isEmpty
@@ -1116,7 +1137,7 @@ nonisolated enum RoughCutBuilder {
                 }
 
                 for remapped in markers {
-                    let mStartStr = timebase.fcpxmlTime(forFrameCount: remapped.sourceFrame)
+                    let mStartStr = timebase.fcpxmlTime(forFrameCount: startFrames + remapped.sourceFrame)
                     let valueEscaped = xmlAttributeEscape(remapped.marker.label, maxLength: maxXMLAttributeLength)
                     let noteEscaped = xmlAttributeEscape(remapped.marker.kind.displayLabel, maxLength: maxXMLNoteLength)
                     if remapped.isWinningChapter {
@@ -1145,14 +1166,14 @@ nonisolated enum RoughCutBuilder {
         <fcpxml version="1.10">
             <resources>
                 <format id="r1" name="\(timebase.fcpxmlFormatName)" frameDuration="\(timebase.fcpxmlFrameDurationAttribute)" width="1920" height="1080"/>
-                <asset id="r2" name="\(escapedAssetName)" start="0s" duration="\(assetDurationStr)" format="r1" hasVideo="1" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000">
+                <asset id="r2" name="\(escapedAssetName)" start="\(tcStartStr)" duration="\(assetDurationStr)" format="r1" hasVideo="1" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000">
                     <media-rep kind="original-media" src="\(escapedSrcURI)"/>
                 </asset>
             </resources>
             <library>
                 <event name="Dante for Creators">
                     <project name="\(escapedProjectName) — Rough Cut">
-                        <sequence format="r1" duration="\(seqDurationStr)" tcStart="0s" tcFormat="\(tcFormat)">
+                        <sequence format="r1" duration="\(seqDurationStr)" tcStart="\(tcStartStr)" tcFormat="\(tcFormat)">
                             <spine>
         \(spineBody)
                             </spine>
@@ -1177,15 +1198,23 @@ nonisolated enum RoughCutBuilder {
         return exportEDL(from: record, options: options, timebase: tb, mediaFilename: mediaFilename)
     }
 
-    /// Exports a CMX 3600 `.EDL` rough-cut timeline using exact SMPTE ST 12-1 timecodes (`VideoTimebase`).
+    /// Exports a CMX 3600 `.EDL` rough-cut timeline using exact SMPTE ST 12-1 timecodes (`VideoTimebase`)
+    /// and optional camera start timecode offset.
     static func exportEDL(
         from record: TakeTranscriptRecord,
         options: RoughCutOptions = .default,
         timebase: VideoTimebase,
-        mediaFilename: String? = nil
+        mediaFilename: String? = nil,
+        startTimecodeSeconds: Double = 0
     ) -> String {
         let plan = build(from: record, options: options)
-        return exportEDL(from: record, plan: plan, timebase: timebase, mediaFilename: mediaFilename)
+        return exportEDL(
+            from: record,
+            plan: plan,
+            timebase: timebase,
+            mediaFilename: mediaFilename,
+            startTimecodeSeconds: startTimecodeSeconds
+        )
     }
 
     /// Exports a CMX 3600 `.EDL` rough-cut timeline from a precomputed `RoughCutPlan`.
@@ -1193,8 +1222,13 @@ nonisolated enum RoughCutBuilder {
         from record: TakeTranscriptRecord,
         plan: RoughCutPlan,
         timebase: VideoTimebase,
-        mediaFilename: String? = nil
+        mediaFilename: String? = nil,
+        startTimecodeSeconds: Double = 0
     ) -> String {
+        let startFrames = ExportTimecodeConfig(
+            timebase: timebase,
+            startTimecodeSeconds: startTimecodeSeconds
+        ).startFrameOffset
         let safeTitle = NLEMarkerExporter.sanitizeEDLField(record.scriptTitle, maxLength: 120).uppercased()
         let fcm = timebase.isDropFrame ? "DROP FRAME" : "NON-DROP FRAME"
         let resolvedTitle = safeTitle.isEmpty ? "UNTITLED TAKE" : safeTitle
@@ -1204,7 +1238,8 @@ nonisolated enum RoughCutBuilder {
             plan: plan,
             timebase: timebase,
             includeDisabledRetakes: false,
-            clampTo24Hours: true
+            clampTo24Hours: true,
+            startFrameOffset: startFrames
         )
 
         let safeMediaName = resolveSafeMediaFilename(record: record, mediaFilename: mediaFilename)
@@ -1222,13 +1257,18 @@ nonisolated enum RoughCutBuilder {
         lines.append("FCM: \(fcm)")
         lines.append("")
 
+        let maxFrame24h = ExportTimecodeConfig.maxFrameCount24Hours(for: timebase) - 1
         for idx in 0..<eventCount {
             let primary = quantized.primaryClips[idx]
             let eventNum = String(format: "%03d", idx + 1)
-            let srcIn = NLEMarkerExporter.formatSMPTE(frameNumber: Int(clamping: primary.sourceStartFrame), timebase: timebase)
-            let srcOut = NLEMarkerExporter.formatSMPTE(frameNumber: Int(clamping: primary.sourceEndFrame), timebase: timebase)
-            let recIn = NLEMarkerExporter.formatSMPTE(frameNumber: Int(clamping: primary.recordStartFrame), timebase: timebase)
-            let recOut = NLEMarkerExporter.formatSMPTE(frameNumber: Int(clamping: primary.recordEndFrame), timebase: timebase)
+            let srcInFrame = min(startFrames + primary.sourceStartFrame, max(0, maxFrame24h - 1))
+            let srcOutFrame = min(max(srcInFrame + 1, startFrames + primary.sourceEndFrame), maxFrame24h)
+            let recInFrame = min(startFrames + primary.recordStartFrame, max(0, maxFrame24h - 1))
+            let recOutFrame = min(max(recInFrame + 1, startFrames + primary.recordEndFrame), maxFrame24h)
+            let srcIn = NLEMarkerExporter.formatSMPTE(frameNumber: Int(clamping: srcInFrame), timebase: timebase)
+            let srcOut = NLEMarkerExporter.formatSMPTE(frameNumber: Int(clamping: srcOutFrame), timebase: timebase)
+            let recIn = NLEMarkerExporter.formatSMPTE(frameNumber: Int(clamping: recInFrame), timebase: timebase)
+            let recOut = NLEMarkerExporter.formatSMPTE(frameNumber: Int(clamping: recOutFrame), timebase: timebase)
 
             // Standard CMX 3600 fixed columns: 3-digit event, 8-char reel ("AX      "), 4-char track ("AA/V"), cut ("C").
             lines.append("\(eventNum)  AX       AA/V  C        \(srcIn) \(srcOut) \(recIn) \(recOut)")

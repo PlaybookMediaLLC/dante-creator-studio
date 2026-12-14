@@ -1,0 +1,752 @@
+[
+  {
+    "id": "B03-001",
+    "competitor_or_space": "Elgato Prompter / DisplayLink",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Plugging in or waking the Elgato Prompter triggers endless monitor disconnect/reconnect loops due to DisplayLink USB bandwidth contention.",
+    "user_detail": "Multiple r/elgato users report that connecting the Prompter causes all desktop monitors to randomly flicker, freeze, or disconnect repeatedly until they reboot, power-cycle USB hubs, or move the cable directly to a motherboard port."
+  },
+  {
+    "id": "B03-002",
+    "competitor_or_space": "Elgato Prompter / Camera Hub",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Waking a computer from sleep crashes Camera Hub and leaves the Prompter screen stuck on and unresponsive to software toggles.",
+    "user_detail": "Users report that after resuming from sleep mode, Elgato Camera Hub crashes or freezes while the Prompter display remains illuminated and ignores all controls until the app or host computer is restarted."
+  },
+  {
+    "id": "B03-003",
+    "competitor_or_space": "Elgato Prompter / Camera Hub",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Voice Sync hangs indefinitely on the 'Getting Ready' status screen after clicking start.",
+    "user_detail": "A recurring r/elgato complaint is that Voice Sync gets permanently stuck initializing on 'Getting Ready,' forcing creators to purge Camera Hub directories, reinstall betas, or abandon Voice Sync altogether."
+  },
+  {
+    "id": "B03-004",
+    "competitor_or_space": "Elgato Prompter / Camera Hub",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Voice Sync works for only 10-30 seconds before losing its place and stalling completely mid-take.",
+    "user_detail": "Creators note that even when Voice Sync initializes, it frequently freezes after a brief stretch of speaking, forcing them to stop recording or wait awkwardly for the text to resume scrolling."
+  },
+  {
+    "id": "B03-005",
+    "competitor_or_space": "Elgato Prompter / Camera Hub",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Voice Sync lags heavily behind the speaker and then jumps abruptly across sections to catch up.",
+    "user_detail": "Users on r/elgato describe Voice Sync as perpetually desynced—comparing it to 'a lazy teen doing chores'—because it falls behind real-time speech and then skips paragraphs suddenly, ruining delivery flow."
+  },
+  {
+    "id": "B03-006",
+    "competitor_or_space": "Elgato Prompter / Camera Hub",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "Medium",
+    "complaint_summary": "Manual percentage-based constant scrolling speeds behave inconsistently from day to day.",
+    "user_detail": "Even when bypassing Voice Sync for standard constant scrolling, users complain that identical speed settings like 30% or 70% feel unpredictably faster or slower between sessions."
+  },
+  {
+    "id": "B03-007",
+    "competitor_or_space": "Elgato Prompter / Camera Hub",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Camera Hub is slow to boot and resource-heavy on Apple Silicon macOS systems.",
+    "user_detail": "Mac users on r/elgato report sluggish launch times, elevated CPU usage, and general sluggishness in Camera Hub even on modern M-series Macs."
+  },
+  {
+    "id": "B03-008",
+    "competitor_or_space": "Elgato Prompter / Camera Hub",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Running Camera Hub alongside Zoom, Ecamm Live, or OBS causes video feed stuttering over long sessions.",
+    "user_detail": "Creators running multi-app streaming or recording pipelines report progressive video lag and dropped frames when Camera Hub is active during extended recordings."
+  },
+  {
+    "id": "B03-009",
+    "competitor_or_space": "Elgato Prompter / DisplayLink",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Apple Silicon Macs fail to wake or leave external monitors completely dark when the Prompter is plugged in during sleep.",
+    "user_detail": "macOS users report that DisplayLink power-state bugs cause their Mac to lock up or fail to re-initialize external displays after sleep, requiring them to physically unplug and replug the Prompter USB cable."
+  },
+  {
+    "id": "B03-010",
+    "competitor_or_space": "Elgato Prompter / DisplayLink",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "DisplayLinkUserAgent crashes on macOS Sonoma and Sequoia, making the Prompter go black and vanish from Display settings.",
+    "user_detail": "Users report that DisplayLink's background agent crashes unexpectedly on recent macOS releases, causing the Prompter to disappear from both macOS System Settings and Camera Hub until force-quit or cleanly reinstalled."
+  },
+  {
+    "id": "B03-011",
+    "competitor_or_space": "Elgato Prompter / DisplayLink",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Random Prompter USB disconnects blink all desktop monitors and crash full-screen apps or OBS streams.",
+    "user_detail": "Because macOS and Windows treat the Prompter as an external monitor, any power or bandwidth dip on a shared USB hub causes all displays to flash off and disrupts active OBS broadcasts."
+  },
+  {
+    "id": "B03-012",
+    "competitor_or_space": "Elgato Prompter",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "The Prompter requires a continuous wired PC/Mac connection and cannot operate standalone.",
+    "user_detail": "Buyers express frustration that because the built-in screen is strictly a DisplayLink secondary monitor, it cannot be used portably or with a tablet/phone without being tethered to a running computer."
+  },
+  {
+    "id": "B03-013",
+    "competitor_or_space": "Elgato Prompter",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Included USB cabling lacks native USB-C to USB-C out of the box, forcing modern MacBook users to buy adapters.",
+    "user_detail": "Users and reviewers complain that the included cable setup requires third-party cables or dongles on USB-C-only laptops, and that the heavy-duty cable is stiff and awkward to route."
+  },
+  {
+    "id": "B03-014",
+    "competitor_or_space": "Elgato Prompter / Stream Deck",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Using Stream Deck Mobile to scroll the Prompter can get permanently stuck in an infinite scrolling loop.",
+    "user_detail": "Pressing scroll up or scroll down on the Stream Deck mobile app occasionally locks the action into an unstoppable loop that cannot be canceled from mobile, requiring a force-quit of the desktop Stream Deck app."
+  },
+  {
+    "id": "B03-015",
+    "competitor_or_space": "Elgato Prompter / Camera Hub",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Built-in Twitch chat integration repeatedly breaks whenever Twitch updates its API.",
+    "user_detail": "Streamers who bought the Prompter specifically for reading chat on-lens complain that native Twitch chat drops out after platform API changes, forcing them to fall back to dragging a browser popout window in Display Mode."
+  },
+  {
+    "id": "B03-016",
+    "competitor_or_space": "Elgato Prompter",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Bright text or screen content on the Prompter reflects back into the camera lens, causing blue flare and ghosting.",
+    "user_detail": "Users frequently report a faint haze, ghosting, or blue flare around their head in recordings unless they severely dim the display (hurting readability) or purchase a separate Circular Polarizer (CPL) filter."
+  },
+  {
+    "id": "B03-017",
+    "competitor_or_space": "Elgato Prompter",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Wider-angle lenses (under 24mm full-frame equivalent) capture the black hood edges and corners of the Prompter as vignetting.",
+    "user_detail": "Creators using wide lenses complain that the physical borders of the Prompter box appear in frame, forcing them to crop in digitally or swap lenses."
+  },
+  {
+    "id": "B03-018",
+    "competitor_or_space": "Elgato Prompter",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Front-heavy weight of the built-in display strains camera lens mounts and lightweight tripods.",
+    "user_detail": "Because the Prompter hangs its integrated monitor off the lens step-up ring, users warn it puts dangerous torque on mirrorless lens mounts unless supported by an external 15mm rail system or cage."
+  },
+  {
+    "id": "B03-019",
+    "competitor_or_space": "Elgato Prompter",
+    "source_platform": "Best Buy / Amazon Reviews",
+    "source_url": "https://www.bestbuy.com/",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "At $250-$280, the Prompter is significantly more expensive than tablet-based teleprompters yet omits basic accessories like a desk mount or sun hood.",
+    "user_detail": "1- and 2-star retail reviewers criticize the value proposition, noting they still have to spend extra on desk mounts, compatible backplates, or a Stream Deck/foot pedal to make scrolling usable."
+  },
+  {
+    "id": "B03-020",
+    "competitor_or_space": "Elgato Prompter",
+    "source_platform": "YouTube / Amazon Reviews",
+    "source_url": "https://www.youtube.com/",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "The 9-inch display struggles with glare and washout in brightly lit studios or sunlit rooms.",
+    "user_detail": "Reviewers note that under strong key lights or natural window light, the beamsplitter glass washes out text unless brightness is maxed, which in turn worsens lens reflection and light bleed."
+  },
+  {
+    "id": "B03-021",
+    "competitor_or_space": "Elgato Prompter",
+    "source_platform": "Best Buy Reviews",
+    "source_url": "https://www.bestbuy.com/",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "The unit's bulky physical footprint forces desktop monitors awkwardly close to walls.",
+    "user_detail": "Reviewers with standard desk depths complain that mounting the Prompter behind or above a monitor eats up substantial depth, crowding their desk layout."
+  },
+  {
+    "id": "B03-022",
+    "competitor_or_space": "Elgato Prompter",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Shooting through the beamsplitter glass noticeably reduces camera contrast, brightness, and sharpness.",
+    "user_detail": "Disappointed buyers report that placing the Prompter in front of their lens degrades image crispness and requires bumping ISO or studio lighting to compensate for light loss."
+  },
+  {
+    "id": "B03-023",
+    "competitor_or_space": "Elgato Prompter / Camera Hub",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Legacy Camera Hub required the physical Prompter hardware to be plugged in just to write or edit scripts.",
+    "user_detail": "Creators complained that they could not prepare or revise scripts on a laptop away from their desk because Camera Hub locked the script editor when the Prompter was disconnected."
+  },
+  {
+    "id": "B03-024",
+    "competitor_or_space": "Elgato Prompter / Camera Hub",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Camera Hub's script editor lacked rich text formatting, Markdown support, and deep color/display customization.",
+    "user_detail": "Users expressed frustration with the barebones editor that forced rigid paragraph/chapter blocks and offered minimal styling options for highlighting emphasis or speaker cues."
+  },
+  {
+    "id": "B03-025",
+    "competitor_or_space": "Elgato Prompter / Camera Hub",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Corrupted local script JSON caches cause Camera Hub to crash immediately upon launch.",
+    "user_detail": "Users troubleshooting startup crashes have to manually dig into `%appdata%\\Elgato\\CameraHub\\Texts` or macOS Application Support folders to back up and purge corrupted script files."
+  },
+  {
+    "id": "B03-026",
+    "competitor_or_space": "Elgato Prompter / DisplayLink",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Display arrangement coordinates can get trapped in negative grid spaces (-1,-1), causing Prompter blackouts.",
+    "user_detail": "Technical users on Reddit and GitHub report having to use third-party tools like `displayplacer` to rescue the Prompter screen when macOS/Windows drops it into invalid negative coordinates."
+  },
+  {
+    "id": "B03-027",
+    "competitor_or_space": "Elgato Prompter / DisplayLink",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Connecting the DisplayLink-based Prompter triggers HDCP/DRM playback blocks on Netflix, FuboTV, and other streaming services.",
+    "user_detail": "Users report that simply having the Prompter connected causes browser-based DRM video streams on their main monitors to go black due to DisplayLink failing HDCP handshakes."
+  },
+  {
+    "id": "B03-028",
+    "competitor_or_space": "Elgato Prompter",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "The mouse cursor constantly wanders off the main monitor and gets lost on the Prompter display.",
+    "user_detail": "Because the Prompter registers as an extended OS desktop, users get annoyed losing their cursor on the small screen and seek third-party cursor-locking scripts to trap the mouse on their primary monitor."
+  },
+  {
+    "id": "B03-029",
+    "competitor_or_space": "Elgato Prompter / Camera Hub",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Dragging Zoom or PowerPoint windows onto the Prompter can make mouse clicks unresponsive when Camera Hub overlays are active.",
+    "user_detail": "Users trying to use the Prompter in Display Mode for video calls report interaction bugs where clicks fail to register on windows placed on the Prompter screen."
+  },
+  {
+    "id": "B03-030",
+    "competitor_or_space": "Elgato Prompter",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "OS updates reset or restrict Prompter resolution and scaling, making text disproportionately huge or tiny.",
+    "user_detail": "Users complain that macOS and Windows updates frequently override the Prompter's low native resolution scaling, forcing manual reconfiguration of display arrangement settings before recording."
+  },
+  {
+    "id": "B03-031",
+    "competitor_or_space": "Elgato Prompter / Camera Hub",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Voice Sync breaks down and loses its place on heavy accents, technical jargon, numbers, or off-script ad-libbing.",
+    "user_detail": "Creators who improvise, read acronyms/numbers, or speak with non-standard accents report that Voice Sync stalls or jumps erratically when spoken words diverge slightly from the exact script."
+  },
+  {
+    "id": "B03-032",
+    "competitor_or_space": "Elgato Prompter / Camera Hub",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Voice Sync historically imposed strict hardware gates (NVIDIA RTX 2060+ on Windows or Apple Silicon on Mac), locking out AMD/Intel GPU users.",
+    "user_detail": "Windows creators without supported NVIDIA RTX cards complained that one of the Prompter's headline features was unusable on their machines until later software rewrites."
+  },
+  {
+    "id": "B03-033",
+    "competitor_or_space": "Elgato Prompter",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Customer Support & Trust",
+    "severity": "Medium",
+    "complaint_summary": "Replacement beamsplitter glass is not readily stocked on Elgato's public spare parts store.",
+    "user_detail": "Users who accidentally crack or scratch their Prompter glass complain they cannot simply buy a replacement pane online and must navigate support tickets via help.elgato.com for uncertain availability."
+  },
+  {
+    "id": "B03-034",
+    "competitor_or_space": "Elgato Prompter / Elgato Studio",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Migrating from Camera Hub to Elgato Studio 2 removed the dedicated Pause/Play Stream Deck action used with foot pedals.",
+    "user_detail": "Users upgrading to Elgato Studio 2 report that essential Stream Deck actions—including Play/Pause mapped to Elgato Foot Pedals—vanished, breaking established hands-free recording workflows."
+  },
+  {
+    "id": "B03-035",
+    "competitor_or_space": "Elgato Prompter / Elgato Studio",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Granular 'Skip Forward/Back' Stream Deck actions do nothing in Elgato Studio 2, preventing single-sentence rewinds.",
+    "user_detail": "Creators report that while chapter jumps work, the Skip Forward/Back actions fail to register any movement, making it impossible to quickly back up a sentence after a flub."
+  },
+  {
+    "id": "B03-036",
+    "competitor_or_space": "Elgato Prompter / Elgato Studio",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Low",
+    "complaint_summary": "Elgato Studio 2 lacks a dedicated text opacity slider for scripts overlaid on virtual desktops.",
+    "user_detail": "While background opacity can be set to zero, users complain there is no way to dim text opacity itself to reduce eye strain or glare during desktop overlay use."
+  },
+  {
+    "id": "B03-037",
+    "competitor_or_space": "Elgato Prompter / Elgato Studio",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Mouse wheel and trackpad scrolling inside Elgato Studio 2 suffers from forced smooth-easing lag.",
+    "user_detail": "Users complain of a noticeable delay between scrolling their mouse wheel and text moving on screen, frustrating fast speakers who want immediate, crisp manual pacing."
+  },
+  {
+    "id": "B03-038",
+    "competitor_or_space": "Elgato Prompter / Elgato Studio",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "The Prompter frequently gets stuck in a 'Connect a Device' detection loop after updates or sleep/wake cycles.",
+    "user_detail": "Across both Camera Hub and Elgato Studio, users report the software failing to detect a physically connected Prompter, forcing cable replugs or full restarts."
+  },
+  {
+    "id": "B03-039",
+    "competitor_or_space": "Elgato Prompter",
+    "source_platform": "YouTube Reviews",
+    "source_url": "https://www.youtube.com/",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Multitasking script scrolling alongside live chat feels cramped on the 9-inch Prompter screen.",
+    "user_detail": "Streamers note that trying to fit both a readable script and a chat feed onto the compact 9-inch display leaves too little room for either."
+  },
+  {
+    "id": "B03-040",
+    "competitor_or_space": "Elgato Prompter",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Backplate and adapter ring fitment is finicky with larger cinema/DSLR lenses, causing light leaks.",
+    "user_detail": "Users with larger lens barrels report trouble getting a snug, light-tight seal with the included backplates, letting stray room light leak onto the back of the beamsplitter glass."
+  },
+  {
+    "id": "B03-041",
+    "competitor_or_space": "Elgato Prompter / Camera Hub",
+    "source_platform": "Reddit r/elgato",
+    "source_url": "https://www.reddit.com/r/elgato/",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "Medium",
+    "complaint_summary": "Audio routing through Wave Link or background noise frequently causes Voice Sync to stall.",
+    "user_detail": "Even on high-end machines, users report that audio processing chains or minor room noise interfere with Voice Sync's speech-to-text tracking, causing unexpected pauses."
+  },
+  {
+    "id": "B03-042",
+    "competitor_or_space": "Elgato Prompter",
+    "source_platform": "Best Buy Reviews",
+    "source_url": "https://www.bestbuy.com/",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Included webcam faceplates only fit specific models like Facecam Pro, leaving other webcam owners with awkward universal shroud setups.",
+    "user_detail": "Retail reviewers note disappointment that non-Elgato webcams require finicky shroud adjustments rather than clean snap-in mounting."
+  },
+  {
+    "id": "B03-043",
+    "competitor_or_space": "macOS Desktop Teleprompters",
+    "source_platform": "Reddit r/MacApps",
+    "source_url": "https://www.reddit.com/r/macapps/",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Mac users strongly resent monthly SaaS subscriptions for simple text-scrolling teleprompter utilities.",
+    "user_detail": "Across r/MacApps, users repeatedly push back against recurring subscription fees for lightweight overlay utilities, driving demand for one-time purchase or open-source alternatives."
+  },
+  {
+    "id": "B03-044",
+    "competitor_or_space": "Desktop Teleprompters (General)",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "https://www.reddit.com/r/youtubers/",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Teleprompter apps lock basic essentials like mirror mode, remote control, or script length behind expensive paywalls.",
+    "user_detail": "Creators complain that apps steadily raise subscription prices while gating fundamental features needed for any real shoot."
+  },
+  {
+    "id": "B03-045",
+    "competitor_or_space": "Desktop Teleprompters (General)",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "https://www.reddit.com/r/youtubers/",
+    "category": "Privacy & Offline",
+    "severity": "Medium",
+    "complaint_summary": "Over-complicated teleprompter apps force mandatory accounts, cloud syncing, and data collection just to scroll local text.",
+    "user_detail": "Users express frustration with bloated apps that demand logins and upload sensitive scripts or interview notes to the cloud instead of working offline."
+  },
+  {
+    "id": "B03-046",
+    "competitor_or_space": "Desktop Teleprompters (General)",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "https://www.reddit.com/r/youtubers/",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Reading a dense wall of scrolling text drains vocal energy and produces a flat, robotic delivery.",
+    "user_detail": "YouTubers frequently note that traditional continuous-scroll prompters make it hard to sound natural, forcing them to break scripts into short chunks or bullet points."
+  },
+  {
+    "id": "B03-047",
+    "competitor_or_space": "Desktop Teleprompters (General)",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "https://www.reddit.com/r/youtubers/",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Wide text columns cause visible left-to-right eye scanning that viewers immediately call out in comments.",
+    "user_detail": "Creators struggle to keep prompter text narrow and close enough to the lens to avoid obvious reading eye movement, while noting AI gaze correction often looks uncanny."
+  },
+  {
+    "id": "B03-048",
+    "competitor_or_space": "PromptSmart (Desktop / Cross-Platform)",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://www.reddit.com/r/videography/",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "PromptSmart transitioned from a one-time purchase to an aggressive subscription model, alienating longtime users.",
+    "user_detail": "Reddit users note that PromptSmart originally won fans as a one-time buy but now heavily pushes recurring subscriptions, frustrating creators who want a lifetime license."
+  },
+  {
+    "id": "B03-049",
+    "competitor_or_space": "PromptSmart (Desktop / Cross-Platform)",
+    "source_platform": "Reddit r/VideoProfessionals",
+    "source_url": "https://www.reddit.com/r/VideoProfessionals/",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "PromptSmart script syncing between desktop and mobile feels sluggish and hangs during production.",
+    "user_detail": "Creators complain that waiting for scripts to sync across devices introduces delays and occasional hangups right when they are ready to roll."
+  },
+  {
+    "id": "B03-050",
+    "competitor_or_space": "PromptSmart (Desktop)",
+    "source_platform": "Reddit / AppSumo",
+    "source_url": "https://www.reddit.com/",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "Medium",
+    "complaint_summary": "PromptSmart VoiceTrack stutters or gets stuck when speakers ad-lib, pause, or run multi-monitor Windows setups.",
+    "user_detail": "While praised when on-script, users report that deviating from exact wording or running dual-monitor Windows rigs can cause VoiceTrack to stall mid-read."
+  },
+  {
+    "id": "B03-051",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Reddit / Speakflow Docs",
+    "source_url": "https://www.speakflow.com/",
+    "category": "Privacy & Offline",
+    "severity": "Medium",
+    "complaint_summary": "Speakflow's browser-based architecture makes voice tracking fragile to mic permission resets, extensions, and internet drops.",
+    "user_detail": "Because Flow mode runs inside a web browser, users report sudden disruptions from browser extensions, dropped connections, or lost microphone permissions."
+  },
+  {
+    "id": "B03-052",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Reddit / Speakflow Docs",
+    "source_url": "https://www.speakflow.com/",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Speakflow's auto-scroll jumps ahead unpredictably when identical words appear close together in a script.",
+    "user_detail": "Users have to manually wrap repeated words in square brackets `[like this]` as a workaround to stop the voice-recognition engine from skipping lines."
+  },
+  {
+    "id": "B03-053",
+    "competitor_or_space": "Teleprompter Pro / Legacy Desktop Apps",
+    "source_platform": "Reddit r/VideoProfessionals",
+    "source_url": "https://www.reddit.com/",
+    "category": "Customer Support & Trust",
+    "severity": "High",
+    "complaint_summary": "Legacy desktop apps like Teleprompter Pro suffer from abandonware neglect, broken download links, and unresponsive developers.",
+    "user_detail": "Users complain of outdated UIs, missing modern OS updates, and zero developer response when dual-monitor setups or installations fail."
+  },
+  {
+    "id": "B03-054",
+    "competitor_or_space": "QPrompt",
+    "source_platform": "Reddit / Patreon / GitHub",
+    "source_url": "https://www.reddit.com/r/VIDEOENGINEERING/",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "macOS Gatekeeper blocks QPrompt with a 'QPrompt.app is damaged and can't be opened' error on launch.",
+    "user_detail": "Due to code-signing and packaging issues in KDE Craft builds, Mac users are forced to run terminal commands (`sudo xattr -cr /Applications/QPrompt.app`) just to open the app."
+  },
+  {
+    "id": "B03-055",
+    "competitor_or_space": "QPrompt",
+    "source_platform": "Reddit r/VIDEOENGINEERING",
+    "source_url": "https://www.reddit.com/r/VIDEOENGINEERING/",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "QPrompt has finicky dual-monitor mirror setup and HTML/Markdown formatting quirks during live edits.",
+    "user_detail": "Video engineers migrating from older tools note friction configuring mirrored beamsplitter outputs and dealing with formatting glitches when making rapid on-the-fly script edits."
+  },
+  {
+    "id": "B03-056",
+    "competitor_or_space": "QPrompt",
+    "source_platform": "GitHub Issues",
+    "source_url": "https://github.com/",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Config file (.conf) mismatches after updates cause QPrompt to crash seconds after launch on Windows and Linux.",
+    "user_detail": "Bug reports document abrupt startup crashes after version upgrades, requiring users to manually locate and delete their `.conf` settings files."
+  },
+  {
+    "id": "B03-057",
+    "competitor_or_space": "Imaginary Teleprompter",
+    "source_platform": "Reddit r/VIDEOENGINEERING",
+    "source_url": "https://www.reddit.com/r/VIDEOENGINEERING/",
+    "category": "Customer Support & Trust",
+    "severity": "Medium",
+    "complaint_summary": "Imaginary Teleprompter reached end-of-life, stranding users who relied on it for production workflows.",
+    "user_detail": "Producers on r/VIDEOENGINEERING note that the retirement of Imaginary Teleprompter forced them to migrate scripts and relearn new software."
+  },
+  {
+    "id": "B03-058",
+    "competitor_or_space": "CuePrompter",
+    "source_platform": "Reddit",
+    "source_url": "https://www.reddit.com/",
+    "category": "Privacy & Offline",
+    "severity": "Medium",
+    "complaint_summary": "CuePrompter is entirely browser-dependent, lacking offline reliability and modern formatting controls.",
+    "user_detail": "While used for quick no-install reads, users complain it offers minimal customization and cannot be trusted for offline or high-stakes productions."
+  },
+  {
+    "id": "B03-059",
+    "competitor_or_space": "PromptDog / Flip-Q",
+    "source_platform": "Reddit r/VIDEOENGINEERING",
+    "source_url": "https://www.reddit.com/r/VIDEOENGINEERING/",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Budget and hardware-bundled desktop prompters like PromptDog and Flip-Q suffer from choppy scrolling, licensing headaches, and mid-shoot crashes.",
+    "user_detail": "Video professionals report stuttering scroll speeds when adjusting pacing live, frustrating license activations, and sudden crashes during client shoots."
+  },
+  {
+    "id": "B03-060",
+    "competitor_or_space": "macOS / Windows Screen-Share Teleprompters",
+    "source_platform": "Reddit r/Zoom / r/macapps",
+    "source_url": "https://www.reddit.com/r/Zoom/",
+    "category": "Privacy & Offline",
+    "severity": "High",
+    "complaint_summary": "Floating teleprompter windows accidentally appear in Zoom, Teams, Google Meet, or OBS screen shares.",
+    "user_detail": "Presenters report the embarrassing trap of hitting 'Share Screen' only to expose their private script or interview notes to everyone on the call."
+  },
+  {
+    "id": "B03-061",
+    "competitor_or_space": "macOS 'Invisible' Overlay Teleprompters",
+    "source_platform": "Reddit r/macapps / r/SideProject",
+    "source_url": "https://www.reddit.com/r/macapps/",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "macOS ScreenCaptureKit and meeting app updates break 'invisible' window exclusion, leaking scripts into video feeds.",
+    "user_detail": "Users and developers note that older or poorly coded capture-exclusion overlays suddenly become visible after macOS, Zoom, or OBS updates."
+  },
+  {
+    "id": "B03-062",
+    "competitor_or_space": "Desktop Teleprompters (General)",
+    "source_platform": "Reddit r/Zoom / r/windowsapps",
+    "source_url": "https://www.reddit.com/",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "Medium",
+    "complaint_summary": "Fixed-speed scrolling falls out of sync whenever a presenter pauses for emphasis or speeds up, causing awkward mouse fumbling.",
+    "user_detail": "Users on live calls complain that fixed-speed prompters force them to constantly reach for the mouse to pause or catch up, breaking natural presentation flow."
+  },
+  {
+    "id": "B03-063",
+    "competitor_or_space": "Mac App Store Teleprompters",
+    "source_platform": "Mac App Store / Setapp Reviews",
+    "source_url": "https://www.apple.com/",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Desktop teleprompter apps crash mid-recording with macOS session error -12780 after OS updates.",
+    "user_detail": "Reviews on macOS highlight sudden mid-take crashes and runtime exceptions during video capture on newer macOS versions, losing entire recordings."
+  },
+  {
+    "id": "B03-064",
+    "competitor_or_space": "Mac / Windows Desktop Teleprompters",
+    "source_platform": "Mac App Store / Setapp Reviews",
+    "source_url": "https://www.apple.com/",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Switching to external Logitech webcams or external microphones crashes desktop teleprompter apps.",
+    "user_detail": "Users report that selecting non-default external cameras or USB mics frequently causes the video capture engine to fail to sync or crash outright."
+  },
+  {
+    "id": "B03-065",
+    "competitor_or_space": "Mac / Windows Desktop Teleprompters",
+    "source_platform": "Mac App Store / YouTube Reviews",
+    "source_url": "https://www.apple.com/",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Automatic app updates introduce launch freezes that require force-quitting and manually clearing caches.",
+    "user_detail": "Desktop users complain of initialization bugs where teleprompter apps hang indefinitely on startup right after an auto-update."
+  },
+  {
+    "id": "B03-066",
+    "competitor_or_space": "Desktop Voice-Tracking Teleprompters",
+    "source_platform": "App Store / Product Reviews",
+    "source_url": "https://www.teleprompter.com/",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Mishearing a single word causes voice-activated scrolling to jump paragraphs ahead or freeze completely.",
+    "user_detail": "Users express rage when a single misrecognized word launches the script far ahead or locks the voice module mid-sentence, stranding them on camera."
+  },
+  {
+    "id": "B03-067",
+    "competitor_or_space": "Mac / Windows Desktop Teleprompters",
+    "source_platform": "Mac App Store / YouTube Reviews",
+    "source_url": "https://www.apple.com/",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Secondary mirrored 'clean feed' windows lose text formatting or leak operator control panels onto the prompter monitor.",
+    "user_detail": "Dual-monitor beamsplitter users complain that secondary output windows drop styling or display UI chrome instead of a clean mirrored script."
+  },
+  {
+    "id": "B03-068",
+    "competitor_or_space": "Mac / Windows Desktop Teleprompters",
+    "source_platform": "Mac App Store Reviews",
+    "source_url": "https://www.apple.com/",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Companion iPhone/iPad remote apps suffer from flaky Wi-Fi discovery, Bluetooth dropouts, and button latency.",
+    "user_detail": "Creators relying on phone remotes or Bluetooth pedals complain of frequent disconnects and noticeable lag between pressing pause and the desktop script stopping."
+  },
+  {
+    "id": "B03-069",
+    "competitor_or_space": "Mac App Store Teleprompters",
+    "source_platform": "Mac App Store Reviews",
+    "source_url": "https://www.apple.com/",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Unexpected annual subscription auto-renewals and difficult refund processes drive the majority of 1-star App Store reviews.",
+    "user_detail": "Review analyses show that aggressive paywalls, high annual fees, and friction getting refunds generate more 1-star complaints than technical bugs."
+  },
+  {
+    "id": "B03-070",
+    "competitor_or_space": "Riverside Teleprompter",
+    "source_platform": "Reddit",
+    "source_url": "https://www.reddit.com/",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Riverside's 'Follow Voice' teleprompter update removed the translucent overlay over host/guest video tiles, breaking eye contact.",
+    "user_detail": "Podcasters and interviewers complained on Reddit that removing the centered translucent overlay forced them to look away from the camera and guests while reading."
+  },
+  {
+    "id": "B03-071",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit",
+    "source_url": "https://www.reddit.com/",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Descript drops script content, randomly loses audio/video tracks during editing, and hogs massive RAM on long transcripts.",
+    "user_detail": "Creators report severe stability issues where long scripts cause memory spikes and tracks disappear mid-edit."
+  },
+  {
+    "id": "B03-072",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit",
+    "source_url": "https://www.reddit.com/",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Descript's shift to a credit-based pricing model and price hikes caused widespread user fatigue.",
+    "user_detail": "Longtime users on Reddit complain about unpredictable credit consumption, higher costs, and regressions after replacing SquadCast with Rooms."
+  },
+  {
+    "id": "B03-073",
+    "competitor_or_space": "OBS Studio",
+    "source_platform": "Reddit r/streaming",
+    "source_url": "https://www.reddit.com/r/streaming/",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "OBS lacks any streamlined native teleprompter, forcing streamers into messy plugins or window-capture workarounds.",
+    "user_detail": "Streamers note that while OBS is powerful, integrating a clean prompter requires juggling third-party plugins, browser sources, or extra windows."
+  },
+  {
+    "id": "B03-074",
+    "competitor_or_space": "Loom",
+    "source_platform": "Reddit",
+    "source_url": "https://www.reddit.com/",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "Loom imposes strict recording time limits on lower tiers and lacks a full-featured native teleprompter suite.",
+    "user_detail": "Async video creators hit recording caps on entry plans and complain they must bolt on external teleprompter overlays for scripted demos."
+  },
+  {
+    "id": "B03-075",
+    "competitor_or_space": "Desktop Teleprompters (General)",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "https://www.reddit.com/r/youtubers/",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Lack of reliable built-in pacing forces creators to hack together Bluetooth game controllers or presentation clickers to control scrolling.",
+    "user_detail": "Many YouTubers abandon native app speed controls entirely and pair cheap Bluetooth gamepads just to pause, resume, and reverse text reliably mid-take."
+  }
+]

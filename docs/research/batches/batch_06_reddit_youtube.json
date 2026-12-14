@@ -1,0 +1,752 @@
+[
+  {
+    "id": "B06-001",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Wide teleprompter text windows cause obvious left-to-right eye scanning on camera.",
+    "user_detail": "Creators complain that stretching script text across a wide monitor or full tablet screen makes their eyes 'violently scan' back and forth, immediately exposing to viewers that they are reading rather than speaking naturally."
+  },
+  {
+    "id": "B06-002",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Off-axis script placement away from the camera lens creates glaringly obvious gaze shift.",
+    "user_detail": "Without a beam-splitter rig or tight lens alignment, reading from a laptop or secondary monitor positioned beside or below the camera makes eye tracking noticeably off-target and breaks viewer connection."
+  },
+  {
+    "id": "B06-003",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Fixed-speed teleprompter scrolling forces creators to chase text and ruins natural cadence.",
+    "user_detail": "Users report that traditional fixed-speed auto-scroll forces them to either rush through sentences or wait awkwardly for the next line, destroying conversational rhythm and creating visible tension."
+  },
+  {
+    "id": "B06-004",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Reading word-for-word scripts written like essays produces stiff, robotic on-camera delivery.",
+    "user_detail": "Creators note that formal written English ('do not', 'I am going to') triggers a mechanical 'sight-reading voice' on teleprompters instead of sounding like natural spoken dialogue."
+  },
+  {
+    "id": "B06-005",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Staying physically frozen while tracking teleprompter text amplifies the 'dead-eyed' look.",
+    "user_detail": "New creators report that concentrating on scrolling lines causes them to freeze their face, hands, and posture, making teleprompter reading far more noticeable to viewers."
+  },
+  {
+    "id": "B06-006",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Sight-reading scripts blind on camera without rehearsal leads to flat inflection and stumbles.",
+    "user_detail": "Creators who hit record immediately after pasting a script complain that unfamiliar phrasing causes tongue-twisters and monotone delivery until they read the script aloud multiple times first."
+  },
+  {
+    "id": "B06-007",
+    "competitor_or_space": "r/PartneredYoutube",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Heavy punctuation and dense paragraphs in scripts cause mid-sentence stumbles on teleprompters.",
+    "user_detail": "Monetized creators complain that standard paragraph formatting makes it hard to spot breath points and emphasis cues at a glance, forcing them to manually add ellipses, caps, and single-line breaks."
+  },
+  {
+    "id": "B06-008",
+    "competitor_or_space": "r/PartneredYoutube",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Chasing a teleprompter creates 'deer in headlights' performance anxiety during filming.",
+    "user_detail": "Experienced creators report that losing their place on a scrolling prompter spikes frustration and kills energy, driving many to abandon continuous scrolling in favor of sentence-by-sentence chunking."
+  },
+  {
+    "id": "B06-009",
+    "competitor_or_space": "r/youtubers",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Reading a 10-minute script in one continuous take causes vocal fatigue and monotone drift.",
+    "user_detail": "Creators complain that attempting long uninterrupted teleprompter reads drains their energy mid-video, resulting in a noticeably bored, flat delivery by the second half of the script."
+  },
+  {
+    "id": "B06-010",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Software voice-tracking lags behind speech or glitches when creators improvise off-script.",
+    "user_detail": "Creators trying voice-activated scrolling report that speech recognition can lag behind their actual cadence or stall awkwardly when they riff, forcing them to fall back on manual Bluetooth clickers or foot pedals."
+  },
+  {
+    "id": "B06-011",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Free tiers of popular teleprompter apps lock dynamic speed and voice tracking behind subscriptions.",
+    "user_detail": "Users note that apps like Parrot Teleprompter restrict free users to rigid fixed-speed scrolling, pushing creators to hunt for open-source or browser-based alternatives to avoid recurring monthly fees."
+  },
+  {
+    "id": "B06-012",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Mainstream teleprompter apps lock basic creator features behind aggressive monthly/yearly paywalls.",
+    "user_detail": "Creators express widespread frustration with app store teleprompters that demand expensive recurring subscriptions for simple scrolling, mirroring, or script storage."
+  },
+  {
+    "id": "B06-013",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Parrot Teleprompter free tier collapses paragraph spacing unless creators manually insert periods.",
+    "user_detail": "Users on r/NewTubers complain that they have to hack their script formatting by adding extra periods between paragraphs in Parrot's free version just to keep the scrolling text readable."
+  },
+  {
+    "id": "B06-014",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Two-device teleprompter control requires juggling an iPad viewer and a second phone in your lap.",
+    "user_detail": "Creators who want remote scrolling without buying dedicated hardware complain about the friction of rigging an iPad as the display while awkwardly operating a companion app on their phone out of frame."
+  },
+  {
+    "id": "B06-015",
+    "competitor_or_space": "r/PartneredYoutube",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Over-scripting every word creates a massive pre-production bottleneck that drives solo creator burnout.",
+    "user_detail": "Partnered creators report that treating YouTube scripts like academic essays takes hours of agonizing over every sentence and creates rigid delivery pressure during filming."
+  },
+  {
+    "id": "B06-016",
+    "competitor_or_space": "r/PartneredYoutube",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Perfectionism during filming causes creators to restart entire takes over a single verbal flub.",
+    "user_detail": "Creators admit that stumbling on one word triggers a cycle of stopping and restarting whole sections, turning a 15-minute script into an exhausting multi-hour shoot."
+  },
+  {
+    "id": "B06-017",
+    "competitor_or_space": "r/PartneredYoutube",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Lack of visual/B-roll cues inside scripts causes chaotic guesswork during filming and editing.",
+    "user_detail": "Creators complain about stopping mid-thought while filming to wonder what footage will cover a line, forcing them to manually annotate B-roll brackets inside their scripts beforehand."
+  },
+  {
+    "id": "B06-018",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Attempting to memorize full scripts takes hours and makes creators look distracted on camera.",
+    "user_detail": "NewTubers report that memorizing paragraphs forces their brain to focus on word recall rather than audience engagement, producing stiff body language and flat vocal inflection."
+  },
+  {
+    "id": "B06-019",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Filming from pure bullet points causes rambling, excessive filler words, and bloated raw footage.",
+    "user_detail": "Creators who ditch full scripts for bullet points complain that going off-the-cuff leads to repeating themselves, constant 'umms' and 'ahhs', and recording 90 minutes of footage just to salvage 15 minutes."
+  },
+  {
+    "id": "B06-020",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Improvising from bullet points weakens hooks, transitions, and accurate delivery of data points.",
+    "user_detail": "Creators note that tight hooks, punchy transitions, and exact statistics are very difficult to improvise cleanly on the spot without losing narrative momentum."
+  },
+  {
+    "id": "B06-021",
+    "competitor_or_space": "r/youtubers",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Elgato Prompter USB connection loops cause desktop monitors to flicker and crash OBS or browsers.",
+    "user_detail": "Users report that because the Elgato Prompter acts as a DisplayLink USB monitor, plugging it in can trigger repeated connect/disconnect loops that freeze all monitors and crash recording software."
+  },
+  {
+    "id": "B06-022",
+    "competitor_or_space": "r/youtubers",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Elgato Prompter fails to stay connected when routed through third-party USB hubs or docks.",
+    "user_detail": "Creators complain that the prompter's high power and data draw triggers USB bus crashes on hubs, forcing them to sacrifice a direct root USB port on their Mac or PC."
+  },
+  {
+    "id": "B06-023",
+    "competitor_or_space": "r/youtubers",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "DisplayLink and Elgato Camera Hub driver conflicts leave the prompter stuck as 'Disconnected'.",
+    "user_detail": "Users report having to perform clean reinstalls of Camera Hub, DisplayLink drivers, and even GPU drivers when the prompter refuses to extend the display."
+  },
+  {
+    "id": "B06-024",
+    "competitor_or_space": "r/youtubers",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Elgato Camera Hub Voice Sync is heavily criticized for extreme lag and failing to detect microphones.",
+    "user_detail": "Creators describe Elgato's native Voice Sync auto-scrolling as acting like 'a lazy teen doing chores' with massive delays, pushing users to bypass it with browser tools like Speakflow."
+  },
+  {
+    "id": "B06-025",
+    "competitor_or_space": "r/youtubers",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Elgato Prompter requires a tethered PC/Mac via USB and cannot run standalone like an iPad rig.",
+    "user_detail": "Creators complain about the lack of standalone versatility, noting that unlike tablet teleprompters, the Elgato unit is completely unusable without a host computer running Camera Hub and DisplayLink."
+  },
+  {
+    "id": "B06-026",
+    "competitor_or_space": "r/youtubers",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Low",
+    "complaint_summary": "Elgato Prompter chat integration favors Twitch, forcing YouTube creators into awkward window-capture workarounds.",
+    "user_detail": "YouTube live creators express annoyance that native chat mirroring leans heavily toward Twitch, requiring manual browser-dock hacks to read YouTube chat on the prompter."
+  },
+  {
+    "id": "B06-027",
+    "competitor_or_space": "r/youtubers",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Bright backgrounds or desktop windows on beamsplitter glass wash out webcam contrast and image quality.",
+    "user_detail": "Users unboxing glass teleprompters are disappointed to find that anything other than pure black backgrounds with white text degrades brightness, contrast, and sharpness on the underlying camera."
+  },
+  {
+    "id": "B06-028",
+    "competitor_or_space": "r/PartneredYoutube",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Traditional greetings and slow chronological intros cause steep viewer drop-off in the first 10 seconds.",
+    "user_detail": "Partnered creators report that opening with channel logos, 'hey guys welcome back', or background history tanks early retention compared to opening directly on the payoff."
+  },
+  {
+    "id": "B06-029",
+    "competitor_or_space": "r/PartneredYoutube",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Disconnect between thumbnail/title promise and the first spoken script line triggers instant bounce.",
+    "user_detail": "Creators note that if the opening line of a script doesn't immediately validate the click promise of the title and thumbnail, viewers feel baited and click away within seconds."
+  },
+  {
+    "id": "B06-030",
+    "competitor_or_space": "r/PartneredYoutube",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Calm, static talking-head explanations during the hook kill early audience retention.",
+    "user_detail": "Creators analyzing retention graphs complain that delivering a slow premise on a static camera shot without visual changes every 2-3 seconds causes viewers to drop off before the main content."
+  },
+  {
+    "id": "B06-031",
+    "competitor_or_space": "r/PartneredYoutube",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Word-for-word redundant on-screen captions fail to hold attention compared to intentional emphasis text.",
+    "user_detail": "Experienced creators note that slapping generic auto-subtitles over the whole screen adds clutter without value, whereas targeted callouts for stats and names actually aid retention."
+  },
+  {
+    "id": "B06-032",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Recording video directly inside mobile teleprompter apps forces lower video quality and awkward framing.",
+    "user_detail": "Creators complain that built-in teleprompter app cameras degrade quality compared to the native camera app, pushing them to decouple prompting onto a separate device."
+  },
+  {
+    "id": "B06-033",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Stray light leaking behind teleprompter glass causes ghosting, washed-out footage, and visible lens reflections.",
+    "user_detail": "Creators using glass teleprompters complain that poor hood seals or side light bounce off the beamsplitter glass, forcing them to buy CPL filters and rig black cloth flags."
+  },
+  {
+    "id": "B06-034",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Teleprompter screens and key lights reflect directly off prescription glasses into the camera lens.",
+    "user_detail": "Creators who wear glasses complain that teleprompter text and studio lights create distracting reflections on their lenses, forcing awkward frame tilting or high 45-degree lighting rigs."
+  },
+  {
+    "id": "B06-035",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Wide-angle lenses (16mm-24mm) suffer harsh mechanical vignetting from teleprompter hoods and filter stacks.",
+    "user_detail": "Creators shooting in tight bedrooms complain that standard clamp-on teleprompter hoods cut into the frame corners on wide lenses, forcing them to step further back or zoom in."
+  },
+  {
+    "id": "B06-036",
+    "competitor_or_space": "r/PartneredYoutube",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "Team & Collaboration",
+    "severity": "High",
+    "complaint_summary": "Google Docs scripts live in a vacuum, causing editors to accidentally cut from outdated drafts.",
+    "user_detail": "Scaling channels complain that Google Docs lacks structured project metadata, leaving editors digging through Drive folders for 'Script_Final_v3_APPROVED' and wasting hours on wrong versions."
+  },
+  {
+    "id": "B06-037",
+    "competitor_or_space": "r/PartneredYoutube",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "Team & Collaboration",
+    "severity": "Medium",
+    "complaint_summary": "Deep-focus scriptwriting inside Notion feels clunky compared to Google Docs, creating link-clutter.",
+    "user_detail": "Creators complain that Notion's text editor and inline commenting lag behind Google Docs for scriptwriters, forcing teams to embed Docs links inside Notion boards and fragmenting the workflow."
+  },
+  {
+    "id": "B06-038",
+    "competitor_or_space": "r/PartneredYoutube",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "Team & Collaboration",
+    "severity": "High",
+    "complaint_summary": "Dumping 50GB-100GB of raw footage and unlinked scripts into Google Drive wastes hours of editor time.",
+    "user_detail": "Creators and editors report that raw Drive dumps are painfully slow, break NLE file paths, and force editors to hunt through dozens of takes to match audio to the right script paragraph."
+  },
+  {
+    "id": "B06-039",
+    "competitor_or_space": "r/PartneredYoutube",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "Team & Collaboration",
+    "severity": "High",
+    "complaint_summary": "Revision feedback scattered across Discord, texts, and Google Docs causes missed edits.",
+    "user_detail": "Teams complain that because Notion and Google Docs are decoupled from the NLE timeline, editors constantly flip between vague timecode notes in chat/docs and Premiere or Resolve."
+  },
+  {
+    "id": "B06-040",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Manually cutting dead air, silences, and stumbles out of raw recordings takes hours and causes burnout.",
+    "user_detail": "Creators report that facing a mountain of dead air and failed takes in the timeline is one of the biggest time sinks driving newcomers to quit YouTube."
+  },
+  {
+    "id": "B06-041",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Immediately restarting a stumbled sentence without pausing creates overlapping half-words that are hard to cut.",
+    "user_detail": "Creators complain that panicking and re-speaking right after a stutter makes audio waveforms messy and slow to edit compared to pausing and clapping for a visual spike."
+  },
+  {
+    "id": "B06-042",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Aggressive AI noise reduction or voice isolation makes spoken audio sound robotic and compressed.",
+    "user_detail": "NewTubers note that cranking noise removal to 100% to fix room hum destroys natural vocal warmth, requiring them to dial it back to 20-30%."
+  },
+  {
+    "id": "B06-043",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Low",
+    "complaint_summary": "Over-tight silence cutting clips the edges of syllables and makes speech sound jarring.",
+    "user_detail": "Creators editing out dead air complain that cutting right against the waveform edge chops off breath tails and word endings, requiring 3-6 frames of padding."
+  },
+  {
+    "id": "B06-044",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Over-editing the final 10-20% of polish drains creator energy without moving channel metrics.",
+    "user_detail": "Creators admit to spending excessive hours tweaking intros, captions, and micro-cuts out of perfectionism, leading to missed upload schedules and burnout."
+  },
+  {
+    "id": "B06-045",
+    "competitor_or_space": "r/youtubers",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "High",
+    "complaint_summary": "Auto-caption engines in Premiere Pro and CapCut routinely mangle proper nouns, jargon, and numbers.",
+    "user_detail": "Creators complain that even with crisp studio audio, built-in auto-captioners misspell niche terminology, homophones, and punctuation throughout every video."
+  },
+  {
+    "id": "B06-046",
+    "competitor_or_space": "r/youtubers",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "High",
+    "complaint_summary": "Manually fixing inaccurate auto-captions word-by-word on an 8-10 minute timeline takes hours.",
+    "user_detail": "Users complain that proofreading and correcting auto-generated subtitle blocks inside NLE timelines completely negates the time-saving promise of AI transcription."
+  },
+  {
+    "id": "B06-047",
+    "competitor_or_space": "r/youtubers",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Exporting SRT files for external AI correction and re-importing causes subtitle timing drift.",
+    "user_detail": "Creators warn that trying to fix auto-captions externally with ChatGPT or their original script often introduces subtle formatting shifts that knock subtitles out of sync over time."
+  },
+  {
+    "id": "B06-048",
+    "competitor_or_space": "r/youtubers",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "CapCut auto-captions break down when background music or sound effects are present on the timeline.",
+    "user_detail": "Creators report that CapCut's speech recognition trips over music beds and SFX, forcing them to mute all non-dialogue tracks before generating captions."
+  },
+  {
+    "id": "B06-049",
+    "competitor_or_space": "r/youtubers",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Editing typos inside over-packed CapCut caption blocks breaks word-by-word animations.",
+    "user_detail": "Users complain that CapCut clusters too many words into single subtitle blocks and that fixing spelling errors inside them breaks dynamic caption animations unless split manually first."
+  },
+  {
+    "id": "B06-050",
+    "competitor_or_space": "r/youtubers",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Forcing auto-captioners to guess spoken words when the creator already has a 100% accurate script feels redundant.",
+    "user_detail": "Scripted YouTubers complain that NLEs don't natively align their existing final script to audio timestamps, forcing them to fix avoidable transcription errors or hunt for Whisper workarounds."
+  },
+  {
+    "id": "B06-051",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Bluetooth teleprompter remotes and foot pedals suffer interference and random disconnects from wireless mics.",
+    "user_detail": "Creators complain that Bluetooth clickers and pedals drop out mid-recording when used alongside 2.4GHz wireless microphones like Rode or DJI or multiple paired peripherals."
+  },
+  {
+    "id": "B06-052",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Generic Bluetooth remotes and foot pedals exhibit erratic buffering when app 'Pedal Mode' settings mismatch.",
+    "user_detail": "Users report non-responsive buttons and extreme input lag when teleprompter apps expect standard media keys instead of dedicated foot pedal HID profiles."
+  },
+  {
+    "id": "B06-053",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Cloud-based voice-tracking teleprompters introduce a 200-500ms round-trip delay that breaks reading flow.",
+    "user_detail": "Creators note that speech-to-text scrolling reliant on cloud servers lags noticeably behind their voice compared to local on-device processing."
+  },
+  {
+    "id": "B06-054",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Handheld Bluetooth teleprompter clickers produce audible clicks picked up by shotgun and lavalier mics.",
+    "user_detail": "Solo creators complain that pressing a physical remote to pause or adjust scroll speed leaves sharp click noises in their dialogue track that have to be edited out."
+  },
+  {
+    "id": "B06-055",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Simultaneous high-res video recording on an iPad drops Bluetooth polling packets and makes remotes lag.",
+    "user_detail": "Creators running teleprompter software on the same tablet recording video report that heavy CPU load causes sluggish or missed remote control commands."
+  },
+  {
+    "id": "B06-056",
+    "competitor_or_space": "r/PartneredYoutube",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Sluggish voiceover pacing loses viewers who are accustomed to watching YouTube at 1.25x speed.",
+    "user_detail": "Partnered creators point out that slow delivery and natural pauses feel dragging to modern audiences, directly hurting Average Percentage Viewed (APV)."
+  },
+  {
+    "id": "B06-057",
+    "competitor_or_space": "r/PartneredYoutube",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Artificially padding scripts or speaking slowly to hit 8-10 minute mid-roll thresholds tanks retention.",
+    "user_detail": "Creators warn that stretching thin scripts with over-explanation or slow cadence causes steep audience drop-off rather than boosting watch time."
+  },
+  {
+    "id": "B06-058",
+    "competitor_or_space": "r/PartneredYoutube",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Speaking too fast while reading a script makes delivery sound anxious, nasal, and hard to digest.",
+    "user_detail": "Educational and essay creators report that racing through a teleprompter without intentional breath markers causes cognitive overload and makes viewers close the video."
+  },
+  {
+    "id": "B06-059",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "High",
+    "complaint_summary": "AI eye-contact correction in Nvidia Broadcast and Descript creates a creepy 'uncanny valley' stare.",
+    "user_detail": "Creators and viewers complain that forcing 100% unblinking synthetic eye contact while reading an off-camera script looks unsettling and destroys perceived authenticity."
+  },
+  {
+    "id": "B06-060",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Loading long scripts (5,000+ words) into mobile or tablet teleprompter apps spikes RAM and crashes mid-shoot.",
+    "user_detail": "Creators filming long-form video essays report that loading an entire script into one document causes sudden crashes on older iPads and phones, forcing them to split scripts into chunks."
+  },
+  {
+    "id": "B06-061",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Switching apps mid-shoot causes iOS and Android to suspend teleprompters and wipe current scroll position.",
+    "user_detail": "Users complain that checking a message or opening the native camera app triggers OS background suspension, losing their place in the script mid-recording."
+  },
+  {
+    "id": "B06-062",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Thermal throttling during batch-recording sessions makes mobile teleprompter apps stutter and crash.",
+    "user_detail": "Creators filming 10+ videos in a row under studio ring lights report that device overheating throttles the CPU and causes jerky scrolling or app crashes."
+  },
+  {
+    "id": "B06-063",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Customer Support & Trust",
+    "severity": "High",
+    "complaint_summary": "Forced re-logins or subscription verification glitches in cloud teleprompter apps hide or delete local script drafts.",
+    "user_detail": "Creators report losing hard-written scripts after an app logged them out or failed a cloud subscription check, forcing them to always back up scripts in external plain-text editors."
+  },
+  {
+    "id": "B06-064",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Web-based teleprompters that rely on browser cache erase un-synced scripts if site data is cleared.",
+    "user_detail": "Users relying on browser prompters complain about losing drafted edits because there is no reliable local file persistence or clear save-state indicator."
+  },
+  {
+    "id": "B06-065",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Privacy & Offline",
+    "severity": "High",
+    "complaint_summary": "Cloud-reliant teleprompter apps require accounts and upload confidential or unreleased scripts to external servers.",
+    "user_detail": "Creators working on embargoed reviews, client scripts, or unreleased video concepts distrust free cloud prompters that force signups and sync text or stream voice audio to third-party servers."
+  },
+  {
+    "id": "B06-066",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Privacy & Offline",
+    "severity": "Medium",
+    "complaint_summary": "Teleprompter apps with cloud-only voice tracking fail completely when filming offline or in Airplane Mode.",
+    "user_detail": "Creators filming on location or turning on Airplane Mode to avoid notifications complain that cloud-dependent prompters stop scrolling or lock them out of their scripts."
+  },
+  {
+    "id": "B06-067",
+    "competitor_or_space": "r/PartneredYoutube",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "30-to-45-minute filming rig assembly (camera, teleprompter, tablet, lights, cables) triggers procrastination and burnout.",
+    "user_detail": "Creators report that having to mount a teleprompter rig and align a tablet before every shoot creates massive psychological resistance, leading to erratic upload schedules."
+  },
+  {
+    "id": "B06-068",
+    "competitor_or_space": "r/youtubers",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "All-in-one mobile teleprompter apps heavily compress internal video recordings and lock frame rates.",
+    "user_detail": "Creators using apps like BIGVU, PromptSmart, or Teleprompter.com complain that in-app recording uses aggressive variable bitrates that compromise sensor quality compared to native cameras."
+  },
+  {
+    "id": "B06-069",
+    "competitor_or_space": "r/youtubers",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Beamsplitter teleprompter glass cuts light entering the lens and forces high screen brightness that washes out footage.",
+    "user_detail": "Creators shooting in dim rooms complain that cranking prompter brightness to read text introduces color casting, softness, and glare into their recorded video."
+  },
+  {
+    "id": "B06-070",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Staring into a cold camera lens while reading a rigid script triggers severe self-consciousness and 'hostage video' stiffness.",
+    "user_detail": "New creators report feeling unnatural talking to an empty room and panicking if they miss a single scripted word, forcing them to tape photos of friends near the lens or do 30-minute warmups."
+  },
+  {
+    "id": "B06-071",
+    "competitor_or_space": "r/PartneredYoutube",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "High",
+    "complaint_summary": "Unedited ChatGPT scripts use repetitive cliches and essay pacing that cause immediate viewer retention drops.",
+    "user_detail": "Partnered creators report that audiences instantly recognize AI tropes ('It's not just about X, it's about Y', rule-of-three summaries, slow throat-clearing intros) and click off."
+  },
+  {
+    "id": "B06-072",
+    "competitor_or_space": "r/PartneredYoutube",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "Customer Support & Trust",
+    "severity": "High",
+    "complaint_summary": "Channels relying heavily on AI-generated scripts and TTS risk demonetization under YouTube's inauthentic content policies.",
+    "user_detail": "Creators warn that mass-produced, template-driven AI scripts trigger algorithm suppression and monetization policy crackdowns."
+  },
+  {
+    "id": "B06-073",
+    "competitor_or_space": "r/PartneredYoutube",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "AI-generated video hooks default to slow, generic throat-clearing intros that ruin first-30-second retention.",
+    "user_detail": "Creators complain that LLM intros ('In today's fast-paced world...') waste the critical opening seconds, forcing them to manually rewrite hooks from scratch."
+  },
+  {
+    "id": "B06-074",
+    "competitor_or_space": "r/youtubers",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Low",
+    "complaint_summary": "YouTube's delayed 4K transcoding makes newly uploaded scripted videos appear blurry and pixelated initially.",
+    "user_detail": "Creators exporting 4K talking-head videos complain about double-compression artifacts and long waits for YouTube to finish processing 4K streams after SD/HD."
+  },
+  {
+    "id": "B06-075",
+    "competitor_or_space": "r/NewTubers",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Re-inventing intro, lower-third, and caption layouts from scratch for every video slows down publishing.",
+    "user_detail": "NewTubers complain that decision fatigue around templates and styling adds hours to every upload, making consistent weekly publishing unsustainable."
+  }
+]

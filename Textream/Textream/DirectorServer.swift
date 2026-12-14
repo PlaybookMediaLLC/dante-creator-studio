@@ -94,6 +94,7 @@ class DirectorServer {
     // Content state
     private var totalCharCount: Int = 0
     private var parsedMarkup: ParsedPromptMarkup = PromptMarkupParser.parse("")
+    private(set) var stagedEditBuffer = StagedScriptEditBuffer()
     private weak var speechRecognizer: SpeechRecognizer?
     private weak var overlayContent: OverlayContent?
     private var contentActive: Bool = false
@@ -103,6 +104,9 @@ class DirectorServer {
     var onStateChange: (() -> Void)?
     var onSetText: ((String) -> Void)?
     var onUpdateText: ((String, Int) -> Void)?
+    var onStageTextUpdate: ((StagedScriptEdit) -> Void)?
+    var onApplyStagedEdit: ((AppliedStagedEditResult) -> Void)?
+    var onDiscardStagedEdit: (() -> Void)?
     var onStop: (() -> Void)?
     var onToggleListening: (() -> Void)?
     var onPause: (() -> Void)?
@@ -927,6 +931,13 @@ class DirectorServer {
         sendUnicast(result, to: conn, closeAfterSend: true)
     }
 
+    /// Converts a Swift `Character` offset in `text` to the corresponding UTF-16 code unit offset.
+    static func utf16Offset(forCharacterOffset charOffset: Int, in text: String) -> Int {
+        let clamped = max(0, min(charOffset, text.count))
+        let idx = text.index(text.startIndex, offsetBy: clamped)
+        return text.utf16.distance(from: text.startIndex, to: idx)
+    }
+
     private func dispatchAuthenticatedCommand(
         _ command: DirectorCommand,
         scope: DirectorAuthScope,
@@ -940,6 +951,7 @@ class DirectorServer {
         case .setText:
             guard httpIncluded else { return }
             if let text = command.text, text.utf8.count <= StudioBonjour.maxSingleScriptBytes {
+                stagedEditBuffer.discard()
                 onSetText?(text)
             }
         case .updateText:
@@ -948,10 +960,50 @@ class DirectorServer {
                text.utf8.count <= StudioBonjour.maxSingleScriptBytes,
                let readCharCount = command.readCharCount,
                readCharCount >= 0 {
-                onUpdateText?(text, min(readCharCount, text.count))
+                onUpdateText?(text, min(readCharCount, text.utf16.count))
+            }
+        case .stageTextUpdate:
+            guard httpIncluded || scope == .studioRemotePIN else { return }
+            if let text = command.text,
+               case .success(let staged) = stagedEditBuffer.stage(
+                   text: text,
+                   authorLabel: Self.sanitizedMarkerLabel(command.label),
+                   requestedReadCharCount: command.readCharCount
+               ) {
+                onStageTextUpdate?(staged)
+            }
+        case .applyStagedEdit:
+            // Only PIN-authenticated Studio Remote (or local talent pause) may commit staged edits;
+            // `.webDirector` browsers can stage edits but cannot force-mutate live text mid-sentence.
+            guard scope == .studioRemotePIN, contentActive else { return }
+            let currentRawText = parsedMarkup.rawText.isEmpty
+                ? (overlayContent?.promptScript.rawText ?? "")
+                : parsedMarkup.rawText
+            let currentPlainOffset = overlayContent?.liveEffectiveCharCount
+                ?? speechRecognizer?.recognizedCharCount
+                ?? 0
+            let currentRawCharOffset = parsedMarkup.rawOffset(forPlainOffset: max(0, currentPlainOffset))
+            if let applied = stagedEditBuffer.commitIfSafe(
+                currentText: currentRawText,
+                currentReadCharCount: currentRawCharOffset,
+                isSafeBoundary: true,
+                force: false
+            ) {
+                let anchoredUTF16RawOffset = Self.utf16Offset(
+                    forCharacterOffset: applied.anchoredReadCharCount,
+                    in: applied.committedText
+                )
+                onApplyStagedEdit?(applied)
+                onUpdateText?(applied.committedText, anchoredUTF16RawOffset)
+            }
+        case .discardStagedEdit:
+            guard canDispatchWebTransport else { return }
+            if stagedEditBuffer.discard() {
+                onDiscardStagedEdit?()
             }
         case .stop:
             guard canDispatchWebTransport else { return }
+            stagedEditBuffer.discard()
             onStop?()
         case .toggleListening:
             guard canDispatchWebTransport else { return }

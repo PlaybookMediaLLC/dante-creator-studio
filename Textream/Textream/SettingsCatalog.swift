@@ -27,6 +27,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
     // Integrations
     case obs
     case geminiAI
+    case danteCloud
     case shortcuts
     // System
     case about
@@ -47,6 +48,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .director:        return "Director Console"
         case .obs:             return "OBS Studio"
         case .geminiAI:        return "Gemini AI"
+        case .danteCloud:      return "Dante Cloud"
         case .shortcuts:       return "Shortcuts & Hardware"
         case .about:           return "About & Reset"
         }
@@ -78,6 +80,8 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
             return "Sync teleprompter start and stop automatically with OBS Studio WebSocket v5."
         case .geminiAI:
             return "Optional opt-in Google Gemini API (BYOK Keychain or Hosted Proxy) for studio script, thumbnail, and publish workflows."
+        case .danteCloud:
+            return "Optional opt-in Dante Cloud sign-in with 6-character device code, Cloud Script Sync, and Enterprise NDA local-only media protection."
         case .shortcuts:
             return "Hands-free clickers, foot pedals, game controllers, and studio keyboard shortcuts."
         case .about:
@@ -99,6 +103,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .director:        return "megaphone"
         case .obs:             return "record.circle"
         case .geminiAI:        return "sparkles"
+        case .danteCloud:      return "icloud"
         case .shortcuts:       return "keyboard"
         case .about:           return "info.circle"
         }
@@ -112,7 +117,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
             return .voiceAndAI
         case .external, .browser, .director:
             return .studio
-        case .obs, .geminiAI, .shortcuts:
+        case .obs, .geminiAI, .danteCloud, .shortcuts:
             return .integrations
         case .about:
             return .system
@@ -130,7 +135,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
             return .prompter
         case .guidance, .models, .speechSynthesis:
             return .voice
-        case .browser, .director, .obs, .geminiAI:
+        case .browser, .director, .obs, .geminiAI, .danteCloud:
             return .connections
         case .shortcuts:
             return .shortcutsAndHardware
@@ -153,6 +158,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .director:        return "Director Console"
         case .obs:             return "OBS Studio"
         case .geminiAI:        return "Gemini AI"
+        case .danteCloud:      return "Dante Cloud"
         case .shortcuts:       return "Shortcuts & Hardware"
         }
     }
@@ -192,7 +198,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .general:              return [.general, .appearance, .about]
         case .prompter:             return [.teleprompter, .reading, .external]
         case .voice:                return [.guidance, .models, .speechSynthesis]
-        case .connections:          return [.browser, .director, .obs, .geminiAI]
+        case .connections:          return [.browser, .director, .obs, .geminiAI, .danteCloud]
         case .shortcutsAndHardware: return [.shortcuts]
         }
     }
@@ -880,6 +886,17 @@ enum SettingsSearchIndex {
             subtitle: "Choose Economy, Balanced, or Studio Pro routing across Gemini 4 Hydrogen, Gemini 4 Neon, and Nano Banana 2.1.",
             keywords: ["gemini", "model", "hydrogen", "neon", "carbon", "nano banana", "search grounding", "privacy", "usage"],
             icon: "cpu"
+        ),
+
+        // Dante Cloud
+        SettingsSearchItem(
+            id: "connections.danteCloud",
+            tab: .danteCloud,
+            section: "Dante Cloud",
+            title: "Dante Cloud Sign-In, Script Sync & NDA Shield",
+            subtitle: "Sign in with a 6-character device code, enable opt-in Cloud Script Sync, and view Enterprise NDA local-only media protection.",
+            keywords: ["dante cloud", "cloud", "device code", "sign in", "sign out", "better auth", "keychain", "script sync", "enterprise", "nda", "local-only", "shield"],
+            icon: "icloud"
         ),
 
         // Shortcuts & Hardware

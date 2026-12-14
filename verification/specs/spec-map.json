@@ -318,6 +318,55 @@
         "Assumes POSIX atomic rename for index.json updates."
       ],
       "last_reviewed_commit_note": "Added in mistake-proofing audit to prove sidecar-before-index write and index-before-sidecar delete crash safety."
+    },
+    {
+      "id": "SPEC-AI-QUOTA-APPROVAL",
+      "name": "Atomic AI Quota Reservation, Stale-Reaper Late-Commit Rejection & Cryptographic Approval Lock",
+      "golden_paths": ["GP-13"],
+      "invariants": ["INV-17"],
+      "tla_file": "verification/specs/tla/AIQuotaAndApprovalLock.tla",
+      "cfg_file": "verification/specs/tla/AIQuotaAndApprovalLock.cfg",
+      "min_distinct_states": 2000,
+      "required_invariants": [
+        "TypeOK",
+        "NoQuotaOvershoot",
+        "ZeroChargeOnFailure",
+        "QuotaAccountingConsistent",
+        "ImmutableApprovalLock"
+      ],
+      "required_properties": [
+        "PendingEventuallySettled",
+        "StaleModificationIrreversible"
+      ],
+      "buggy_models": [
+        {
+          "tla_file": "verification/specs/tla/AIQuotaAndApprovalLock_Buggy.tla",
+          "cfg_file": "verification/specs/tla/AIQuotaAndApprovalLock_Buggy.cfg",
+          "expected_violated_invariant": "ZeroChargeOnFailure",
+          "expected_counterexample_summary": "Request r1 reserves a pending AI quota slot and then fails via ReleaseWithChargeLeakBuggy, transitioning into released with reqCharged[r1]=1 instead of 0."
+        }
+      ],
+      "protected_implementation_files": [
+        "web/src/server/aiQuotaLedger.ts",
+        "web/src/server/approvalReview.ts",
+        "backend/internal/aiproxy/quota.go",
+        "backend/internal/aiproxy/proxy.go",
+        "backend/internal/reviews/reviews.go",
+        "backend/internal/entmw/review_store.go",
+        "backend/internal/entmw/hooks.go"
+      ],
+      "conformance_tests": [
+        "web/tests/saasCapabilities.test.ts",
+        "backend/internal/aiproxy/aiproxy_test.go",
+        "backend/internal/reviews/reviews_test.go",
+        "backend/internal/entmw/stores_test.go"
+      ],
+      "bounds_and_assumptions": [
+        "Bounded to 2 concurrent AI requests {r1, r2}, MonthlyLimit=1, MaxAttempts=2, 2 client approvers {a1, a2}, and 2 distinct SHA-256 script revisions {h1, h2} (4,466 distinct reachable states verified by TLC).",
+        "Models duplicate idempotent submission deduplication, distinct reaped_stale settlement with late zombie-worker commit rejection, and irreversible stale_modified transitions.",
+        "Assumes SHA-256 revision digests are collision-resistant and abstracts the 5-minute stale-reservation reaper TTL via weak fairness WF_vars(ReapStale(r))."
+      ],
+      "last_reviewed_commit_note": "Hardened with explicit ASSUMEs, distinct reaped_stale + late-commit rejection, idempotent deduplication, StaleModificationIrreversible temporal property, and ZeroChargeOnFailure buggy counterexample."
     }
   ],
   "trace_validation": {

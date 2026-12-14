@@ -83,6 +83,14 @@ final class RecordingCueScheduler {
     /// so the UI displays a crisp visual cue banner without touching recording capture.
     @ObservationIgnored var onVisualCueFallback: (@MainActor (String) -> Void)?
 
+    /// Swift 6 Sendable teardown state so `deinit` never reads `@MainActor`-isolated stored properties directly.
+    private nonisolated struct TeardownHandles: Sendable {
+        let routingCoordinator: AudioRoutingCoordinator
+        var emergencyHaltToken: UUID?
+        var activeDynamicTask: Task<Void, Never>?
+    }
+
+    @ObservationIgnored private let teardownLock: OSAllocatedUnfairLock<TeardownHandles>
     @ObservationIgnored private let routingCoordinator: AudioRoutingCoordinator
     @ObservationIgnored private let appleSpeechEngine: AppleSpeechEngine
     @ObservationIgnored private var audioEngine: AVAudioEngine?
@@ -99,19 +107,59 @@ final class RecordingCueScheduler {
     @ObservationIgnored private var emergencyHaltToken: UUID?
 
     init(
-        routingCoordinator: AudioRoutingCoordinator = .shared,
+        routingCoordinator: AudioRoutingCoordinator? = nil,
         appleSpeechEngine: AppleSpeechEngine = AppleSpeechEngine(renderTimeoutSeconds: 1.5)
     ) {
-        self.routingCoordinator = routingCoordinator
+        let resolvedCoordinator = routingCoordinator ?? .shared
+        self.routingCoordinator = resolvedCoordinator
         self.appleSpeechEngine = appleSpeechEngine
+        self.teardownLock = OSAllocatedUnfairLock(
+            initialState: TeardownHandles(
+                routingCoordinator: resolvedCoordinator,
+                emergencyHaltToken: nil,
+                activeDynamicTask: nil
+            )
+        )
         self.canonicalFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: Self.canonicalSampleRateHz,
             channels: 1,
             interleaved: false
         )!
-        self.emergencyHaltToken = routingCoordinator.registerEmergencyHaltHandler { [weak self] reason in
+        let token = resolvedCoordinator.registerEmergencyHaltHandler { [weak self] reason in
             self?.haltImmediately(reason: reason)
+        }
+        self.emergencyHaltToken = token
+        self.teardownLock.withLock { $0.emergencyHaltToken = token }
+    }
+
+    deinit {
+        let (coord, token, task) = teardownLock.withLock { handles -> (AudioRoutingCoordinator, UUID?, Task<Void, Never>?) in
+            let t = handles.emergencyHaltToken
+            let activeTask = handles.activeDynamicTask
+            handles.emergencyHaltToken = nil
+            handles.activeDynamicTask = nil
+            return (handles.routingCoordinator, t, activeTask)
+        }
+        task?.cancel()
+        if let token {
+            Task { @MainActor in
+                coord.unregisterEmergencyHaltHandler(token)
+            }
+        }
+    }
+
+    /// Halts any active cues and unregisters this scheduler's emergency-halt handler from `AudioRoutingCoordinator`.
+    func teardown() {
+        haltImmediately()
+        let token = teardownLock.withLock { handles -> UUID? in
+            let t = handles.emergencyHaltToken
+            handles.emergencyHaltToken = nil
+            return t
+        }
+        emergencyHaltToken = nil
+        if let token {
+            routingCoordinator.unregisterEmergencyHaltHandler(token)
         }
     }
 
@@ -150,6 +198,7 @@ final class RecordingCueScheduler {
         }
         activeDynamicTask?.cancel()
         activeDynamicTask = nil
+        teardownLock.withLock { $0.activeDynamicTask = nil }
         pendingQueue.removeAll()
         if isGraphPrepared, playerNode.isPlaying {
             playerNode.stop()
@@ -189,6 +238,7 @@ final class RecordingCueScheduler {
             }
             activeDynamicTask?.cancel()
             activeDynamicTask = nil
+            teardownLock.withLock { $0.activeDynamicTask = nil }
             playerNode.stop()
             isPlayingCue = false
             activeCuePriority = nil
@@ -268,37 +318,47 @@ final class RecordingCueScheduler {
         activeDynamicRequestID = req.id
 
         activeDynamicTask?.cancel()
-        activeDynamicTask = Task.detached(priority: .utility) { [weak self] in
+        let task = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
+            let synthesisTask = Task.detached(priority: .utility) {
+                try await engine.synthesize(req)
+            }
             do {
-                let result = try await engine.synthesize(req)
-                await MainActor.run {
-                    guard let self, self.playbackGeneration == gen, !self.isMuted else { return }
-                    self.activeDynamicRequestID = nil
-                    // Re-verify route eligibility synchronously after async synthesis (eliminates TOCTOU)
-                    guard self.routingCoordinator.evaluatePrivateCueEligibility().isAllowed else {
-                        self.emitVisualFallback(text)
-                        self.finishActiveCue(generation: gen)
-                        return
-                    }
-                    guard let buffer = self.convertToCanonicalBuffer(
-                        samples: result.pcmSamples,
-                        sourceSampleRateHz: Double(result.sampleRateHz)
-                    ) else {
-                        self.emitVisualFallback(text)
-                        self.finishActiveCue(generation: gen)
-                        return
-                    }
-                    self.playBuffer(buffer, text: text, priority: priority, existingGeneration: gen)
+                let result = try await withTaskCancellationHandler {
+                    try await synthesisTask.value
+                } onCancel: {
+                    synthesisTask.cancel()
                 }
-            } catch {
-                await MainActor.run {
-                    guard let self, self.playbackGeneration == gen else { return }
-                    self.activeDynamicRequestID = nil
+                guard let self, self.playbackGeneration == gen, !self.isMuted else { return }
+                self.activeDynamicRequestID = nil
+                self.activeDynamicTask = nil
+                self.teardownLock.withLock { $0.activeDynamicTask = nil }
+                // Re-verify route eligibility synchronously after async synthesis (eliminates TOCTOU)
+                guard self.routingCoordinator.evaluatePrivateCueEligibility().isAllowed else {
                     self.emitVisualFallback(text)
                     self.finishActiveCue(generation: gen)
+                    return
                 }
+                guard let buffer = self.convertToCanonicalBuffer(
+                    samples: result.pcmSamples,
+                    sourceSampleRateHz: Double(result.sampleRateHz)
+                ) else {
+                    self.emitVisualFallback(text)
+                    self.finishActiveCue(generation: gen)
+                    return
+                }
+                self.playBuffer(buffer, text: text, priority: priority, existingGeneration: gen)
+            } catch {
+                guard let self, self.playbackGeneration == gen else { return }
+                self.activeDynamicRequestID = nil
+                self.activeDynamicTask = nil
+                self.teardownLock.withLock { $0.activeDynamicTask = nil }
+                self.emitVisualFallback(text)
+                self.finishActiveCue(generation: gen)
             }
         }
+        activeDynamicTask = task
+        teardownLock.withLock { $0.activeDynamicTask = task }
     }
 
     /// On macOS, explicitly binds `audioEngine.outputNode.audioUnit` to the verified secondary

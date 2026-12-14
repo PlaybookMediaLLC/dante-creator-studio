@@ -1,0 +1,157 @@
+name: Backend CI (Go dante-api, Ent & podcli)
+
+on:
+  pull_request:
+    branches: [master, main]
+    paths:
+      - 'backend/**'
+      - 'web/Dockerfile.auth'
+      - 'web/src/server/**'
+      - 'web/package.json'
+      - 'web/package-lock.json'
+      - 'docker-compose.yml'
+      - '.github/workflows/ci-backend.yml'
+  push:
+    branches: [master, main]
+    paths:
+      - 'backend/**'
+      - 'web/Dockerfile.auth'
+      - 'web/src/server/**'
+      - 'web/package.json'
+      - 'web/package-lock.json'
+      - 'docker-compose.yml'
+      - '.github/workflows/ci-backend.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-backend-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go-backend:
+    name: Go Vet, Race Tests & Binary Builds (dante-api + podcli)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.25'
+          cache-dependency-path: backend/go.sum
+
+      - name: Run go vet
+        working-directory: backend
+        run: go vet ./...
+
+      - name: Run Go unit & integration tests with race detector
+        working-directory: backend
+        run: go test -v -count=1 -race ./...
+
+      - name: Build static Linux binaries (dante-api & podcli)
+        working-directory: backend
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/dante-api ./cmd/dante-api
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/podcli ./cmd/podcli
+          /tmp/podcli version
+
+  postgres-integration:
+    name: PostgreSQL 16 Ent Schema & Store Integration Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: dante_ci
+          POSTGRES_USER: dante
+          POSTGRES_PASSWORD: dante_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dante -d dante_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.25'
+          cache-dependency-path: backend/go.sum
+
+      - name: Verify SQL migration (0001_initial_schema.sql) and dante-api --migrate-only on fresh PostgreSQL 16 DB
+        working-directory: backend
+        env:
+          PGPASSWORD: dante_ci_password
+          DANTE_SQL_ADMIN_URL: postgres://dante:dante_ci_password@127.0.0.1:5432/postgres?sslmode=disable
+          DANTE_SQL_VERIFY_URL: postgres://dante:dante_ci_password@127.0.0.1:5432/dante_sql_verify?sslmode=disable
+        run: |
+          psql "$DANTE_SQL_ADMIN_URL" -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS dante_sql_verify;" -c "CREATE DATABASE dante_sql_verify;"
+          psql "$DANTE_SQL_VERIFY_URL" -v ON_ERROR_STOP=1 -f migrations/0001_initial_schema.sql
+          go run ./cmd/dante-api --migrate-only=true --database-url="$DANTE_SQL_VERIFY_URL"
+          psql "$DANTE_SQL_VERIFY_URL" -v ON_ERROR_STOP=1 -c "SELECT tgname FROM pg_trigger WHERE tgname = 'trg_org_audit_events_append_only';" | grep -q trg_org_audit_events_append_only
+
+      - name: Run PostgreSQL 16 integration tests with race detector
+        working-directory: backend
+        env:
+          DANTE_TEST_DATABASE_URL: postgres://dante:dante_ci_password@127.0.0.1:5432/dante_ci?sslmode=disable
+        run: go test -v -count=1 -race -tags=postgres_integration ./internal/entmw/...
+
+  helm-chart:
+    name: Helm Lint & Production Template Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Lint and template dante-api Helm chart
+        run: |
+          helm version
+          helm lint backend/charts/dante-api
+          helm lint backend/charts/dante-api -f backend/charts/dante-api/values-prod.yaml
+          helm template dante-prod backend/charts/dante-api -f backend/charts/dante-api/values-prod.yaml > /dev/null
+
+  docker-builds:
+    name: Verify Container Images (dante-api & dante-auth)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [go-backend, postgres-integration, helm-chart]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Build dante-api container image
+        run: docker build --file backend/Dockerfile --tag dante-api:ci backend
+
+      - name: Smoke-test dante-api container runtime (HTTP + gRPC probes)
+        run: |
+          docker run --rm --entrypoint /app/podcli dante-api:ci version
+          CID=$(docker run -d --name dante-api-smoke dante-api:ci --host=127.0.0.1 --port=9898 --grpc-port=9999)
+          trap 'docker rm -f "$CID" >/dev/null 2>&1' EXIT
+          for i in $(seq 1 20); do
+            if docker exec "$CID" /app/podcli check http --timeout=2s http://127.0.0.1:9898/healthz; then
+              break
+            fi
+            sleep 0.5
+          done
+          docker exec "$CID" /app/podcli check http --timeout=2s http://127.0.0.1:9898/readyz
+          docker exec "$CID" /app/podcli check grpc --timeout=2s 127.0.0.1:9999
+
+      - name: Build dante-auth container image
+        run: docker build --file web/Dockerfile.auth --tag dante-auth:ci web
+
+      - name: Smoke-test dante-auth container runtime
+        run: |
+          docker run --rm dante-auth:ci node --version
+          docker run --rm dante-auth:ci node --check /app/dante-auth.mjs
+          docker run --rm dante-auth:ci sh -c 'test "$(id -u)" -ne 0 && test -f /app/dante-auth.mjs'

@@ -1,0 +1,13 @@
+apiVersion: v2
+name: dante-api
+description: Production Helm chart for Dante for Creators Cloud API (HTTP + gRPC)
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+home: https://creators.usedante.app
+sources:
+  - https://github.com/PlaybookMediaLLC/dante-creator-studio
+maintainers:
+  - name: Playbook Interactive Media LLC
+    email: engineering@usedante.app
+kubeVersion: ">=1.26.0-0"

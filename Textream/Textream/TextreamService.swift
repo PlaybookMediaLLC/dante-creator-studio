@@ -89,6 +89,7 @@ class TextreamService: NSObject, ObservableObject {
     /// Hooked by `ContentView` so `⌘O`, Finder "Open With", and drag-and-drop all share one unified import pipeline.
     var onRequestImportURLs: (([URL]) -> Void)?
     private var activeAdHocText: String? = nil
+    private var isApplyingStagedDirectorEdit: Bool = false
     private var savedDirectorListeningMode: ListeningMode? = nil
     private var savedDirectorDisplayMode: PrompterDisplayMode? = nil
 
@@ -1675,8 +1676,18 @@ class TextreamService: NSObject, ObservableObject {
         directorServer.onSetText = { [weak self] text in
             self?.setTextFromDirector(text)
         }
+        directorServer.onApplyStagedEdit = { [weak self] applied in
+            guard let self else { return }
+            self.isApplyingStagedDirectorEdit = true
+            self.applyStagedEditFromDirector(applied)
+        }
         directorServer.onUpdateText = { [weak self] text, readCharCount in
-            self?.updateTextFromDirector(text, readCharCount: readCharCount)
+            guard let self else { return }
+            if self.isApplyingStagedDirectorEdit {
+                self.isApplyingStagedDirectorEdit = false
+                return
+            }
+            self.updateTextFromDirector(text, readCharCount: readCharCount)
         }
         directorServer.onStop = { [weak self] in
             guard let self else { return }
@@ -1920,17 +1931,51 @@ class TextreamService: NSObject, ObservableObject {
         }
     }
 
+    /// Applies a PIN-authorized staged Director edit to ANY active teleprompter session
+    /// (both Director-launched sessions and normal Mac Studio UI sessions) while preserving
+    /// the realigned reading anchor.
+    func applyStagedEditFromDirector(_ applied: AppliedStagedEditResult) {
+        let utf16Offset = DirectorServer.utf16Offset(
+            forCharacterOffset: applied.anchoredReadCharCount,
+            in: applied.committedText
+        )
+        applyLiveDirectorTextUpdate(
+            applied.committedText,
+            readCharCountUTF16: utf16Offset,
+            allowActiveStudioSession: true
+        )
+    }
+
     func updateTextFromDirector(_ text: String, readCharCount: Int) {
-        guard directorIsReading, !overlayController.overlayContent.isInlineEditing else { return }
+        applyLiveDirectorTextUpdate(
+            text,
+            readCharCountUTF16: readCharCount,
+            allowActiveStudioSession: false
+        )
+    }
+
+    private func applyLiveDirectorTextUpdate(
+        _ text: String,
+        readCharCountUTF16: Int,
+        allowActiveStudioSession: Bool
+    ) {
+        let canApply = directorIsReading || (allowActiveStudioSession && overlayController.isActiveSession)
+        guard canApply, !overlayController.overlayContent.isInlineEditing else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        activeAdHocText = trimmed
+        let preservedHasNextPage = directorIsReading ? false : overlayController.overlayContent.hasNextPage
+        if directorIsReading || launchedExternally || activeAdHocText != nil {
+            activeAdHocText = trimmed
+        } else if pages.indices.contains(currentPageIndex) {
+            pages[currentPageIndex] = trimmed
+            updatePageInfo()
+        }
 
         // Update overlay content without resetting speech progress or sessionRevision
-        overlayController.overlayContent.applyScriptText(trimmed, hasNextPage: false)
+        overlayController.overlayContent.applyScriptText(trimmed, hasNextPage: preservedHasNextPage)
         overlayController.refreshPronunciationHintsForCurrentContent()
-        externalDisplayController.overlayContent.applyScriptText(trimmed, hasNextPage: false)
+        externalDisplayController.overlayContent.applyScriptText(trimmed, hasNextPage: preservedHasNextPage)
         externalDisplayController.overlayContent.copyPronunciationHints(from: overlayController.overlayContent)
         overlayController.updatePendingTakeText(trimmed)
 
@@ -1943,12 +1988,22 @@ class TextreamService: NSObject, ObservableObject {
         // Normalize identically to Web Director JS before converting incoming UTF-16 raw offset to plain prompt offset
         let normalizedRaw = DirectorServer.normalizeDirectorRawText(trimmed)
         let parsed = PromptMarkupParser.parse(normalizedRaw)
-        let plainReadOffset = parsed.plainCharOffset(forUTF16RawOffset: max(0, readCharCount))
+        let plainReadOffset = parsed.plainCharOffset(forUTF16RawOffset: max(0, readCharCountUTF16))
 
         let recognizedCharCount = overlayController.speechRecognizer.recognizedCharCount
-        let preservedCharCount = min(
-            totalCharCount,
-            min(recognizedCharCount, max(0, plainReadOffset))
+        let preservedCharCount: Int = allowActiveStudioSession
+            ? min(totalCharCount, max(0, plainReadOffset))
+            : min(totalCharCount, min(recognizedCharCount, max(0, plainReadOffset)))
+
+        overlayController.overlayContent.inlineEditTargetCharOffset = preservedCharCount
+        overlayController.overlayContent.inlineEditRevision &+= 1
+        externalDisplayController.applyInlineEdit(
+            words: words,
+            promptScript: promptScript,
+            paragraphBreakBeforeWordIndices: paragraphBreaks,
+            totalCharCount: totalCharCount,
+            talkingPointsDeck: overlayController.overlayContent.talkingPointsDeck,
+            targetPromptOffset: preservedCharCount
         )
 
         overlayController.takeSession.updateScript(
@@ -1970,7 +2025,7 @@ class TextreamService: NSObject, ObservableObject {
                 words: words,
                 totalCharCount: totalCharCount,
                 paragraphBreakBeforeWordIndices: paragraphBreaks,
-                hasNextPage: false,
+                hasNextPage: preservedHasNextPage,
                 emphasizedWordIndices: emphasizedIndices
             )
             browserServer.invalidateScriptPayload()

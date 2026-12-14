@@ -1,0 +1,8 @@
+.git
+.tanstack
+.wrangler
+node_modules
+dist
+.env*
+.dev.vars
+tests

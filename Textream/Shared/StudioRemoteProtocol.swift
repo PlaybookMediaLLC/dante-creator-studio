@@ -48,6 +48,9 @@ nonisolated enum StudioRemoteAction: String, Codable, CaseIterable, Sendable {
     case restartTake
     case syncScripts
     case speakProducerCue
+    case stageTextUpdate
+    case applyStagedEdit
+    case discardStagedEdit
 }
 
 /// Sanitizes untrusted producer cue strings received over authenticated LAN WebSocket frames
