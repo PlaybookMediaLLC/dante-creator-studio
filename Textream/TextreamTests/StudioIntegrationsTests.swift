@@ -1030,6 +1030,275 @@ final class StudioIntegrationsTests: XCTestCase {
         XCTAssertEqual(result.error, "OBS recording is starting. Please wait a moment.")
     }
 
+    func testCFRFramePacerJitterTolerancePartialCommitAndOverflowSafety() {
+        var pacer = CFRFramePacer(timebase: .fps30, maxConsecutiveRepeats: 3)
+        let frameDur = 1.0 / 30.0
+
+        // Frame 0
+        XCTAssertEqual(pacer.ingestSample(presentationSeconds: 100.0).emitFrameIndices, [0])
+
+        // Routine ±0.5-frame USB webcam jitter (arrives at 0.96 * frameDur, 4% early) MUST emit frame 1 (no judder drop!)
+        let dMildJitter = pacer.ingestSample(presentationSeconds: 100.0 + frameDur * 0.96)
+        XCTAssertFalse(dMildJitter.wasDroppedEarly)
+        XCTAssertEqual(dMildJitter.emitFrameIndices, [1])
+
+        // True early burst (< 0.5 frame ahead of next slot) still drops cleanly
+        let dEarlyBurst = pacer.ingestSample(presentationSeconds: 100.0 + frameDur * 1.2)
+        XCTAssertTrue(dEarlyBurst.wasDroppedEarly)
+        XCTAssertTrue(dEarlyBurst.emitFrameIndices.isEmpty)
+
+        // Partial commit: plan a 3-frame fill [2, 3, 4], commit only 1 appended frame -> next expected is 3 (not 5!)
+        let stallPTS = 100.0 + frameDur * 4.0
+        let planned = pacer.planSample(presentationSeconds: stallPTS)
+        XCTAssertEqual(planned.emitFrameIndices, [2, 3, 4])
+        pacer.commitSample(presentationSeconds: stallPTS, emittedCount: 1)
+        XCTAssertEqual(pacer.nextExpectedFrameIndex, 3)
+        XCTAssertEqual(pacer.writtenFrames, 3)
+
+        // Overflow safety on huge finite timestamps and extreme frame indices (zero Int64 traps!)
+        let hugeDecision = pacer.ingestSample(presentationSeconds: 1e300)
+        XCTAssertFalse(hugeDecision.emitFrameIndices.isEmpty)
+        let maxTimestamp = pacer.rationalTimestamp(forFrameIndex: Int64.max)
+        XCTAssertEqual(maxTimestamp.value, Int64.max)
+        XCTAssertEqual(maxTimestamp.timescale, 30)
+
+        let ntscPacer = CFRFramePacer(timebase: .fps29_97DF)
+        let ntscOverflow = ntscPacer.rationalTimestamp(forFrameIndex: Int64.max)
+        XCTAssertEqual(ntscOverflow.value, Int64.max)
+        XCTAssertEqual(ntscOverflow.timescale, 30_000)
+    }
+
+    @MainActor
+    func testRemoteDirectorRelayGoHubWireParityOriginFirewallAndSafeBoundary() throws {
+        // 1. Canonical WS paths & Origin header parity for creators.usedante.app and api.usedante.app
+        let edgeURL = try XCTUnwrap(
+            RemoteDirectorRelayClient.validatedHostWebSocketURL(
+                origin: "wss://creators.usedante.app",
+                roomID: "room_studio_01"
+            )
+        )
+        XCTAssertEqual(edgeURL.absoluteString, "wss://creators.usedante.app/api/v1/director/rooms/room_studio_01/ws")
+        let edgeReq = RemoteDirectorRelayClient.makeWebSocketRequest(url: edgeURL, hostToken: "tok_secret_123")
+        XCTAssertEqual(edgeReq.value(forHTTPHeaderField: "Authorization"), "Bearer tok_secret_123")
+        XCTAssertEqual(edgeReq.value(forHTTPHeaderField: "Origin"), "https://creators.usedante.app")
+
+        let apiURL = try XCTUnwrap(
+            RemoteDirectorRelayClient.validatedHostWebSocketURL(
+                origin: "wss://api.usedante.app",
+                roomID: "room_studio_01"
+            )
+        )
+        XCTAssertEqual(apiURL.absoluteString, "wss://api.usedante.app/v1/director/rooms/room_studio_01/ws")
+        let apiReq = RemoteDirectorRelayClient.makeWebSocketRequest(url: apiURL, hostToken: "tok_secret_123")
+        XCTAssertNil(apiReq.value(forHTTPHeaderField: "Origin"))
+
+        // 2. Outbound hostState encoding matches Go director.Command, enforces INV-17 secret firewall & 64 KiB cap
+        let scriptID = UUID()
+        let hostState = StudioRemoteState(
+            highlightedCharCount: 42,
+            totalCharCount: 120,
+            isActive: true,
+            isDone: false,
+            isListening: true,
+            fontColor: "#ffffff",
+            cueColor: "#38bdf8",
+            lastSpokenText: "hello",
+            audioLevels: [],
+            scriptTitle: "Episode 10",
+            scrollSpeed: 2.5,
+            activeScriptID: scriptID
+        )
+        let encodedFrame = try XCTUnwrap(
+            RemoteDirectorRelayClient.encodeHostStateFrame(hostState, scriptText: "Welcome back creators.")
+        )
+        let parsedObj = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(encodedFrame.utf8)) as? [String: Any]
+        )
+        XCTAssertEqual(parsedObj["type"] as? String, "hostState")
+        XCTAssertEqual(parsedObj["scriptId"] as? String, scriptID.uuidString)
+        XCTAssertEqual(parsedObj["scriptTitle"] as? String, "Episode 10")
+        XCTAssertEqual(parsedObj["text"] as? String, "Welcome back creators.")
+        XCTAssertEqual(parsedObj["readCharCount"] as? Int, 42)
+        XCTAssertEqual(parsedObj["isPlaying"] as? Bool, true)
+        XCTAssertEqual(parsedObj["isListening"] as? Bool, true)
+        XCTAssertEqual(parsedObj["speed"] as? Double, 2.5)
+
+        // INV-17 secret firewall blocks API keys / Bearer tokens / PEM private keys
+        XCTAssertNil(
+            RemoteDirectorRelayClient.encodeHostStateFrame(hostState, scriptText: "Do not leak sk_live_1234567890abcdef")
+        )
+        XCTAssertNil(
+            RemoteDirectorRelayClient.encodeHostStateFrame(hostState, scriptText: "Key AIzaSyDummySecretValue1234567")
+        )
+        // 64 KiB frame cap blocks oversized payloads
+        let oversizedText = String(repeating: "x", count: DirectorServer.maxWebSocketFrameBytes + 128)
+        XCTAssertNil(RemoteDirectorRelayClient.encodeHostStateFrame(hostState, scriptText: oversizedText))
+
+        // 3. Inbound Go WireMessage envelopes decode cleanly & enforce fail-closed isSafeBoundary + allowlist
+        let client = RemoteDirectorRelayClient()
+        var queuedEdits: [StagedScriptEdit] = []
+        var appliedEdits: [AppliedStagedEditResult] = []
+        var discardedCount = 0
+        var cues: [String] = []
+        var commands: [StudioRemoteCommand] = []
+        var roomStates: [RemoteDirectorRoomState] = []
+        var rotatedPINs: [String] = []
+        var relayErrors: [(String, String)] = []
+        var safeBoundaryNow = false
+
+        client.currentScriptProvider = { (text: "Hello creators. Old line.", readCharCount: 15) }
+        client.isSafeBoundaryProvider = { safeBoundaryNow }
+        client.onStagedEditQueued = { queuedEdits.append($0) }
+        client.onStagedEditApplied = { appliedEdits.append($0) }
+        client.onStagedEditDiscarded = { discardedCount += 1 }
+        client.onProducerCueReceived = { cues.append($0) }
+        client.onCommandReceived = { commands.append($0) }
+        client.onRoomStateReceived = { roomStates.append($0) }
+        client.onPINRotated = { rotatedPINs.append($0) }
+        client.onRelayError = { relayErrors.append(($0, $1)) }
+
+        client.handleIncomingRelayFrame(Data("""
+        {"type":"staged_edit","roomId":"room_studio_01","stagedEdit":{"id":"\(UUID().uuidString)","proposedText":"Hello creators. Fresh line.","authorLabel":"Producer A","stagedAt":"2026-12-13T20:00:00.123456789Z"}}
+        """.utf8))
+        XCTAssertEqual(queuedEdits.count, 1)
+        XCTAssertEqual(queuedEdits[0].proposedText, "Hello creators. Fresh line.")
+        XCTAssertTrue(client.stagedEditBuffer.hasPendingEdit)
+
+        // applyStagedEdit MUST NOT commit while host isSafeBoundaryProvider returns false!
+        client.handleIncomingRelayFrame(Data("""
+        {"type":"command","roomId":"room_studio_01","command":{"type":"applyStagedEdit"}}
+        """.utf8))
+        XCTAssertTrue(appliedEdits.isEmpty, "applyStagedEdit must fail closed when host is not at a safe boundary")
+        XCTAssertTrue(client.stagedEditBuffer.hasPendingEdit)
+
+        // Once host enters a safe boundary, applyStagedEdit commits cleanly with anchored offset
+        safeBoundaryNow = true
+        client.handleIncomingRelayFrame(Data("""
+        {"type":"command","roomId":"room_studio_01","command":{"type":"applyStagedEdit"}}
+        """.utf8))
+        XCTAssertEqual(appliedEdits.count, 1)
+        XCTAssertEqual(appliedEdits[0].anchoredReadCharCount, 15)
+
+        // staged_edit_applied, staged_edit_discarded, producer_cue, marker, command, state, pin_rotated, error
+        client.handleIncomingRelayFrame(Data("""
+        {"type":"staged_edit_applied","roomId":"room_studio_01","appliedEdit":{"edit":{"id":"\(UUID().uuidString)","proposedText":"Committed text"},"committedText":"Committed text","anchoredReadCharCount":7}}
+        """.utf8))
+        XCTAssertEqual(appliedEdits.count, 2)
+        XCTAssertEqual(appliedEdits[1].anchoredReadCharCount, 7)
+
+        client.handleIncomingRelayFrame(Data("""
+        {"type":"staged_edit_discarded","roomId":"room_studio_01"}
+        """.utf8))
+        XCTAssertEqual(discardedCount, 1)
+
+        client.handleIncomingRelayFrame(Data("""
+        {"type":"producer_cue","roomId":"room_studio_01","cue":"Smile <break/> at camera"}
+        """.utf8))
+        XCTAssertEqual(cues, ["Smile at camera"])
+
+        client.handleIncomingRelayFrame(Data("""
+        {"type":"marker","roomId":"room_studio_01","marker":{"id":"m1","label":"=Good Take"}}
+        """.utf8))
+        XCTAssertEqual(commands.last?.action, .dropMarker)
+        XCTAssertEqual(commands.last?.label, "Good Take")
+
+        // Permitted command (.pause) forwards; blocked command (.stop) is ignored
+        client.handleIncomingRelayFrame(Data("""
+        {"type":"command","roomId":"room_studio_01","command":{"type":"pause"}}
+        """.utf8))
+        XCTAssertEqual(commands.last?.action, .pause)
+        let countBeforeBlocked = commands.count
+        client.handleIncomingRelayFrame(Data("""
+        {"type":"command","roomId":"room_studio_01","command":{"type":"stop"}}
+        """.utf8))
+        XCTAssertEqual(commands.count, countBeforeBlocked, "Relay must never allow .stop command")
+
+        client.handleIncomingRelayFrame(Data("""
+        {"type":"state","roomId":"room_studio_01","state":{"roomId":"room_studio_01","scriptTitle":"Live","readCharCount":10}}
+        """.utf8))
+        XCTAssertEqual(roomStates.first?.scriptTitle, "Live")
+
+        client.handleIncomingRelayFrame(Data("""
+        {"type":"pin_rotated","roomId":"room_studio_01","newPin":"654321"}
+        """.utf8))
+        XCTAssertEqual(rotatedPINs, ["654321"])
+
+        client.handleIncomingRelayFrame(Data("""
+        {"type":"error","roomId":"room_studio_01","error":"cue_rate_limited","message":"Slow down"}
+        """.utf8))
+        XCTAssertEqual(relayErrors.first?.0, "cue_rate_limited")
+    }
+
+    func testElgatoPrompterDetectorMatchesEDIDVendorIDsAndIgnoresGamingMonitors() {
+        // Generic DisplayLink name with Elgato EDID vendor 0x1587 (ELG) and native 1024x600 -> 9" Prompter
+        let elgatoEDID9 = ExternalDisplayDescriptor(
+            displayID: 10,
+            localizedName: "Display",
+            pixelWidth: 1024,
+            pixelHeight: 600,
+            isMainDisplay: false,
+            vendorNumber: 0x1587,
+            modelNumber: 0x0001
+        )
+        let match9 = ElgatoPrompterDetector.classify(elgatoEDID9)
+        XCTAssertEqual(match9?.model, .prompter9Inch)
+        XCTAssertGreaterThanOrEqual(match9?.confidenceScore ?? 0, 90)
+
+        // Elgato USB VID 0x0FD9 with native 1920x1080 -> Prompter XL
+        let elgatoEDIDXL = ExternalDisplayDescriptor(
+            displayID: 11,
+            localizedName: "USB Display",
+            pixelWidth: 1920,
+            pixelHeight: 1080,
+            isMainDisplay: false,
+            vendorNumber: 0x0FD9,
+            modelNumber: 0x00A1
+        )
+        XCTAssertEqual(ElgatoPrompterDetector.classify(elgatoEDIDXL)?.model, .prompterXL)
+
+        // Corsair EDID vendor 0x1B1C with XENEON gaming monitor name MUST NOT falsely match as Prompter XL
+        let corsairGamingMonitor = ExternalDisplayDescriptor(
+            displayID: 12,
+            localizedName: "CORSAIR XENEON 27QHD240",
+            pixelWidth: 1920,
+            pixelHeight: 1080,
+            isMainDisplay: false,
+            vendorNumber: 0x1B1C,
+            modelNumber: 0x1234
+        )
+        XCTAssertNil(ElgatoPrompterDetector.classify(corsairGamingMonitor))
+    }
+
+    @MainActor
+    func testDirectorUTF16OffsetConversionAndCleanFeedFilenameSanitization() {
+        // Markdown + Emoji raw offset round-trip
+        let raw = "**Hello** 👋 amazing world"
+        let parsed = PromptMarkupParser.parse(raw)
+        let plainOffset = 7 // "Hello 👋"
+        let rawCharOffset = parsed.rawOffset(forPlainOffset: plainOffset)
+        let utf16Offset = DirectorServer.utf16Offset(forCharacterOffset: rawCharOffset, in: raw)
+        XCTAssertEqual(parsed.plainCharOffset(forUTF16RawOffset: utf16Offset), plainOffset)
+
+        // TakeSessionController.attachLocalCleanFeedRecording sanitizes path/bidi and clears OBS flags
+        let controller = TakeSessionController(script: PromptScript("Hello world"), targetWPM: 150)
+        controller.beginSession(
+            script: PromptScript("Hello world"),
+            scriptID: nil,
+            scriptTitle: "Clean Feed Test",
+            targetWPM: 150,
+            obsAnchored: true,
+            awaitingOBSStart: true
+        )
+        controller.attachLocalCleanFeedRecording(
+            filename: "/Users/creator/Movies/take\u{202E}_01.mov",
+            anchorSystemUptime: 250.0
+        )
+        XCTAssertEqual(controller.localCleanFeedFilename, "take_01.mov")
+        XCTAssertEqual(controller.pendingOBSOutputFilename, "take_01.mov")
+        XCTAssertFalse(controller.isOBSAnchored)
+        XCTAssertFalse(controller.isAwaitingOBSStart)
+    }
+
     @MainActor
     private func yieldMainActor(cycles: Int) async {
         for _ in 0..<cycles {

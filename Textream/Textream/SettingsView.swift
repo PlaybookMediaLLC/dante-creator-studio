@@ -1108,6 +1108,8 @@ struct SettingsView: View {
                 : (palette.statusWarning, "Connecting")
         case .geminiAI where settings.geminiEnabled:
             return (palette.statusSuccess, "Active")
+        case .danteCloud where settings.cloudSyncEnabled:
+            return (palette.statusSuccess, "Active")
         default:
             return nil
         }
@@ -1393,6 +1395,7 @@ struct SettingsView: View {
         case .director:     directorTab
         case .obs:          obsTab
         case .geminiAI:     GeminiSettingsView(settings: settings, palette: palette)
+        case .danteCloud:   danteCloudTab
         case .shortcuts:    shortcutsTab
         case .about:        aboutTab
         }

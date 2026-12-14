@@ -1,0 +1,652 @@
+[
+  {
+    "id": "B08-001",
+    "competitor_or_space": "vidIQ",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Unexpected full-price auto-renewals hit users after discounted trials or introductory plans.",
+    "user_detail": "Multiple Trustpilot reviewers report signing up for a discounted monthly or annual trial and being automatically charged full renewal rates because recurring billing terms were easy to miss at checkout."
+  },
+  {
+    "id": "B08-002",
+    "competitor_or_space": "vidIQ",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "The subscription cancellation flow is buried and unnecessarily convoluted inside the account dashboard.",
+    "user_detail": "Reviewers frequently complain that locating the cancellation button requires hunting through account menus, prompting Reddit users to recommend using virtual cards like Privacy.com for vidIQ trials."
+  },
+  {
+    "id": "B08-003",
+    "competitor_or_space": "vidIQ",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "Customer Support & Trust",
+    "severity": "High",
+    "complaint_summary": "Strict no-refund policy denies refunds even when users contact support immediately after an unintended renewal.",
+    "user_detail": "Trustpilot complainants note that vidIQ treats digital subscriptions as non-refundable once a billing cycle starts, resulting in flat denials from support agents when users miss the cancellation cutoff."
+  },
+  {
+    "id": "B08-004",
+    "competitor_or_space": "vidIQ",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "High",
+    "complaint_summary": "Daily AI credit caps aggressively throttle usability on lower-tier and legacy paid plans.",
+    "user_detail": "Users on Trustpilot and Reddit complain that updates introducing stricter AI credit limits heavily restrict daily use of the AI Coach, title generator, and script tools unless they upgrade to expensive tiers."
+  },
+  {
+    "id": "B08-005",
+    "competitor_or_space": "vidIQ",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "High",
+    "complaint_summary": "AI-generated scripts and video ideas are generic, shallow, and inferior to raw ChatGPT or Claude prompts.",
+    "user_detail": "Seasoned Redditors across r/NewTubers and r/YouTubeCreators describe vidIQ's AI scripts as repetitive and uninspired, noting that free standalone LLMs produce far better results with basic prompting."
+  },
+  {
+    "id": "B08-006",
+    "competitor_or_space": "vidIQ",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "AI title suggestions push a hyper-generic 'MrBeast-ified' clickbait style that clashes with niche channel branding.",
+    "user_detail": "Creators complain that vidIQ's packaging recommendations force an over-the-top, trend-chasing tone that alienates audiences in educational, documentary, or specialized niches."
+  },
+  {
+    "id": "B08-007",
+    "competitor_or_space": "vidIQ",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "High",
+    "complaint_summary": "The AI thumbnail generator produces cheap, cluttered, overtly AI-looking images that hurt click-through rates.",
+    "user_detail": "Creators who followed vidIQ's AI thumbnail outputs report getting criticized by viewers and fellow creators for amateurish packaging, leading most to abandon it for Photoshop or Canva."
+  },
+  {
+    "id": "B08-008",
+    "competitor_or_space": "vidIQ",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Title and thumbnail scoring is wildly inconsistent and contradicts the AI Coach's own advice.",
+    "user_detail": "Users report refining a thumbnail or title with vidIQ's AI chat until it praises the result, only to have the separate optimization scorecard rate the exact same packaging poorly immediately afterward."
+  },
+  {
+    "id": "B08-009",
+    "competitor_or_space": "vidIQ",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "The AI Coach web dashboard does not sync smoothly in real time with the Chrome extension's inline analytics.",
+    "user_detail": "Creators complain about an ecosystem disconnect where the AI Coach lives in a separate web or mobile app and fails to talk directly to the inline YouTube Studio extension during active video uploads."
+  },
+  {
+    "id": "B08-010",
+    "competitor_or_space": "vidIQ",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "The Chrome browser extension causes severe RAM bloat, memory leaks, and sluggish YouTube Studio tabs.",
+    "user_detail": "Reviewers on G2, Capterra, and Reddit report that keeping the vidIQ extension enabled significantly spikes browser memory usage and causes YouTube video playback to stutter when scrubbing."
+  },
+  {
+    "id": "B08-011",
+    "competitor_or_space": "vidIQ",
+    "source_platform": "Capterra",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Keyword search volume and competition scores fluctuate unpredictably and often misalign with real channel performance.",
+    "user_detail": "Reviewers note that predictive SEO metrics and keyword difficulty scores feel speculative, leading creators to target topics that underperform despite high vidIQ scores."
+  },
+  {
+    "id": "B08-012",
+    "competitor_or_space": "vidIQ",
+    "source_platform": "Reddit r/vidIQ",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "The iOS and Android mobile apps suffer from repeated launch crashes caused by backend sync bugs.",
+    "user_detail": "Mobile users on Reddit report that the vidIQ app crashes immediately upon opening after certain updates, requiring full reinstalls or waiting for server-side patches."
+  },
+  {
+    "id": "B08-013",
+    "competitor_or_space": "vidIQ",
+    "source_platform": "Reddit r/vidIQ",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Switching between multiple YouTube channels in one browser frequently triggers login lockouts and sync failures.",
+    "user_detail": "Creators managing multiple Google profiles report getting locked out of the vidIQ extension or seeing mismatched channel data until they clear site data and reinstall."
+  },
+  {
+    "id": "B08-014",
+    "competitor_or_space": "vidIQ",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Customer Support & Trust",
+    "severity": "Medium",
+    "complaint_summary": "Aggressive upsell marketing and affiliate spam create the impression that paid tiers prey on beginner creators.",
+    "user_detail": "Newer creators on Reddit express frustration that vidIQ markets paid Pro and Boost plans as growth shortcuts, leaving beginners feeling misled when subscriptions do not improve CTR or views."
+  },
+  {
+    "id": "B08-015",
+    "competitor_or_space": "vidIQ",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Privacy & Offline",
+    "severity": "Medium",
+    "complaint_summary": "Broad Google/YouTube OAuth permission prompts cause creators anxiety about third-party channel access.",
+    "user_detail": "Many creators hesitate to connect their channels because the OAuth screen requests read and manage permissions across YouTube Studio to pull analytics and edit descriptions/tags."
+  },
+  {
+    "id": "B08-016",
+    "competitor_or_space": "vidIQ",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "Customer Support & Trust",
+    "severity": "Medium",
+    "complaint_summary": "Billing dispute tickets are met with slow or automated responses rather than human resolution.",
+    "user_detail": "Vocal Trustpilot and Reddit users report frustration with canned replies when trying to resolve unexpected charges or clarify subscription cancellation status."
+  },
+  {
+    "id": "B08-017",
+    "competitor_or_space": "TubeBuddy",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Surprise annual auto-renewals charge $50 to $150+ without clear advance warning.",
+    "user_detail": "The most common Trustpilot complaint involves creators who signed up for a trial or yearly plan, forgot to turn off auto-renew, and were hit with a full annual renewal charge for Star or Legend tiers."
+  },
+  {
+    "id": "B08-018",
+    "competitor_or_space": "TubeBuddy",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "Customer Support & Trust",
+    "severity": "High",
+    "complaint_summary": "Support enforces a rigid no-refund policy on all renewals, limiting refunds strictly to the first 30 days of an initial purchase.",
+    "user_detail": "Reviewers express anger over receiving automated denials from support@tubebuddy.com just days after an unwanted annual renewal posted, pushing some to file bank or PayPal chargebacks."
+  },
+  {
+    "id": "B08-019",
+    "competitor_or_space": "TubeBuddy",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Users report continued billing charges even after believing they had cancelled their subscription.",
+    "user_detail": "Several 1-star Trustpilot reviews claim the Account Hub license cancellation flow was confusing enough that auto-renewal remained active and billed them again."
+  },
+  {
+    "id": "B08-020",
+    "competitor_or_space": "TubeBuddy",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Per-channel licensing makes costs scale steeply for creators, editors, or agencies managing multiple channels.",
+    "user_detail": "G2 and Capterra reviewers criticize that a paid license only unlocks features for one YouTube channel ID, forcing multi-channel creators to buy separate subscriptions for each channel."
+  },
+  {
+    "id": "B08-021",
+    "competitor_or_space": "TubeBuddy",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "Entry-level Pro plans act as a restricted teaser while locking marquee features behind the expensive Legend tier.",
+    "user_detail": "Reviewers complain that bulk processing, A/B testing, retention analyzers, and full AI tools are paywalled behind top-tier plans, causing constant upgrade prompts inside the UI."
+  },
+  {
+    "id": "B08-022",
+    "competitor_or_space": "TubeBuddy",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "YouTube Studio's free native A/B thumbnail and title testing has rendered TubeBuddy's core paid selling point obsolete.",
+    "user_detail": "Experienced creators on r/PartneredYoutube note that paying for high-tier TubeBuddy plans makes little sense now that YouTube provides native packaging tests for free."
+  },
+  {
+    "id": "B08-023",
+    "competitor_or_space": "TubeBuddy",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "The browser extension heavily clutters YouTube Studio with crowded buttons, pop-ups, and scorecards.",
+    "user_detail": "G2 and Capterra reviewers who prefer a clean workspace complain that TubeBuddy's injected panels and optimization checklists overwhelm the native YouTube Studio layout."
+  },
+  {
+    "id": "B08-024",
+    "competitor_or_space": "TubeBuddy",
+    "source_platform": "Capterra",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Running the browser extension slows down YouTube Studio load times and conflicts with other extensions.",
+    "user_detail": "Users report script lag and conflicts with ad blockers or vidIQ, forcing them to disable the TubeBuddy extension whenever they are not actively optimizing a video."
+  },
+  {
+    "id": "B08-025",
+    "competitor_or_space": "TubeBuddy",
+    "source_platform": "Capterra",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Frequent YouTube Studio interface and API updates regularly break TubeBuddy extension features.",
+    "user_detail": "Negative reviews on G2 and Capterra note that TubeBuddy tools intermittently stop working after YouTube UI changes, leaving creators waiting on extension patches."
+  },
+  {
+    "id": "B08-026",
+    "competitor_or_space": "TubeBuddy",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "The TubeBuddy mobile app is buggy and lacks parity with desktop extension features.",
+    "user_detail": "Creators trying to manage packaging or analytics on mobile complain that the companion app is stripped down and prone to glitches compared to the desktop Chrome extension."
+  },
+  {
+    "id": "B08-027",
+    "competitor_or_space": "TubeBuddy",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "Customer Support & Trust",
+    "severity": "Medium",
+    "complaint_summary": "Customer support response times lag significantly during peak periods or major YouTube breakages.",
+    "user_detail": "G2 and Capterra reviewers mention waiting too long for actionable help when extension features break or licensing issues occur."
+  },
+  {
+    "id": "B08-028",
+    "competitor_or_space": "TubeBuddy",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Customer Support & Trust",
+    "severity": "Low",
+    "complaint_summary": "SEO scorecards encourage beginners to chase vanity tag metrics instead of learning real CTR and retention fundamentals.",
+    "user_detail": "Seasoned Redditors criticize TubeBuddy's gamified optimization scores for misleading small channels into paying for subscriptions while earning $0."
+  },
+  {
+    "id": "B08-029",
+    "competitor_or_space": "Subscribr",
+    "source_platform": "Reddit r/aitubers",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Standard monthly subscription tiers (~$50/month) feel too steep for solo creators who only publish a few videos per month.",
+    "user_detail": "Redditors who missed AppSumo lifetime deals balk at the recurring monthly SaaS pricing compared to prompting general LLMs directly."
+  },
+  {
+    "id": "B08-030",
+    "competitor_or_space": "Subscribr",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "Confusing credit limits and tier splits restrict actual script generation on lower entry plans.",
+    "user_detail": "Users evaluating lifetime deal and subscription tiers complain that entry-level plans split chat-only usage from full script credits, capping monthly publishing volume unexpectedly."
+  },
+  {
+    "id": "B08-031",
+    "competitor_or_space": "Subscribr",
+    "source_platform": "Reddit r/aitubers",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "High",
+    "complaint_summary": "Generated long-form scripts can sound formulaic, robotic, or lose coherence toward the end without heavy human rewriting.",
+    "user_detail": "Critics on Reddit dismiss the tool as an expensive ChatGPT wrapper when default outputs require extensive manual restructuring to avoid an 'unhinged' or repetitive cadence in long videos."
+  },
+  {
+    "id": "B08-032",
+    "competitor_or_space": "Subscribr",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "High",
+    "complaint_summary": "Automated research data in technical, medical, or specialized niches contains inaccuracies requiring manual fact-checking.",
+    "user_detail": "Creators in health and technical niches warn that Subscribr's research pass cannot be trusted blindly and still demands full manual verification of claims and sources."
+  },
+  {
+    "id": "B08-033",
+    "competitor_or_space": "Subscribr",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "The rigid multi-step outlining and 3-act workflow feels overly heavy for vloggers or creators who prefer loose bullet points.",
+    "user_detail": "Reviewers note that Subscribr is built almost exclusively for heavily scripted documentary, educational, or faceless channels, creating friction for conversational creators."
+  },
+  {
+    "id": "B08-034",
+    "competitor_or_space": "Subscribr",
+    "source_platform": "AppSumo",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Users experienced interface glitches and confusing credit-tracking discrepancies during script generation.",
+    "user_detail": "AppSumo reviewers noted friction points in how credits were deducted and tracked across revision passes and chat interactions."
+  },
+  {
+    "id": "B08-035",
+    "competitor_or_space": "Subscribr",
+    "source_platform": "AppSumo",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Low",
+    "complaint_summary": "Feature expansion into thumbnails and video tools has increased workflow complexity and learning curve.",
+    "user_detail": "Recent platform evaluations note that adding more pre-production modules creates feature saturation and a steeper onboarding curve for new users."
+  },
+  {
+    "id": "B08-036",
+    "competitor_or_space": "Poppy AI",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "A $1 7-day trial automatically converts into a ~$399/year annual charge with no refund grace period.",
+    "user_detail": "A dominant complaint on Reddit and Trustpilot involves users signing up for the $1 test-drive and getting hit with a full annual charge when they miss the narrow 7-day cutoff."
+  },
+  {
+    "id": "B08-037",
+    "competitor_or_space": "Poppy AI",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Users report being billed for a full subscription even after attempting to cancel before the trial deadline.",
+    "user_detail": "Reddit warning threads advise users to take time-stamped screenshots or screen recordings of every cancellation step to win credit card chargebacks if billing continues."
+  },
+  {
+    "id": "B08-038",
+    "competitor_or_space": "Poppy AI",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "The cancellation process is friction-heavy, hiding direct cancel buttons behind retention loops or support emails.",
+    "user_detail": "Customers report struggling to find a simple one-click cancellation option in the dashboard, often having to navigate retention screens or email support@getpoppy.ai."
+  },
+  {
+    "id": "B08-039",
+    "competitor_or_space": "Poppy AI",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "Customer Support & Trust",
+    "severity": "High",
+    "complaint_summary": "The 30-day money-back guarantee is restricted by fine-print conditions such as attending a mandatory onboarding call.",
+    "user_detail": "Users who request refunds feel trapped by hidden stipulations—including zero refunds on trial conversions, renewals, or add-on credits—and report feeling ghosted by support."
+  },
+  {
+    "id": "B08-040",
+    "competitor_or_space": "Poppy AI",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Hidden token and credit limit changes unexpectedly restrict usage for paying subscribers.",
+    "user_detail": "Independent Reddit threads warn that Poppy AI altered credit allowances and heavy-task consumption (like transcribing long YouTube videos or PDFs), draining credits faster than expected."
+  },
+  {
+    "id": "B08-041",
+    "competitor_or_space": "Poppy AI",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "High",
+    "complaint_summary": "Perceived drop in AI script quality after backend model tier changes (e.g., changes to Claude Opus access).",
+    "user_detail": "Users on Reddit complain that output quality degraded over time compared to early demos, leaving generated scripts requiring heavy manual rewriting."
+  },
+  {
+    "id": "B08-042",
+    "competitor_or_space": "Poppy AI",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Visual whiteboard canvas lags during heavy multi-source generation tasks and can waste credits on failed outputs.",
+    "user_detail": "Negative reviews highlight UI lag on large boards packed with video transcripts and PDFs, plus frustration when generation bugs consume credits without producing usable scripts."
+  },
+  {
+    "id": "B08-043",
+    "competitor_or_space": "Poppy AI",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Customer Support & Trust",
+    "severity": "Medium",
+    "complaint_summary": "Hyper-aggressive affiliate and influencer marketing overhypes capabilities relative to standalone ChatGPT or Claude.",
+    "user_detail": "Users feel misled by affiliate-driven creator promos, arguing that casual creators get better value from native ChatGPT/Claude paired with free organization tools."
+  },
+  {
+    "id": "B08-044",
+    "competitor_or_space": "Notion/Docs Scripting",
+    "source_platform": "Reddit r/Notion",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Notion suffers severe typing lag, input echo, and stuttering scrolling on long-form YouTube scripts.",
+    "user_detail": "Because Notion treats every paragraph, bullet, and embed as a separate block, scripts over a few thousand words with reference images or links become sluggish to edit."
+  },
+  {
+    "id": "B08-045",
+    "competitor_or_space": "Notion/Docs Scripting",
+    "source_platform": "Reddit r/Notion",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "The Notion mobile app gets stuck in infinite loading loops or crashes when syncing long scripts on the go.",
+    "user_detail": "Creators trying to review or tweak works-in-progress on phones or tablets report frequent sync hangs and crashes on large script pages."
+  },
+  {
+    "id": "B08-046",
+    "competitor_or_space": "Notion/Docs Scripting",
+    "source_url": "",
+    "source_platform": "Reddit r/Notion",
+    "category": "Privacy & Offline",
+    "severity": "High",
+    "complaint_summary": "Notion's lack of reliable offline mode causes sync conflicts, missing text blocks, or inaccessible scripts on weak Wi-Fi.",
+    "user_detail": "Creators writing on planes, trains, or remote shoots complain that Notion's cloud-dependent architecture fails offline, driving many toward local-first Markdown tools like Obsidian."
+  },
+  {
+    "id": "B08-047",
+    "competitor_or_space": "Notion/Docs Scripting",
+    "source_platform": "Reddit r/Notion",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Background Notion AI features add noticeable UI bloat and sluggish page-load times during pure writing.",
+    "user_detail": "Users on r/Notion report that added AI widgets weigh down the editor and interrupt flow when they just want a fast, distraction-free scripting surface."
+  },
+  {
+    "id": "B08-048",
+    "competitor_or_space": "Notion/Docs Scripting",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Copying scripts from Notion into teleprompter apps scrambles line breaks, drops paragraph spacing, and injects hidden metadata.",
+    "user_detail": "Because Notion stores text as discrete blocks, pasting directly into teleprompters breaks reading cadence and forces creators to scrub text through plain-text editors first."
+  },
+  {
+    "id": "B08-049",
+    "competitor_or_space": "Notion/Docs Scripting",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Pasting from Google Docs into teleprompters carries over invisible HTML styling, erratic line breaks, and giant gaps.",
+    "user_detail": "Creators complain that hidden font padding, inline comments, and rich-text cruft from Google Docs ruin teleprompter readability unless manually stripped with Paste-Without-Formatting."
+  },
+  {
+    "id": "B08-050",
+    "competitor_or_space": "Notion/Docs Scripting",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Writing on a desktop in Docs/Notion and copy-pasting to a mounted tablet teleprompter creates version-control nightmares.",
+    "user_detail": "The moment a creator makes a last-minute script tweak on their laptop, the camera-mounted phone or iPad prompter is out of sync, forcing tedious manual re-pasting."
+  },
+  {
+    "id": "B08-051",
+    "competitor_or_space": "Notion/Docs Scripting",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Google Docs raw word counts produce wildly inaccurate speaking-time estimates for conversational videos.",
+    "user_detail": "Relying on the 130–150 WPM rule of thumb ignores natural pauses, comedic timing, and B-roll beats, causing creators to overshoot runtime and painfully cut hours of written material."
+  },
+  {
+    "id": "B08-052",
+    "competitor_or_space": "Notion/Docs Scripting",
+    "source_platform": "Reddit r/ContentCreators",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Writing linear text in Google Docs causes creators to forget visual pacing and B-roll cues until the edit.",
+    "user_detail": "Creators complain about producing dense talking-head walls of text, forcing clunky workarounds like two-column Google Docs tables (visuals left, voiceover right) to plan B-roll."
+  },
+  {
+    "id": "B08-053",
+    "competitor_or_space": "Notion/Docs Scripting",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Reading scripts from standard Google Docs windows or wide margins makes side-to-side eye movement painfully obvious on camera.",
+    "user_detail": "Creators complain they have to manually crush Google Docs page margins or abandon continuous reads in favor of recording one paragraph at a time with jump cuts."
+  },
+  {
+    "id": "B08-054",
+    "competitor_or_space": "Notion/Docs Scripting",
+    "source_platform": "Reddit r/UGCcreators",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Fixed-speed teleprompter scrolling forces creators to 'chase the prompter', resulting in stiff, unnatural delivery.",
+    "user_detail": "After moving a Docs script to a prompter, creators report either rushing their words when scroll speed is too fast or stalling awkwardly when it is too slow."
+  },
+  {
+    "id": "B08-055",
+    "competitor_or_space": "Notion/Docs Scripting",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Voice-synced teleprompters break down immediately when a creator stumbles, coughs, or ad-libs off-script.",
+    "user_detail": "Redditors complain that voice-tracking prompters lose their place on minor deviations, forcing a complete stop and restart of the recording take."
+  },
+  {
+    "id": "B08-056",
+    "competitor_or_space": "Notion/Docs Scripting",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Constantly tab-switching between research sources and a blank Google Doc breaks creative momentum.",
+    "user_detail": "Video essayists and retrospective creators report that tracking citations, reference clips, and raw notes alongside prose gets messy quickly without a dedicated pre-production workspace."
+  },
+  {
+    "id": "B08-057",
+    "competitor_or_space": "Notion/Docs Scripting",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Long 10,000+ word scripts in Google Docs become unwieldy to scroll and navigate without strict manual heading discipline.",
+    "user_detail": "Creators of deep-dive videos note that Google Docs lacks native visual storyboarding or act-based organization, making long manuscripts hard to restructure."
+  },
+  {
+    "id": "B08-058",
+    "competitor_or_space": "Notion/Docs Scripting",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Notion's steep learning curve and page-within-a-page block structure distracts from uninterrupted long-form drafting.",
+    "user_detail": "Creators report spending too much time tweaking Notion templates and databases, eventually adopting a clunky hybrid of Notion for Kanban tracking and Google Docs for actual writing."
+  },
+  {
+    "id": "B08-059",
+    "competitor_or_space": "Notion/Docs Scripting",
+    "source_platform": "Reddit r/youtubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Lack of a true all-in-one YouTube pre-production app forces creators to duct-tape together 3 to 4 separate tools.",
+    "user_detail": "Creators complain about juggling Notion for ideas, Google Docs for scripts, Canva for thumbnails, and separate teleprompter apps because no single tool bridges scripting to filming."
+  },
+  {
+    "id": "B08-060",
+    "competitor_or_space": "vidIQ",
+    "source_platform": "Reddit r/PartneredYoutube",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Low",
+    "complaint_summary": "Over-reliance on the Outliers tool encourages copycat titles that audiences recognize as formulaic clickbait.",
+    "user_detail": "Critics note that while Outliers is useful for spotting trends, blindly copying winning formats leads to homogeneous packaging that viewers increasingly reject."
+  },
+  {
+    "id": "B08-061",
+    "competitor_or_space": "TubeBuddy",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Low",
+    "complaint_summary": "Tag research and keyword explorer tools are overemphasized despite tags having minimal impact on modern YouTube discovery.",
+    "user_detail": "Experienced creators warn beginners that TubeBuddy's core tag-stuffing workflow is outdated compared to investing time in hooks, titles, and thumbnails."
+  },
+  {
+    "id": "B08-062",
+    "competitor_or_space": "Subscribr",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Team & Collaboration",
+    "severity": "Low",
+    "complaint_summary": "Voice profiling requires extensive existing channel transcripts, limiting usefulness for brand-new channels or multi-host teams.",
+    "user_detail": "Creators note that Subscribr's channel-voice matching shines only when you already have a backlog of published transcripts to train it on."
+  },
+  {
+    "id": "B08-063",
+    "competitor_or_space": "Poppy AI",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "Customer Support & Trust",
+    "severity": "High",
+    "complaint_summary": "Lack of clear billing receipts and transparent renewal reminders leads to unexpected bank charges.",
+    "user_detail": "Users report receiving no clear advance notice before a $1 trial rolls over into a full annual charge, making it hard to track or contest renewals."
+  },
+  {
+    "id": "B08-064",
+    "competitor_or_space": "Notion/Docs Scripting",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Team & Collaboration",
+    "severity": "Low",
+    "complaint_summary": "Traditional screenwriting tools like Celtx are too rigid for YouTube video essays, pushing teams back to messy Docs comments.",
+    "user_detail": "Creators experimenting with screenwriting software find the rigid screenplay formatting slows down solo and small-team YouTube workflows, forcing a return to Google Docs."
+  },
+  {
+    "id": "B08-065",
+    "competitor_or_space": "vidIQ",
+    "source_platform": "Reddit r/NewTubers",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "Paid Pro and Boost tiers fail to deliver measurable ROI over the free browser extension for small and mid-sized channels.",
+    "user_detail": "The dominant consensus across r/NewTubers is that the free extension covers 90% of useful stats, while paid tiers add expensive recurring overhead without boosting views."
+  }
+]

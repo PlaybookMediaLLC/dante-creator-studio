@@ -1,6 +1,9 @@
 import { createFileRoute } from '@tanstack/react-router'
+import {
+  PRIVACY_DESCRIPTION,
+  PrivacyPageContent,
+} from '../components/pages/PrivacyPageContent'
 import { SITE } from '../data/site'
-import { PRIVACY_DESCRIPTION, PrivacyPage } from './privacy'
 
 // Preserves legacy App Store Connect /privacy.html URL without 404
 export const Route = createFileRoute('/privacy.html')({
@@ -11,5 +14,9 @@ export const Route = createFileRoute('/privacy.html')({
     ],
     links: [{ rel: 'canonical', href: `${SITE.origin}/privacy` }],
   }),
-  component: PrivacyPage,
+  component: PrivacyHtmlPage,
 })
+
+function PrivacyHtmlPage() {
+  return <PrivacyPageContent />
+}

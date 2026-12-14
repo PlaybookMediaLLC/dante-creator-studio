@@ -1,0 +1,80 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $httpPort := .Values.service.httpPort | default 9898 }}
+{{- $grpcPort := .Values.service.grpcPort }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "dante-api.fullname" . }}
+  namespace: {{ include "dante-api.namespace" . | quote }}
+  labels:
+    {{- include "dante-api.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "dante-api.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.ingressControllerNamespaceSelector | nindent 14 }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.ingressControllerPodSelector | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.authPodSelector | nindent 14 }}
+        {{- with .Values.networkPolicy.extraIngressPeers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $httpPort }}
+        {{- if $grpcPort }}
+        - protocol: TCP
+          port: {{ $grpcPort }}
+        {{- end }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.prometheusNamespaceSelector | nindent 14 }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.prometheusPodSelector | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ $httpPort }}
+  egress:
+    # Cluster DNS resolution
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # PostgreSQL (5432) and Redis (6379), explicitly blocking cloud instance metadata
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 169.254.169.254/32
+      ports:
+        - protocol: TCP
+          port: 5432
+        - protocol: TCP
+          port: 6379
+    # Outbound HTTPS (Better Auth JWKS/session verification, Gemini, Stripe, Apple, Resend, R2)
+    # explicitly excluding cloud instance metadata endpoint (169.254.169.254/32)
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 169.254.169.254/32
+      ports:
+        - protocol: TCP
+          port: 443
+    {{- with .Values.networkPolicy.extraEgressRules }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

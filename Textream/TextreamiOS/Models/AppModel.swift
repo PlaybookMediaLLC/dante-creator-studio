@@ -76,6 +76,8 @@ final class AppModel {
         static let geminiAllowSearchGrounding = "dante.ios.geminiAllowSearchGrounding"
         static let geminiAllowMediaUpload = "dante.ios.geminiAllowMediaUpload"
         static let geminiDisclosureAccepted = "dante.ios.geminiDisclosureAccepted"
+        static let cloudSyncEnabled = "dante.ios.cloudSyncEnabled"
+        static let enterpriseNDALocalOnly = "dante.ios.enterpriseNDALocalOnly"
     }
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -248,15 +250,46 @@ final class AppModel {
         didSet { defaults.set(geminiDisclosureAccepted, forKey: Key.geminiDisclosureAccepted) }
     }
     var geminiSettingsSnapshot: GeminiSettingsSnapshot {
-        GeminiSettingsSnapshot(
-            isEnabled: geminiEnabled,
+        let policy = effectiveEnterpriseNDAPolicy
+        let effectiveEnabled = geminiEnabled && !(geminiProviderMode == .hostedProxy && !policy.isHostedAIProxyPermitted)
+        let effectiveAllowMediaUpload = geminiAllowMediaUpload && policy.isCloudAssetUploadPermitted
+        return GeminiSettingsSnapshot(
+            isEnabled: effectiveEnabled,
             providerMode: geminiProviderMode,
             modelTier: geminiModelTier,
             hostedProxyBaseURL: geminiHostedProxyBaseURL,
             allowSearchGrounding: geminiAllowSearchGrounding,
-            allowMediaUpload: geminiAllowMediaUpload,
+            allowMediaUpload: effectiveAllowMediaUpload,
             disclosureAccepted: geminiDisclosureAccepted
         )
+    }
+    var cloudSyncEnabled: Bool {
+        didSet {
+            defaults.set(cloudSyncEnabled, forKey: Key.cloudSyncEnabled)
+            if cloudSyncEnabled && iCloudSyncEnabled {
+                iCloudSyncEnabled = false
+            }
+        }
+    }
+    var enterpriseNDALocalOnly: Bool {
+        didSet {
+            defaults.set(enterpriseNDALocalOnly, forKey: Key.enterpriseNDALocalOnly)
+            if enterpriseNDALocalOnly && iCloudSyncEnabled {
+                iCloudSyncEnabled = false
+            }
+        }
+    }
+    var isCloudKitSyncPermitted: Bool {
+        iCloudSyncEnabled && !enterpriseNDALocalOnly && !cloudSyncEnabled
+    }
+    var effectiveEnterpriseNDAPolicy: EnterpriseNDAPolicy {
+        if enterpriseNDALocalOnly {
+            return EnterpriseNDAPolicy.strictNDA(
+                orgName: "Local Studio NDA Shield",
+                policyHash: "local-settings-nda"
+            )
+        }
+        return EnterpriseNDAPolicy.standardDefault
     }
     /// Monotonically increments whenever an external linked-file reload updates the active script (`#45`, `SEC-6`).
     var externalReloadRevision: Int = 0
@@ -292,9 +325,17 @@ final class AppModel {
     }
     var iCloudSyncEnabled: Bool {
         didSet {
+            if iCloudSyncEnabled && enterpriseNDALocalOnly {
+                iCloudSyncEnabled = false
+                return
+            }
             defaults.set(iCloudSyncEnabled, forKey: Key.iCloudSyncEnabled)
-            syncCoordinator.setEnabled(iCloudSyncEnabled)
-            if iCloudSyncEnabled && !CloudKitScriptSyncTransport.isPreviewOrTestEnvironment() {
+            if iCloudSyncEnabled && cloudSyncEnabled {
+                cloudSyncEnabled = false
+            }
+            let permitted = isCloudKitSyncPermitted
+            syncCoordinator.setEnabled(permitted)
+            if permitted && !CloudKitScriptSyncTransport.isPreviewOrTestEnvironment() {
                 Task { @MainActor [weak self] in
                     await self?.startCloudSyncOnLaunch()
                 }
@@ -687,7 +728,12 @@ final class AppModel {
         geminiAllowSearchGrounding = defaults.object(forKey: Key.geminiAllowSearchGrounding) as? Bool ?? false
         geminiAllowMediaUpload = defaults.object(forKey: Key.geminiAllowMediaUpload) as? Bool ?? false
         geminiDisclosureAccepted = defaults.object(forKey: Key.geminiDisclosureAccepted) as? Bool ?? false
-        iCloudSyncEnabled = defaults.object(forKey: Key.iCloudSyncEnabled) as? Bool ?? true
+        let loadedCloudSync = defaults.object(forKey: Key.cloudSyncEnabled) as? Bool ?? false
+        let loadedEnterpriseNDA = defaults.object(forKey: Key.enterpriseNDALocalOnly) as? Bool ?? false
+        let rawICloudSync = defaults.object(forKey: Key.iCloudSyncEnabled) as? Bool ?? true
+        cloudSyncEnabled = loadedCloudSync
+        enterpriseNDALocalOnly = loadedEnterpriseNDA
+        iCloudSyncEnabled = (loadedCloudSync || loadedEnterpriseNDA) ? false : rawICloudSync
         lanSyncEnabled = defaults.object(forKey: Key.lanSyncEnabled) as? Bool ?? true
         preRollCountdown = PreRollCountdownDuration(
             seconds: defaults.integer(forKey: Key.preRollCountdown)
@@ -757,6 +803,7 @@ final class AppModel {
             speechLocaleIdentifier = "en-US"
             defaults.set(speechLocaleIdentifier, forKey: Key.speechLocale)
         }
+        coordinator.setEnabled(isCloudKitSyncPermitted)
         coordinator.onStatusChange = { [weak self] status in
             self?.syncStatus = status
         }
@@ -1192,7 +1239,7 @@ final class AppModel {
     // MARK: - Composite CloudKit & Bonjour LAN Sync
 
     func startCloudSyncOnLaunch() async {
-        guard iCloudSyncEnabled else { return }
+        guard isCloudKitSyncPermitted else { return }
         await syncCoordinator.registerSubscriptionIfNeeded(enabled: true)
         await syncWithCloud()
     }
@@ -1237,12 +1284,13 @@ final class AppModel {
             }
         }
 
-        if iCloudSyncEnabled {
+        if isCloudKitSyncPermitted {
             await syncWithCloud()
         }
     }
 
     func syncWithCloud() async {
+        guard isCloudKitSyncPermitted else { return }
         if isSyncing {
             needsFollowUpSync = true
             return
@@ -1252,10 +1300,11 @@ final class AppModel {
 
         repeat {
             needsFollowUpSync = false
+            let cloudKitAllowed = isCloudKitSyncPermitted
             lastCloudSyncAttemptAt = Date()
             if let syncedPace = await paceCalibrationSyncCoordinator.synchronize(
                 local: paceCalibrationPreference,
-                enabled: iCloudSyncEnabled
+                enabled: cloudKitAllowed
             ) {
                 _ = applySyncedPaceCalibration(syncedPace)
             }
@@ -1263,24 +1312,24 @@ final class AppModel {
                 scriptsProvider: { [weak self] in self?.allScripts ?? [] },
                 foldersProvider: { [weak self] in self?.allFolders ?? [] },
                 snippetsProvider: { [weak self] in self?.allSnippets ?? [] },
-                enabled: iCloudSyncEnabled
+                enabled: cloudKitAllowed
             )
             let scriptsChanged = applyMergedScripts(
                 merged.scripts,
                 hardDeletedIDs: syncCoordinator.lastHardDeletedIDs
             )
             let localFolderEdited = applyMergedFolders(merged.folders)
-            let pronunciationLocalWon = await pronunciationStore.syncWithCloud(enabled: iCloudSyncEnabled)
+            let pronunciationLocalWon = await pronunciationStore.syncWithCloud(enabled: cloudKitAllowed)
             let snippetOutcome = applyMergedSnippets(merged.snippets, enforceLANBounds: false)
             if (localFolderEdited || snippetOutcome.localWon || (scriptsChanged && merged.scripts != allScripts) || pronunciationLocalWon)
-                && iCloudSyncEnabled {
+                && isCloudKitSyncPermitted {
                 needsFollowUpSync = true
             }
         } while needsFollowUpSync
     }
 
     func handleRemoteCloudKitNotification() async -> BackgroundPullResult {
-        guard iCloudSyncEnabled else { return .noData }
+        guard isCloudKitSyncPermitted else { return .noData }
         lastCloudSyncAttemptAt = Date()
         var paceDidChange = false
         if let syncedPace = await paceCalibrationSyncCoordinator.pullRemote(
@@ -2087,7 +2136,7 @@ final class AppModel {
             )
             _ = await self.syncCoordinator.hydrateThumbnailIfNeeded(
                 assetID: validID,
-                enabled: self.iCloudSyncEnabled,
+                enabled: self.isCloudKitSyncPermitted,
                 keepingReferencedIDs: keeping
             )
         }

@@ -1,0 +1,762 @@
+[
+  {
+    "id": "B05-001",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit r/descript",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "App frequently freezes into a blank white screen or crashes repeatedly during active editing sessions.",
+    "user_detail": "Users working with multicam video, large projects, or lengthy transcripts report that hard-closing and relaunching Descript multiple times per editing session has become a routine workaround."
+  },
+  {
+    "id": "B05-002",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit r/descript",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Disproportionate RAM and CPU consumption makes the app lag even on high-end machines.",
+    "user_detail": "Editors note that Descript behaves like a massive resource hog compared to traditional video editors or DAWs, sluggishly loading long transcripts and stuttering during playback of HD/4K files."
+  },
+  {
+    "id": "B05-003",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit r/descript",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Script text randomly drops out and audio or video layers disappear mid-project.",
+    "user_detail": "Users report sporadic project corruption where edits fail to sync with underlying waveforms after shifting tracks or removing filler words, forcing them to clear caches or duplicate glitchy projects."
+  },
+  {
+    "id": "B05-004",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit r/descript",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Automatic filler-word and gap removal clips the ends of spoken words and creates unnatural cuts.",
+    "user_detail": "Even with safety settings enabled, automated filler-word and retake removal cuts too abruptly into adjacent speech, requiring tedious manual cleanup to restore natural phrasing."
+  },
+  {
+    "id": "B05-005",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit r/descript",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "AI credits burn too quickly when Underlord misunderstands prompts or fails mid-task.",
+    "user_detail": "Subscribers feel penalized for paying for trial-and-error edits and software mistakes, as regenerating unwanted AI styling, B-roll, or failed Underlord prompts rapidly drains monthly credit allowances."
+  },
+  {
+    "id": "B05-006",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit r/descript",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Shift from legacy plans to metered media minutes and AI credit caps makes heavy usage prohibitively expensive.",
+    "user_detail": "Long-time power users—especially those relying on text-to-speech voiceovers or frequent transcription—report that plan changes locked or stripped away features from older tiers, pushing them toward alternatives."
+  },
+  {
+    "id": "B05-007",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit r/descript",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Underlord AI assistant acts as an unreliable hurdle for basic editing tasks.",
+    "user_detail": "Users complain that core text-based editing is being overshadowed by heavy AI integration, with Underlord prompts for B-roll, music ducking, or multi-step styling producing repetitive or unusable results."
+  },
+  {
+    "id": "B05-008",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit r/descript",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "High",
+    "complaint_summary": "Remove Retakes feature consumes monthly AI credits even when runs fail or need manual redoing.",
+    "user_detail": "Creators using Remove Retakes for multi-take scripted recordings report slow processing, inaccurate retake detection, and unexpected token depletion when troubleshooting failed runs."
+  },
+  {
+    "id": "B05-009",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit r/descript",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Studio Sound hangs during processing or fails on .webm recordings from Descript Rooms.",
+    "user_detail": "Recordings captured via browser sessions like Descript Rooms on Firefox generate .webm files that conflict with Studio Sound, causing mid-render freezes or requiring manual conversion to .wav/.mp4."
+  },
+  {
+    "id": "B05-010",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit r/descript",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Studio Sound produces robotic or muffled vocal artifacts at default or high intensity.",
+    "user_detail": "Podcasters note that applying Studio Sound to a master mixed timeline or leaving intensity too high degrades vocal naturalness, forcing manual per-track application and dialing intensity down to 70% or lower."
+  },
+  {
+    "id": "B05-011",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit r/descript",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Frequent UI overhauls and high-contrast color rebrands disrupt established workflows.",
+    "user_detail": "Long-term editors express exhaustion over sudden layout shifts and high-contrast maroon/red dark-mode themes that make the interface harder to navigate and less accessible."
+  },
+  {
+    "id": "B05-012",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit r/descript",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Sunsetting SquadCast in favor of Descript Rooms introduced patchy audio and automatic minute burn.",
+    "user_detail": "Users transitioning from SquadCast to native Rooms report audio cutting in and out, stalled guest uploads requiring 7-day recovery links, and frustration that recording in Rooms automatically consumes transcription minutes."
+  },
+  {
+    "id": "B05-013",
+    "competitor_or_space": "Descript",
+    "source_platform": "Trustpilot",
+    "source_url": "https://www.trustpilot.com/review/descript.com",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Separate billing per workspace Drive causes unexpected recurring charges.",
+    "user_detail": "Reviewers report being auto-billed for multiple Drives without realizing secondary workspaces were still active, discovering the recurring charges only on bank statements."
+  },
+  {
+    "id": "B05-014",
+    "competitor_or_space": "Descript",
+    "source_platform": "Trustpilot",
+    "source_url": "https://www.trustpilot.com/review/descript.com",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "Lack of proactive email invoices hides unwanted subscription renewals.",
+    "user_detail": "Customers complain that invoices are kept only inside the web or app dashboard rather than emailed, leading to surprise renewals before users notice they are still being billed."
+  },
+  {
+    "id": "B05-015",
+    "competitor_or_space": "Descript",
+    "source_platform": "Trustpilot",
+    "source_url": "https://www.trustpilot.com/review/descript.com",
+    "category": "Customer Support & Trust",
+    "severity": "High",
+    "complaint_summary": "Strict 48-hour refund window leaves users trapped by unwanted auto-renewals.",
+    "user_detail": "Reviewers express deep dissatisfaction with rigid billing policies and automated support responses that deny refund requests once the 48-hour post-invoice window has passed."
+  },
+  {
+    "id": "B05-016",
+    "competitor_or_space": "Descript",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Painfully slow rendering and export times on long or high-resolution projects.",
+    "user_detail": "G2 reviewers note that while Descript is snappy for short clips, processing, loading, and exporting long multi-track or high-resolution videos with AI effects creates major production bottlenecks."
+  },
+  {
+    "id": "B05-017",
+    "competitor_or_space": "Descript",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Audio, video, and generated subtitles drift out of sync in exported projects.",
+    "user_detail": "Users report recurring synchronization bugs where captions and audio tracks fall out of alignment with video, requiring manual troubleshooting and re-exporting."
+  },
+  {
+    "id": "B05-018",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Timeline lacks standard NLE/DAW controls like robust keyframing, track soloing, and clip grouping.",
+    "user_detail": "Traditional video editors find Descript's timeline unintuitive and restrictive compared to Premiere Pro or DaVinci Resolve, citing missing shortcut customization and clunky B-roll handling."
+  },
+  {
+    "id": "B05-019",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Exporting timelines to external DAWs/NLEs flattens nested compositions and drops micro-fades.",
+    "user_detail": "Editors moving rough cuts from Descript to Adobe Audition or DaVinci Resolve complain that XML exports flatten multi-composition nesting and omit automated micro-fades, leaving abrupt audio clicks."
+  },
+  {
+    "id": "B05-020",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Audio waveforms disappear when zooming in on the timeline.",
+    "user_detail": "Editors frequently encounter waveform rendering glitches during fine-grained audio editing, forcing full page refreshes mid-session to restore visual waveform feedback."
+  },
+  {
+    "id": "B05-021",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Unexpected export aspect-ratio bugs and dropped MP3 metadata.",
+    "user_detail": "Users report vertical 9:16 clips accidentally exporting in 16:9 format and podcast cover art metadata failing to persist on MP3 exports."
+  },
+  {
+    "id": "B05-022",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "",
+    "category": "Privacy & Offline",
+    "severity": "Medium",
+    "complaint_summary": "Heavy cloud and server dependency slows down editing during peak traffic.",
+    "user_detail": "Because Descript relies heavily on cloud syncing and server-side processing rather than local-first execution, network bottlenecks frequently stall editing and rendering."
+  },
+  {
+    "id": "B05-023",
+    "competitor_or_space": "Riverside.fm",
+    "source_platform": "Reddit r/podcasting",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Audio and video tracks gradually drift out of sync on recordings longer than 30 to 45 minutes.",
+    "user_detail": "Podcasters report that host and guest tracks start aligned but drift apart by several frames to several seconds over long interviews, forcing manual re-alignment in Premiere or DaVinci Resolve."
+  },
+  {
+    "id": "B05-024",
+    "competitor_or_space": "Riverside.fm",
+    "source_platform": "Reddit r/podcasting",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Variable frame rate (VFR) capture causes sync conflicts in external NLEs.",
+    "user_detail": "Editors note that Riverside's browser-based local recordings suffer from VFR vs. CFR rendering conflicts and hardware clock mismatches, requiring separate WAV and CFR exports plus a manual clap sync."
+  },
+  {
+    "id": "B05-025",
+    "competitor_or_space": "Riverside.fm",
+    "source_platform": "Reddit r/podcasting",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Failed or interrupted post-session uploads cause permanent loss of local recordings.",
+    "user_detail": "Users report that when an upload stalls or a guest closes their browser before syncing completes, browser cache clearance can permanently destroy or truncate irreplaceable interview tracks."
+  },
+  {
+    "id": "B05-026",
+    "competitor_or_space": "Riverside.fm",
+    "source_platform": "Reddit r/podcasting",
+    "source_url": "",
+    "category": "Customer Support & Trust",
+    "severity": "High",
+    "complaint_summary": "Recovering missing or corrupted tracks through support takes weeks and often fails.",
+    "user_detail": "Podcasters dealing with lost recordings complain that support requires track IDs, timecodes, and repeated follow-ups, with escalated dev-team tickets taking weeks and still yielding only partial or zero recovery."
+  },
+  {
+    "id": "B05-027",
+    "competitor_or_space": "Riverside.fm",
+    "source_platform": "Trustpilot",
+    "source_url": "https://www.trustpilot.com/review/riverside.fm",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Guest local tracks get stuck syncing or take hours to upload after an interview ends.",
+    "user_detail": "Reviewers highlight extreme post-recording anxiety when high-resolution local files hang in processing or take hours to finish uploading from a guest's computer."
+  },
+  {
+    "id": "B05-028",
+    "competitor_or_space": "Riverside.fm",
+    "source_platform": "Trustpilot",
+    "source_url": "https://www.trustpilot.com/review/riverside.fm",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Unexpected annual auto-renewals and friction when requesting refunds.",
+    "user_detail": "Customers report being billed unexpectedly for full annual plans after forgetting to cancel a trial or tier upgrade, followed by rigid refusal of refund requests."
+  },
+  {
+    "id": "B05-029",
+    "competitor_or_space": "Riverside.fm",
+    "source_platform": "Trustpilot",
+    "source_url": "https://www.trustpilot.com/review/riverside.fm",
+    "category": "Customer Support & Trust",
+    "severity": "Medium",
+    "complaint_summary": "Automated troubleshooting responses fail to address high-stakes recording failures.",
+    "user_detail": "Users facing corrupted episodes or urgent billing disputes complain about slow human response times and canned troubleshooting replies that do not resolve critical production issues."
+  },
+  {
+    "id": "B05-030",
+    "competitor_or_space": "Riverside.fm",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "Medium",
+    "complaint_summary": "Collaborative teleprompter features are gated behind expensive business tiers.",
+    "user_detail": "Users on standard and lower-tier plans express annoyance that sharing the built-in teleprompter directly with guests or synchronizing multi-participant prompter views requires upgrading to business pricing."
+  },
+  {
+    "id": "B05-031",
+    "competitor_or_space": "Riverside.fm",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Heavy 4K rendering bottlenecks and export restrictions on lower-tier plans.",
+    "user_detail": "Reviewers cite slow export processing for 4K video files and plan-based export limitations that slow down multi-episode production schedules."
+  },
+  {
+    "id": "B05-032",
+    "competitor_or_space": "Riverside.fm",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Browser-based editor feels laggy and cumbersome on large multi-track files.",
+    "user_detail": "Users report that editing long episodes directly inside Riverside's web dashboard is sluggish, forcing them to export raw tracks to desktop NLEs like Premiere or Descript to finish polishing."
+  },
+  {
+    "id": "B05-033",
+    "competitor_or_space": "Riverside.fm",
+    "source_platform": "Capterra",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Non-technical guests struggle with studio onboarding and browser permissions.",
+    "user_detail": "Hosts note that guests frequently get tripped up by microphone/camera permission prompts, browser compatibility checks, and joining the virtual studio smoothly."
+  },
+  {
+    "id": "B05-034",
+    "competitor_or_space": "Riverside.fm",
+    "source_platform": "Capterra",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Built-in post-production editor is too basic for polished show workflows.",
+    "user_detail": "Capterra reviewers note that while Riverside excels at capturing raw tracks, its native editing tools lack the depth of dedicated editors, requiring a separate paid editing tool."
+  },
+  {
+    "id": "B05-035",
+    "competitor_or_space": "Riverside.fm",
+    "source_platform": "Capterra",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Platform updates frequently introduce temporary UI bugs and recording regressions.",
+    "user_detail": "Regular podcasters report recurring instability and minor UI glitches immediately following major Riverside releases, disrupting weekly recording schedules."
+  },
+  {
+    "id": "B05-036",
+    "competitor_or_space": "Riverside.fm",
+    "source_platform": "Reddit r/podcasting",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Unexpected audio echo and feedback loops with guests and external audio interfaces.",
+    "user_detail": "Users report persistent echo and delay issues—especially after updates or when using hardware mixers like Rodecasters—requiring strict headphone enforcement and manual mix-minus routing."
+  },
+  {
+    "id": "B05-037",
+    "competitor_or_space": "Riverside.fm",
+    "source_platform": "Reddit r/podcasting",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Robotic or distorted desktop browser audio forces last-minute fallback to mobile apps.",
+    "user_detail": "Podcasters recount desktop browser sessions producing unexpected robotic or distorted laptop audio, forcing participants to scramble onto the iPhone or iPad app mid-session."
+  },
+  {
+    "id": "B05-038",
+    "competitor_or_space": "Riverside.fm",
+    "source_platform": "Reddit r/podcasting",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Mid-interview browser freezes and corrupted exports force podcasters to run local backup recorders.",
+    "user_detail": "Because of mid-session crashes and export corruptions, veteran podcasters advise always running a local backup in Audacity or Hindenburg alongside Riverside rather than trusting it alone."
+  },
+  {
+    "id": "B05-039",
+    "competitor_or_space": "Riverside.fm",
+    "source_platform": "Reddit r/podcasting",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Browser storage constraints and CPU contention degrade local recording reliability.",
+    "user_detail": "Users on laptops with limited free disk space or heavy background apps experience silent local-recording failures or severe frame drops because Riverside buffers raw media inside browser storage."
+  },
+  {
+    "id": "B05-040",
+    "competitor_or_space": "Riverside.fm",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "Privacy & Offline",
+    "severity": "Medium",
+    "complaint_summary": "Closing the browser tab prematurely risks losing locally buffered tracks before cloud sync finishes.",
+    "user_detail": "Because Riverside's cloud-tethered upload pipeline requires the browser tab to remain open after stopping a recording, accidental tab closures or sleep mode interrupt uploads and risk data loss."
+  },
+  {
+    "id": "B05-041",
+    "competitor_or_space": "Loom",
+    "source_platform": "Reddit r/productivity",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Restrictive 5-minute video length cap and 25-video storage limit cripple the free tier.",
+    "user_detail": "Users trying to record quick tutorials or client walkthroughs constantly hit the 5-minute cutoff and 25-video ceiling, forcing them to delete old recordings or pay for a subscription."
+  },
+  {
+    "id": "B05-042",
+    "competitor_or_space": "Loom",
+    "source_platform": "Reddit r/SaaS",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Per-user monthly pricing scales steeply for solo creators and small teams.",
+    "user_detail": "Reviewers feel the jump to Business and Business + AI tiers is too expensive per seat just to remove basic recording time limits and unlock AI summaries."
+  },
+  {
+    "id": "B05-043",
+    "competitor_or_space": "Loom",
+    "source_platform": "Reddit r/techsupport",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Desktop app and browser extension crash midway through unrepeatable demos.",
+    "user_detail": "Users report losing entire client walkthroughs or bug demos when Loom crashes mid-recording or hangs at the end without saving the capture."
+  },
+  {
+    "id": "B05-044",
+    "competitor_or_space": "Loom",
+    "source_platform": "Reddit r/techsupport",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Recordings randomly drop 1 to 2 seconds, causing playhead jumps and micro-stutters.",
+    "user_detail": "Creators note rendering artifacts where finished Loom videos skip a second or two unexpectedly, making audio and cursor movement stutter during playback."
+  },
+  {
+    "id": "B05-045",
+    "competitor_or_space": "Loom",
+    "source_platform": "Reddit r/techsupport",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Using the pause button mid-recording causes video resolution to turn fuzzy upon resuming.",
+    "user_detail": "Multiple users report that pausing and resuming a Loom recording degrades visual clarity for the remainder of the clip, ruining otherwise clean screen walkthroughs."
+  },
+  {
+    "id": "B05-046",
+    "competitor_or_space": "Loom",
+    "source_platform": "Reddit r/techsupport",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Audio and video drift out of sync on longer recordings even on fast internet.",
+    "user_detail": "Users report a noticeable delay developing between spoken narration and on-screen mouse/window actions over multi-minute recordings."
+  },
+  {
+    "id": "B05-047",
+    "competitor_or_space": "Loom",
+    "source_platform": "Reddit r/techsupport",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Bluetooth headphones like AirPods disconnect or drop audio during Loom recordings.",
+    "user_detail": "Users report hardware incompatibilities where Bluetooth headsets fail to sync cleanly with Loom's capture pipeline, resulting in silent or garbled recordings."
+  },
+  {
+    "id": "B05-048",
+    "competitor_or_space": "Loom",
+    "source_platform": "Reddit r/techsupport",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Logitech C920 and C922 webcams produce blurry, low-resolution video in the Loom desktop app.",
+    "user_detail": "Users note their webcams look sharp in Zoom and Google Meet but turn extremely blurry exclusively in Loom's desktop app—a known incompatibility forcing fallback to the Chrome extension."
+  },
+  {
+    "id": "B05-049",
+    "competitor_or_space": "Loom",
+    "source_platform": "Reddit r/techsupport",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Chrome extension drops or closes the facecam bubble when switching browser tabs.",
+    "user_detail": "While the Chrome extension avoids the desktop app's blurry webcam bug, users complain that switching tabs briefly kills or hides the camera overlay bubble."
+  },
+  {
+    "id": "B05-050",
+    "competitor_or_space": "Loom",
+    "source_platform": "Reddit r/SaaS",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Native Loom recordings look plain and amateur without dynamic zoom or framing polish.",
+    "user_detail": "Indie hackers and SaaS founders complain that Loom lacks automatic click zooms, professional framing, and sensitive-data hiding, driving them to Screen Studio or Tella."
+  },
+  {
+    "id": "B05-051",
+    "competitor_or_space": "Loom",
+    "source_platform": "Trustpilot",
+    "source_url": "https://www.trustpilot.com/review/loom.com",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Long recordings get stuck in an endless processing loop and fail to save.",
+    "user_detail": "Trustpilot reviewers (where Loom averages ~1.4–1.5 stars) frequently describe recording lengthy presentations only for the upload to hang forever or disappear."
+  },
+  {
+    "id": "B05-052",
+    "competitor_or_space": "Loom",
+    "source_platform": "Trustpilot",
+    "source_url": "https://www.trustpilot.com/review/loom.com",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Automatic per-seat billing charges workspaces whenever new team members are added.",
+    "user_detail": "Team admins complain about unexpected charges triggered by accidental seat additions, noting that reversing or refunding those charges is difficult."
+  },
+  {
+    "id": "B05-053",
+    "competitor_or_space": "Loom",
+    "source_platform": "Trustpilot",
+    "source_url": "https://www.trustpilot.com/review/loom.com",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Annual subscriptions auto-renew without advance email reminders and are hard to cancel.",
+    "user_detail": "Customers cite convoluted cancellation flows, difficulty downgrading accounts, and unexpected annual renewal charges with rigid no-refund enforcement."
+  },
+  {
+    "id": "B05-054",
+    "competitor_or_space": "Loom",
+    "source_platform": "Trustpilot",
+    "source_url": "https://www.trustpilot.com/review/loom.com",
+    "category": "Customer Support & Trust",
+    "severity": "High",
+    "complaint_summary": "Post-Atlassian acquisition migration broke SSO and trapped users in login loops.",
+    "user_detail": "Following Loom's integration into Atlassian, users report broken single-sign-on configurations, endless login redirects, access disruptions, and unresponsive support."
+  },
+  {
+    "id": "B05-055",
+    "competitor_or_space": "Loom",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Built-in video editing is too basic to fix mistakes without re-recording.",
+    "user_detail": "G2 and Capterra reviewers note that Loom lacks multi-track editing and precise visual trimming, forcing creators to re-record entire segments when they stumble."
+  },
+  {
+    "id": "B05-056",
+    "competitor_or_space": "Loom",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Auto-transcription struggles with technical jargon and industry-specific terminology.",
+    "user_detail": "While fast, Loom's automated transcripts and closed captions frequently misspell domain terms, requiring manual transcript cleanup before sharing with clients."
+  },
+  {
+    "id": "B05-057",
+    "competitor_or_space": "Loom",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "Useful AI summaries and chapters are locked behind higher tiers or paid add-ons.",
+    "user_detail": "Reviewers complain that Loom AI features like auto-titles, chapters, and filler-word removal require paying extra on top of already rising Business tier fees."
+  },
+  {
+    "id": "B05-058",
+    "competitor_or_space": "Loom",
+    "source_platform": "Capterra",
+    "source_url": "",
+    "category": "Team & Collaboration",
+    "severity": "Medium",
+    "complaint_summary": "Workspace permissions, folder structures, and Atlassian licensing feel convoluted for small teams.",
+    "user_detail": "Admins note that managing privacy settings and folders across growing teams—especially under Atlassian's enterprise licensing model—adds unnecessary administrative overhead."
+  },
+  {
+    "id": "B05-059",
+    "competitor_or_space": "Loom",
+    "source_platform": "Reddit r/selfhosted",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Shared cloud video links suffer from heavy playback buffering on restricted client networks.",
+    "user_detail": "Users report that clients viewing Loom links over corporate VPNs or slower connections experience constant buffering compared to local MP4 deliveries."
+  },
+  {
+    "id": "B05-060",
+    "competitor_or_space": "Tella",
+    "source_platform": "Reddit r/SaaS",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "No free-forever tier—only a 7-day trial before requiring a paid subscription.",
+    "user_detail": "Prospective users frequently cite the lack of a free plan as a major barrier compared to Loom, noting that 7 days is too short to evaluate it across a full content cycle."
+  },
+  {
+    "id": "B05-061",
+    "competitor_or_space": "Tella",
+    "source_platform": "Reddit r/SaaS",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "Monthly billing is double the annualized rate, making short-term use expensive.",
+    "user_detail": "Users note that Tella Pro costs ~$26/month billed monthly versus ~$13/month annually (and Premium ~$39/month vs. ~$19/month), penalizing creators who do not want an annual lock-in."
+  },
+  {
+    "id": "B05-062",
+    "competitor_or_space": "Tella",
+    "source_platform": "Reddit r/SaaS",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "Removing Tella branding from shared videos requires upgrading to the higher Premium tier.",
+    "user_detail": "Course creators and agencies on the Pro plan express frustration that white-labeling and removing Tella's native branding are gated behind the more expensive Premium plan."
+  },
+  {
+    "id": "B05-063",
+    "competitor_or_space": "Tella",
+    "source_platform": "Reddit r/SaaS",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "60 FPS exports on the Pro plan are capped at 5-minute clip durations.",
+    "user_detail": "Creators recording longer tutorials or software demos at 60 FPS discover that the Pro tier restricts high-framerate exports to 5 minutes, forcing compromises or a tier upgrade."
+  },
+  {
+    "id": "B05-064",
+    "competitor_or_space": "Tella",
+    "source_platform": "Reddit r/SaaS",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Tella Agent AI editing operates on a monthly credit pool that heavy users quickly exhaust.",
+    "user_detail": "Creators who rely heavily on AI-assisted editing prompts report hitting monthly credit ceilings, limiting how much they can automate across frequent video uploads."
+  },
+  {
+    "id": "B05-065",
+    "competitor_or_space": "Tella",
+    "source_platform": "Reddit r/SaaS",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Low",
+    "complaint_summary": "Overkill and too slow for quick 30-second async bug reports or team check-ins.",
+    "user_detail": "Reviewers note that Tella's production-oriented editor adds too much friction when they just want to record a quick clip and immediately paste a shareable link."
+  },
+  {
+    "id": "B05-066",
+    "competitor_or_space": "Tella",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "Team & Collaboration",
+    "severity": "Medium",
+    "complaint_summary": "Lacks Loom-style inline timestamped comments for quick asynchronous team feedback.",
+    "user_detail": "Teams migrating from Loom point out that Tella's collaboration workflow is weaker for internal reviews because it lacks effortless timestamped comment threads."
+  },
+  {
+    "id": "B05-067",
+    "competitor_or_space": "Tella",
+    "source_platform": "Product Hunt",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Performance stuttering and client-side glitches when editing large multi-clip or multi-hour raw files.",
+    "user_detail": "Reviewers report minor browser extension hiccups and sluggish timeline performance when trimming massive raw recordings before final export."
+  },
+  {
+    "id": "B05-068",
+    "competitor_or_space": "Tella",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Export progress bars freeze at 0%, 50%, or 90% or loop infinitely on Preparing download.",
+    "user_detail": "Users encounter stuck exports whenever pending media overlays or sound effects are still processing or when cuts leave edge-case timeline states, requiring manual clip nudges to force a re-render."
+  },
+  {
+    "id": "B05-069",
+    "competitor_or_space": "Tella",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "",
+    "category": "Privacy & Offline",
+    "severity": "High",
+    "complaint_summary": "Cloud-tethered upload pipeline stalls or makes recordings appear lost if the app closes too soon.",
+    "user_detail": "Because Tella uploads in the background only while the recorder window or browser tab stays open, going offline or closing the app immediately after stopping a take stalls sync and triggers panic."
+  },
+  {
+    "id": "B05-070",
+    "competitor_or_space": "Tella",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Audio/video desync and stutter on older Intel machines or Bluetooth microphones.",
+    "user_detail": "Users on older hardware or wireless headsets experience latency and A/V drift, forcing them to lower recording resolution, close background apps, or switch to wired mics."
+  },
+  {
+    "id": "B05-071",
+    "competitor_or_space": "Tella",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "Medium",
+    "complaint_summary": "Built-in teleprompter lacks advanced broadcast-style voice tracking for irregular pacing.",
+    "user_detail": "While convenient for simple talking-head tutorials, creators who pause, ad-lib, or vary their speaking pace note that Tella's prompter lacks dynamic voice-tracked scrolling found in dedicated prompters."
+  },
+  {
+    "id": "B05-072",
+    "competitor_or_space": "Tella",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Low",
+    "complaint_summary": "Transcript-based editing workflow has a learning curve for traditional timeline editors.",
+    "user_detail": "Some reviewers note that cutting video by deleting text feels unnatural compared to conventional timeline trimming when doing visual-heavy screen demos."
+  },
+  {
+    "id": "B05-073",
+    "competitor_or_space": "Descript",
+    "source_platform": "Capterra",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Project syncing failures result in lost edits right before production deadlines.",
+    "user_detail": "Capterra reviewers report critical instances where cloud sync failed to save recent transcript and timeline edits, forcing teams to redo hours of work."
+  },
+  {
+    "id": "B05-074",
+    "competitor_or_space": "Descript",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "AI avatar and Underlord tools give conflicting instructions and fail mid-process.",
+    "user_detail": "G2 users cite unpredictable AI behavior where automated tools error out halfway through execution while still deducting from the user's monthly AI credit balance."
+  },
+  {
+    "id": "B05-075",
+    "competitor_or_space": "Riverside.fm",
+    "source_platform": "Reddit r/podcasting",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Long multi-guest episodes frequently require switching away from Riverside to Zoom or StreamYard.",
+    "user_detail": "Heavy podcasters running 60+ minute multi-guest interviews report enough cumulative sync drift and upload failures that they abandon browser-based local recording altogether."
+  },
+  {
+    "id": "B05-076",
+    "competitor_or_space": "Loom",
+    "source_platform": "Capterra",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Browser extension recording widget frequently fails to appear or stalls on upload.",
+    "user_detail": "Capterra reviewers report intermittent extension glitches where the recording toolbar refuses to launch or momentary network drops cause cloud uploads to fail completely."
+  }
+]

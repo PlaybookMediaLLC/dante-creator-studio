@@ -1,0 +1,30 @@
+{{- if .Values.serviceMonitor.enabled -}}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "dante-api.fullname" . }}
+  namespace: {{ include "dante-api.namespace" . | quote }}
+  labels:
+    {{- include "dante-api.labels" . | nindent 4 }}
+    {{- with .Values.serviceMonitor.additionalLabels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  endpoints:
+    - path: /metrics
+      port: http
+      interval: {{ .Values.serviceMonitor.interval }}
+      {{- if .Values.serviceMonitor.authorizationSecret.name }}
+      authorization:
+        type: Bearer
+        credentials:
+          name: {{ .Values.serviceMonitor.authorizationSecret.name | quote }}
+          key: {{ .Values.serviceMonitor.authorizationSecret.key | quote }}
+      {{- end }}
+  namespaceSelector:
+    matchNames:
+      - {{ include "dante-api.namespace" . | quote }}
+  selector:
+    matchLabels:
+      {{- include "dante-api.selectorLabels" . | nindent 6 }}
+{{- end }}

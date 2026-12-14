@@ -117,6 +117,16 @@ class SpeechRecognizer {
     /// Never mutates `NotchSettings.shared.speechLocale`.
     private(set) var activeLocaleIdentifier: String? = nil
 
+    /// Resolves the effective speech engine under Enterprise NDA compliance.
+    /// When `effectiveEnterpriseNDAPolicy.requiredSpeechMode == .localOfflineGGUF`,
+    /// offline local GGUF ASR (`.local`) is mandatory and Apple cloud speech (`.apple`) is blocked.
+    static func effectiveSpeechEngine(for settings: NotchSettings = .shared) -> SpeechEngine {
+        if settings.effectiveEnterpriseNDAPolicy.requiredSpeechMode == .localOfflineGGUF {
+            return .local
+        }
+        return settings.speechEngine
+    }
+
     var effectiveSessionLocaleIdentifier: String {
         LocalizedNarrationCoordinator.effectiveLocale(
             scriptLocaleIdentifier: activeLocaleIdentifier,
@@ -345,7 +355,7 @@ class SpeechRecognizer {
             guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
                 return true
             }
-            switch settings.speechEngine {
+            switch Self.effectiveSpeechEngine(for: settings) {
             case .apple:
                 return SFSpeechRecognizer.authorizationStatus() != .authorized
             case .local:
@@ -363,7 +373,7 @@ class SpeechRecognizer {
     func preloadLocalModelIfNeeded() {
         let settings = NotchSettings.shared
         guard settings.listeningMode == .wordTracking,
-              settings.speechEngine == .local,
+              Self.effectiveSpeechEngine(for: settings) == .local,
               !settings.localModelFilename.isEmpty else { return }
         let modelURL = LocalSpeechModelStore.modelsDirectory.appendingPathComponent(settings.localModelFilename)
         guard FileManager.default.fileExists(atPath: modelURL.path) else { return }
@@ -497,7 +507,7 @@ class SpeechRecognizer {
     private func beginAfterMicrophoneAccess(for generation: Int) {
         guard shouldListen, sessionGeneration == generation else { return }
         if NotchSettings.shared.listeningMode == .wordTracking {
-            if NotchSettings.shared.speechEngine == .local {
+            if Self.effectiveSpeechEngine() == .local {
                 prepareLocalRecognition(for: generation)
             } else {
                 requestSpeechAuthAndBegin(for: generation)
@@ -514,7 +524,11 @@ class SpeechRecognizer {
         guard shouldListen, sessionGeneration == generation else { return }
         let filename = NotchSettings.shared.localModelFilename
         guard !filename.isEmpty else {
-            failListening("No local model selected. Open Settings → Guidance → Manage Models to download one.")
+            if NotchSettings.shared.effectiveEnterpriseNDAPolicy.requiredSpeechMode == .localOfflineGGUF {
+                failListening("Enterprise NDA policy requires offline local speech recognition. Open Settings → Guidance → Manage Models to download a local GGUF model.")
+            } else {
+                failListening("No local model selected. Open Settings → Guidance → Manage Models to download one.")
+            }
             return
         }
         let modelURL = LocalSpeechModelStore.modelsDirectory.appendingPathComponent(filename)
@@ -541,6 +555,10 @@ class SpeechRecognizer {
     }
 
     private func requestSpeechAuthAndBegin(for generation: Int) {
+        if NotchSettings.shared.effectiveEnterpriseNDAPolicy.requiredSpeechMode == .localOfflineGGUF {
+            prepareLocalRecognition(for: generation)
+            return
+        }
         SFSpeechRecognizer.requestAuthorization { [weak self] status in
             DispatchQueue.main.async {
                 guard let self,
@@ -735,11 +753,11 @@ class SpeechRecognizer {
             return
         }
         #endif
-        // Engine switched to Local mid-session (or a restart raced the first
-        // load): load the model before starting, rather than falling back to
-        // Apple Speech while the user selected local.
+        // Engine switched to Local mid-session (or Enterprise NDA requires offline GGUF ASR):
+        // load the local model before starting, never falling back to Apple cloud speech.
+        let activeSpeechEngine = Self.effectiveSpeechEngine()
         if NotchSettings.shared.listeningMode == .wordTracking,
-           NotchSettings.shared.speechEngine == .local,
+           activeSpeechEngine == .local,
            localEngineInfo == nil {
             prepareLocalRecognition(for: sessionGeneration)
             return
@@ -747,7 +765,7 @@ class SpeechRecognizer {
         let expectedSessionGeneration = sessionGeneration
         let requiresSpeechRecognition = NotchSettings.shared.listeningMode == .wordTracking
         let usesLocalEngine = requiresSpeechRecognition
-            && NotchSettings.shared.speechEngine == .local
+            && activeSpeechEngine == .local
             && localEngineInfo != nil
         // Ensure clean state
         cleanupRecognition()
@@ -805,6 +823,10 @@ class SpeechRecognizer {
             speechRecognizer = nil
             recognitionRequest = nil
         } else if requiresSpeechRecognition {
+            if NotchSettings.shared.effectiveEnterpriseNDAPolicy.requiredSpeechMode == .localOfflineGGUF {
+                failListening("Enterprise NDA policy blocks Apple cloud speech recognition. Download and select an offline local GGUF model in Settings.")
+                return
+            }
             let resolved = SpeechLocaleSupport.makeSpeechRecognizer(
                 forSessionLocale: effectiveSessionLocaleIdentifier,
                 fallbackGlobalLocale: NotchSettings.shared.speechLocale

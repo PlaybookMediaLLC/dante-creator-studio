@@ -1,0 +1,252 @@
+# Default values for dante-api.
+
+nameOverride: ""
+fullnameOverride: ""
+namespaceOverride: ""
+
+replicaCount: 2
+
+image:
+  repository: ghcr.io/playbookmediallc/dante-api
+  tag: "1.0.0"
+  # Optional immutable digest (e.g. "sha256:..."); takes precedence over tag when set.
+  digest: ""
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+
+service:
+  enabled: true
+  annotations: {}
+  additionalLabels: {}
+  type: ClusterIP
+  httpPort: 9898
+  externalPort: 9898
+  grpcPort: 9999
+  nodePort: null
+  trafficDistribution: ""
+  externalTrafficPolicy: ""
+
+# Application runtime configuration (mapped to DANTE_* env vars / CLI flags)
+config:
+  host: "0.0.0.0"
+  useEnt: true
+  entAutoMigrate: false
+  requireProdStores: false
+  entSlowQueryThreshold: "100ms"
+  httpServerShutdownTimeout: "25s"
+  shutdownReadinessDelay: "0s"
+  corsAllowedOrigins: "https://creators.usedante.app"
+  trustedProxyCIDRs: []
+  trustCloudflareIP: false
+
+  # Better Auth verification & lifecycle settings
+  auth:
+    origin: "https://auth.usedante.app"
+    jwksURL: "https://auth.usedante.app/api/auth/jwks"
+    jwtIssuer: "https://creators.usedante.app"
+    jwtAudience: "dante-api"
+
+  # Billing & StoreKit 2 non-secret settings
+  billing:
+    returnURL: "https://creators.usedante.app/app/billing"
+    stripePriceCreatorPro: ""
+    stripePriceStudio: ""
+    stripePriceEnterprise: ""
+    stripeAnnualPriceCreatorPro: ""
+    stripeAnnualPriceStudio: ""
+    stripeAnnualPriceEnterprise: ""
+    appleEnvironment: "Production"
+    appleAppID: ""
+    appleBundleID: "com.playbookmedia.dante"
+    emailFrom: "Dante for Creators <billing@usedante.app>"
+
+  # Cloudflare R2 non-secret settings
+  r2:
+    accountID: ""
+    bucket: ""
+    endpoint: ""
+
+# Kubernetes Secret references for sensitive credentials.
+# Set existingSecret to a single shared secret name, or override individual secretName/key pairs.
+secrets:
+  existingSecret: ""
+  postgres:
+    secretName: ""
+    urlKey: "DANTE_DATABASE_URL"
+  redis:
+    secretName: ""
+    addrKey: "DANTE_REDIS_ADDR"
+  betterAuth:
+    secretName: ""
+    webhookSecretKey: "DANTE_AUTH_WEBHOOK_SECRET"
+    serviceSecretKey: "DANTE_AUTH_SERVICE_SECRET"
+  stripe:
+    secretName: ""
+    secretKeyKey: "DANTE_STRIPE_SECRET_KEY"
+    webhookSecretKey: "DANTE_STRIPE_WEBHOOK_SECRET"
+  r2:
+    secretName: ""
+    accessKeyIDKey: "DANTE_R2_ACCESS_KEY_ID"
+    secretAccessKeyKey: "DANTE_R2_SECRET_ACCESS_KEY"
+  resend:
+    secretName: ""
+    apiKeyKey: "DANTE_RESEND_API_KEY"
+  gemini:
+    secretName: ""
+    apiKeyKey: "DANTE_GEMINI_API_KEY"
+  metrics:
+    secretName: ""
+    tokenKey: "DANTE_METRICS_TOKEN"
+
+extraArgs: []
+extraEnvs: []
+envFrom: []
+
+serviceAccount:
+  enabled: true
+  name: ""
+  automountServiceAccountToken: false
+  annotations: {}
+  imagePullSecrets: []
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  capabilities:
+    drop:
+      - ALL
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+probes:
+  startup:
+    enabled: true
+    initialDelaySeconds: 2
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 12
+    successThreshold: 1
+  liveness:
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+    successThreshold: 1
+  readiness:
+    initialDelaySeconds: 3
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
+    successThreshold: 1
+
+hpa:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 10
+  cpu: 75
+  memory: null
+
+podDisruptionBudget:
+  minAvailable: 1
+
+serviceMonitor:
+  enabled: false
+  interval: 15s
+  additionalLabels: {}
+  authorizationSecret:
+    name: ""
+    key: "DANTE_METRICS_TOKEN"
+
+ingress:
+  enabled: false
+  className: ""
+  additionalLabels: {}
+  annotations: {}
+  hosts:
+    - host: api.usedante.app
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+httpRoute:
+  enabled: false
+  additionalLabels: {}
+  annotations: {}
+  parentRefs:
+    - name: gateway
+      sectionName: https
+  hostnames:
+    - api.usedante.app
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+
+grpcRoute:
+  enabled: false
+  additionalLabels: {}
+  annotations: {}
+  parentRefs:
+    - name: gateway
+      sectionName: https
+  hostnames:
+    - grpc.usedante.app
+  rules:
+    - {}
+
+terminationGracePeriodSeconds: 60
+
+migrationJob:
+  enabled: false
+  backoffLimit: 2
+  activeDeadlineSeconds: 300
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+networkPolicy:
+  enabled: false
+  # Override peer selectors to match your cluster's ingress controller, Prometheus, and dante-auth pods.
+  ingressControllerNamespaceSelector:
+    kubernetes.io/metadata.name: ingress-nginx
+  ingressControllerPodSelector:
+    app.kubernetes.io/component: controller
+  prometheusNamespaceSelector:
+    kubernetes.io/metadata.name: monitoring
+  prometheusPodSelector:
+    app.kubernetes.io/name: prometheus
+  authPodSelector:
+    app.kubernetes.io/name: dante-auth
+  extraIngressPeers: []
+  extraEgressRules: []
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []
+priorityClassName: ""
+enableServiceLinks: false
+podAnnotations: {}
+extraVolumes: []
+extraVolumeMounts: []

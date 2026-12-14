@@ -1,6 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
+import { SupportPageContent } from '../components/pages/SupportPageContent'
 import { SITE } from '../data/site'
-import { SupportPage } from './support'
 
 // Preserves legacy App Store Connect /support.html URL without 404
 export const Route = createFileRoute('/support.html')({
@@ -15,5 +15,9 @@ export const Route = createFileRoute('/support.html')({
     ],
     links: [{ rel: 'canonical', href: `${SITE.origin}/support` }],
   }),
-  component: SupportPage,
+  component: SupportHtmlPage,
 })
+
+function SupportHtmlPage() {
+  return <SupportPageContent />
+}

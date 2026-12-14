@@ -1,0 +1,15 @@
+Dante for Creators Cloud API (dante-api) has been deployed!
+
+  Release:   {{ .Release.Name }}
+  Namespace: {{ include "dante-api.namespace" . }}
+  Service:   {{ include "dante-api.fullname" . }}
+  HTTP Port: {{ .Values.service.externalPort }}
+{{- if .Values.service.grpcPort }}
+  gRPC Port: {{ .Values.service.grpcPort }}
+{{- end }}
+
+Verify health inside the cluster:
+  kubectl -n {{ include "dante-api.namespace" . }} port-forward svc/{{ include "dante-api.fullname" . }} 9898:{{ .Values.service.externalPort }}
+  curl -sf http://127.0.0.1:9898/healthz
+  curl -sf http://127.0.0.1:9898/readyz
+  curl -sf http://127.0.0.1:9898/version

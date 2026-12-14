@@ -524,6 +524,40 @@ class NotchSettings {
         didSet { defaults.set(mirrorAxis.rawValue, forKey: "mirrorAxis") }
     }
 
+    /// Warm low-blue luminance filter that reduces 450 nm LED lens flare on Elgato and beamsplitter glass rigs.
+    var elgatoAntiBlueFlareEnabled: Bool {
+        didSet { defaults.set(elgatoAntiBlueFlareEnabled, forKey: "dante.mac.elgatoAntiBlueFlareEnabled") }
+    }
+
+    /// Automatically re-attaches the external prompter panel after DisplayLink USB reconnects or macOS sleep/wake.
+    var elgatoAutoRecoverDisplayLink: Bool {
+        didSet { defaults.set(elgatoAutoRecoverDisplayLink, forKey: "dante.mac.elgatoAutoRecoverDisplayLink") }
+    }
+
+    /// Applies Dante's one-click Elgato Prompter Software Brain configuration:
+    /// horizontal mirror output, warm anti-blue-flare tint, DisplayLink auto-recovery,
+    /// tight eye-line margins, and Smart Follow voice tracking (offline ASR when installed).
+    func applyElgatoPrompterSoftwareBrain(
+        displayID: UInt32,
+        model: ElgatoPrompterHardwareModel = .prompter9Inch,
+        preferOfflineASR: Bool = true
+    ) {
+        let profile = ElgatoPrompterOpticalProfile.recommended(for: model)
+        externalDisplayMode = .mirror
+        mirrorAxis = .horizontal
+        if displayID != 0 {
+            externalScreenID = displayID
+        }
+        elgatoAntiBlueFlareEnabled = profile.antiBlueFlareEnabled
+        elgatoAutoRecoverDisplayLink = profile.autoRecoverDisplayLink
+        readingMarginPercent = ReadingErgonomicsBounds.clampMargin(profile.eyeLineMarginPercent)
+        listeningMode = .wordTracking
+        keepScreenAwake = true
+        if preferOfflineASR && !localModelFilename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            speechEngine = .local
+        }
+    }
+
     var listeningMode: ListeningMode {
         didSet { defaults.set(listeningMode.rawValue, forKey: "listeningMode") }
     }
@@ -767,7 +801,16 @@ class NotchSettings {
     static let calibratedBaselineUpdatedAtKey = "dante.mac.calibratedBaselineUpdatedAt"
 
     var iCloudSyncEnabled: Bool {
-        didSet { defaults.set(iCloudSyncEnabled, forKey: "dante.mac.iCloudSyncEnabled") }
+        didSet {
+            if iCloudSyncEnabled && enterpriseNDALocalOnly {
+                iCloudSyncEnabled = false
+                return
+            }
+            defaults.set(iCloudSyncEnabled, forKey: "dante.mac.iCloudSyncEnabled")
+            if iCloudSyncEnabled && cloudSyncEnabled {
+                cloudSyncEnabled = false
+            }
+        }
     }
 
     var lanScriptSyncEnabled: Bool {
@@ -1263,15 +1306,48 @@ class NotchSettings {
     }
 
     var geminiSettingsSnapshot: GeminiSettingsSnapshot {
-        GeminiSettingsSnapshot(
-            isEnabled: geminiEnabled,
+        let policy = effectiveEnterpriseNDAPolicy
+        let effectiveEnabled = geminiEnabled && !(geminiProviderMode == .hostedProxy && !policy.isHostedAIProxyPermitted)
+        let effectiveAllowMediaUpload = geminiAllowMediaUpload && policy.isCloudAssetUploadPermitted
+        return GeminiSettingsSnapshot(
+            isEnabled: effectiveEnabled,
             providerMode: geminiProviderMode,
             modelTier: geminiModelTier,
             hostedProxyBaseURL: geminiHostedProxyBaseURL,
             allowSearchGrounding: geminiAllowSearchGrounding,
-            allowMediaUpload: geminiAllowMediaUpload,
+            allowMediaUpload: effectiveAllowMediaUpload,
             disclosureAccepted: geminiDisclosureAccepted
         )
+    }
+
+    // MARK: - Optional Dante Cloud Sync & Enterprise NDA Shield (Zero-Cloud-by-Default; Session in Keychain Only)
+
+    var cloudSyncEnabled: Bool {
+        didSet {
+            defaults.set(cloudSyncEnabled, forKey: "dante.mac.cloudSyncEnabled")
+            if cloudSyncEnabled && iCloudSyncEnabled {
+                iCloudSyncEnabled = false
+            }
+        }
+    }
+
+    var enterpriseNDALocalOnly: Bool {
+        didSet {
+            defaults.set(enterpriseNDALocalOnly, forKey: "dante.mac.enterpriseNDALocalOnly")
+            if enterpriseNDALocalOnly && iCloudSyncEnabled {
+                iCloudSyncEnabled = false
+            }
+        }
+    }
+
+    var effectiveEnterpriseNDAPolicy: EnterpriseNDAPolicy {
+        if enterpriseNDALocalOnly {
+            return EnterpriseNDAPolicy.strictNDA(
+                orgName: "Local Studio NDA Shield",
+                policyHash: "local-settings-nda"
+            )
+        }
+        return EnterpriseNDAPolicy.standardDefault
     }
 
     // MARK: - Inline Camera / Continuity Camera Framing Preview (`#56`)
@@ -1459,6 +1535,8 @@ class NotchSettings {
         let savedScreenID = defaults.integer(forKey: "externalScreenID")
         self.externalScreenID = UInt32(max(0, savedScreenID))
         self.mirrorAxis = MirrorAxis(rawValue: defaults.string(forKey: "mirrorAxis") ?? "") ?? .horizontal
+        self.elgatoAntiBlueFlareEnabled = defaults.object(forKey: "dante.mac.elgatoAntiBlueFlareEnabled") as? Bool ?? false
+        self.elgatoAutoRecoverDisplayLink = defaults.object(forKey: "dante.mac.elgatoAutoRecoverDisplayLink") as? Bool ?? true
         self.listeningMode = ListeningMode(rawValue: defaults.string(forKey: "listeningMode") ?? "") ?? .wordTracking
         self.speechEngine = SpeechEngine(rawValue: defaults.string(forKey: "speechEngine") ?? "") ?? .apple
         self.localModelFilename = defaults.string(forKey: "localModelFilename") ?? ""
@@ -1498,7 +1576,10 @@ class NotchSettings {
         )
         self.calibratedBaselineWPM = loadedPacePreference?.baselineWPM
         self.calibratedBaselineUpdatedAt = loadedPacePreference?.updatedAt
-        self.iCloudSyncEnabled = defaults.object(forKey: "dante.mac.iCloudSyncEnabled") as? Bool ?? true
+        let loadedCloudSync = defaults.object(forKey: "dante.mac.cloudSyncEnabled") as? Bool ?? false
+        let loadedEnterpriseNDA = defaults.object(forKey: "dante.mac.enterpriseNDALocalOnly") as? Bool ?? false
+        let rawICloudSync = defaults.object(forKey: "dante.mac.iCloudSyncEnabled") as? Bool ?? true
+        self.iCloudSyncEnabled = (loadedCloudSync || loadedEnterpriseNDA) ? false : rawICloudSync
         self.lanScriptSyncEnabled = defaults.bool(forKey: "dante.mac.lanScriptSyncEnabled")
         self.obsWebSocketEnabled = defaults.bool(forKey: "dante.mac.obsWebSocketEnabled")
         self.obsHost = defaults.string(forKey: "dante.mac.obsHost") ?? "127.0.0.1"
@@ -1634,6 +1715,8 @@ class NotchSettings {
         self.geminiAllowSearchGrounding = defaults.object(forKey: "dante.mac.geminiAllowSearchGrounding") as? Bool ?? false
         self.geminiAllowMediaUpload = defaults.object(forKey: "dante.mac.geminiAllowMediaUpload") as? Bool ?? false
         self.geminiDisclosureAccepted = defaults.object(forKey: "dante.mac.geminiDisclosureAccepted") as? Bool ?? false
+        self.cloudSyncEnabled = defaults.object(forKey: "dante.mac.cloudSyncEnabled") as? Bool ?? false
+        self.enterpriseNDALocalOnly = defaults.object(forKey: "dante.mac.enterpriseNDALocalOnly") as? Bool ?? false
         self.selectedCameraUID = defaults.string(forKey: "dante.mac.selectedCameraUID") ?? ""
         self.framingPreviewShowCrosshair = defaults.object(forKey: "dante.mac.framingPreviewShowCrosshair") as? Bool ?? true
         self.framingPreviewShowRuleOfThirds = defaults.object(forKey: "dante.mac.framingPreviewShowRuleOfThirds") as? Bool ?? true
@@ -1676,6 +1759,8 @@ class NotchSettings {
         externalDisplayMode = .off
         externalScreenID = 0
         mirrorAxis = .horizontal
+        elgatoAntiBlueFlareEnabled = false
+        elgatoAutoRecoverDisplayLink = true
         listeningMode = .wordTracking
         speechEngine = .apple
         localModelFilename = ""
@@ -1701,6 +1786,8 @@ class NotchSettings {
         if calibratedBaselineWPM != nil {
             calibratedBaselineWPM = nil
         }
+        cloudSyncEnabled = false
+        enterpriseNDALocalOnly = false
         iCloudSyncEnabled = true
         lanScriptSyncEnabled = false
         obsWebSocketEnabled = false
@@ -1749,6 +1836,8 @@ class NotchSettings {
         geminiAllowSearchGrounding = false
         geminiAllowMediaUpload = false
         geminiDisclosureAccepted = false
+        cloudSyncEnabled = false
+        enterpriseNDALocalOnly = false
         selectedCameraUID = ""
         framingPreviewShowCrosshair = true
         framingPreviewShowRuleOfThirds = true

@@ -1,0 +1,762 @@
+[
+  {
+    "id": "B04-001",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Deleting the Captions mobile app does not cancel the subscription, leading to unexpected recurring charges.",
+    "user_detail": "Users on Trustpilot report uninstalling the Captions app from their iPhone assuming billing would stop, only to be charged for subsequent renewal cycles because cancellation must be performed separately via Apple App Store, Google Play, or the web billing portal."
+  },
+  {
+    "id": "B04-002",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Lower-tier paid plans still gate core editing and watermark-free export features behind the higher-priced Max plan.",
+    "user_detail": "App Store reviewers complain that after subscribing to a basic tier expecting full editing and export access, using certain AI tools triggers a paywall demanding an upgrade to the Max plan to export without a watermark."
+  },
+  {
+    "id": "B04-003",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Phasing out the $9.99 Pro tier and raising the Max plan from $24.99 to $29.99/month priced out casual creators.",
+    "user_detail": "Reddit users discussing the Mirage/Captions pricing restructuring complain that affordable entry-level tiers were archived while the Max plan rose to $29.99/month and higher Frontier/Scale plans jumped to $69.99–$279.99+/month."
+  },
+  {
+    "id": "B04-004",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "AI credit system burns through monthly allowances on glitched or unusable avatar and lipdub generations with no credit refunds.",
+    "user_detail": "Creators describe the Captions credit model as an 'AI casino,' noting that when an AI Twin, avatar, or Lipdub output produces broken lip-sync or a morphing face, the consumed credits are permanently lost."
+  },
+  {
+    "id": "B04-005",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "Modifying or removing add-on plans silently resets billing cycles and delays monthly credit refreshes.",
+    "user_detail": "Users on Reddit report that adjusting subscription add-ons mid-cycle caused unexpected billing-date resets and delayed the replenishment of their monthly AI generation credits."
+  },
+  {
+    "id": "B04-006",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "Aggressive paywall immediately blocks watermark-free exports after users spend time editing on the free download.",
+    "user_detail": "New users on the Apple App Store express frustration that the app markets itself as a free download but locks basic watermark-free video exports behind a steep weekly or monthly subscription."
+  },
+  {
+    "id": "B04-007",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "Paid subscribers unexpectedly receive watermarks on exports when accidentally toggling a Max-only AI feature.",
+    "user_detail": "Standard-tier subscribers report that accidentally enabling a Max-only AI edit, co-editor, or generated media element stamps a watermark onto their final export without clear upfront warning."
+  },
+  {
+    "id": "B04-008",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "High",
+    "complaint_summary": "AI Eye Contact correction produces an uncanny, dead-eyed stare that viewers immediately recognize as fake.",
+    "user_detail": "Editors on r/editors and r/videography report that frame-by-frame pupil redirection creates an unblinking or 'possessed' gaze while head and blink patterns stay unchanged, triggering strong uncanny valley reactions."
+  },
+  {
+    "id": "B04-009",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "High",
+    "complaint_summary": "AI Eye Contact warps around eyeglasses, rapid head turns, and uneven lighting.",
+    "user_detail": "Users report that when wearing glasses or turning their head quickly while reading notes, the Captions eye-contact model distorts the eye area, introduces blinking anomalies, and leaves obvious digital warping."
+  },
+  {
+    "id": "B04-010",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Eye-contact processing introduces localized pixelation and compression mismatches around the eyes.",
+    "user_detail": "Video editors note that the newly rendered eye region often has a different blur and compression profile than the rest of the face, requiring manual masking in desktop NLEs to hide the seam."
+  },
+  {
+    "id": "B04-011",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Auto-caption transcription accuracy degrades on contextual words and requires tedious manual proofreading.",
+    "user_detail": "Creators complain that automated captions frequently miss proper nouns and contextual phrasing, forcing them to comb through every line manually before publishing."
+  },
+  {
+    "id": "B04-012",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Automated AI editing choices misalign caption timing and video transitions like dissolves.",
+    "user_detail": "G2 reviewers note that Captions' automated edit passes often place dissolves and caption cues slightly off-beat, requiring manual timeline adjustments to look professional."
+  },
+  {
+    "id": "B04-013",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "AI Lipdub and AI Twin exports suffer from audio-visual drift and robotic mouth movements.",
+    "user_detail": "Users testing Lipdub translations and cloned AI twins report that final renders frequently slip out of sync with the audio track or produce unnatural lip shapes that audiences quickly call out."
+  },
+  {
+    "id": "B04-014",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Customer Support & Trust",
+    "severity": "Medium",
+    "complaint_summary": "Partnered AI avatars and human creator models are removed mid-subscription without notice when contracts end.",
+    "user_detail": "Subscribers on Reddit complain that specific AI avatars they built recurring brand content around suddenly disappeared from the app mid-billing cycle due to expired talent contracts."
+  },
+  {
+    "id": "B04-015",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "iOS app crashes repeatedly after updates and when editing longer talking-head videos, losing unsaved edits.",
+    "user_detail": "App Store reviewers report frequent mid-edit crashes and unexpected shutdowns during preview playback, making it difficult to recover clips and forcing creators to restart projects from scratch."
+  },
+  {
+    "id": "B04-016",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "App freezes and stalls indefinitely when rendering heavy AI video adjustments.",
+    "user_detail": "Reviewers on Trustpilot complain that intensive AI renders stall out or freeze the interface, with overly restrictive error handling that forces users to abandon and rebuild the entire project."
+  },
+  {
+    "id": "B04-017",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Web platform lags heavily and freezes on large video files unless refreshed or run in incognito mode.",
+    "user_detail": "Users migrating to the captions.ai web app report sluggish timeline responsiveness, freezing tabs, and failed feature loads immediately after purchasing a subscription."
+  },
+  {
+    "id": "B04-018",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Auto-caption generation breaks completely on Android and web, forcing manual transcription.",
+    "user_detail": "Android and web users report recurring bugs where auto-caption generation fails to trigger or drifts badly out of sync with the audio track, leaving them to type long sections manually."
+  },
+  {
+    "id": "B04-019",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Text elements unexpectedly change color mid-edit and UI panels fail to collapse, interrupting playback.",
+    "user_detail": "Users report frustrating UI bugs where caption text randomly shifts color during editing and uncollapsible toolbars pause video playback unexpectedly."
+  },
+  {
+    "id": "B04-020",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Exported videos suffer from noticeable darkening, color-profile shifts, and compression degradation.",
+    "user_detail": "iOS creators on the App Store and Reddit report that exported clips look noticeably darker or more pixelated than the original footage, especially when handling 4K or HDR iPhone recordings."
+  },
+  {
+    "id": "B04-021",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Projects are stored strictly locally with no cloud sync, causing permanent project loss when switching devices or clearing cache.",
+    "user_detail": "Creators complain that logging out, clearing browser cache, or moving between mobile, desktop, and web wipes or hides local projects and custom caption templates because there is no automatic cloud project sync."
+  },
+  {
+    "id": "B04-022",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Sunsetting the standalone desktop app in favor of the web portal broke custom font uploads and saved styles.",
+    "user_detail": "Desktop users forced onto captions.ai during the Mirage transition report that custom font uploads, saved caption styles, and workspace subscriptions did not carry over cleanly."
+  },
+  {
+    "id": "B04-023",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Android app lags behind iOS in feature parity and automated editing workflows.",
+    "user_detail": "Android creators report missing advanced automated tools and clunkier UI behavior compared to the flagship iOS version despite paying the same subscription prices."
+  },
+  {
+    "id": "B04-024",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Limited brand-kit customization makes it hard to enforce consistent fonts and templates across multi-part series.",
+    "user_detail": "Reviewers on G2 note that maintaining strict brand identity across recurring video series is difficult due to constrained font, styling, and template management options."
+  },
+  {
+    "id": "B04-025",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Privacy & Offline",
+    "severity": "Medium",
+    "complaint_summary": "Cloud-dependent AI processing prevents offline use and forces upload of unreleased raw footage to external servers.",
+    "user_detail": "Privacy-conscious creators on Reddit object to having to upload raw, unreleased talking-head footage to third-party cloud servers just to run captions, eye contact, or voice tools, with no offline fallback."
+  },
+  {
+    "id": "B04-026",
+    "competitor_or_space": "Captions.ai",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Team & Collaboration",
+    "severity": "Medium",
+    "complaint_summary": "Workspace migration between personal and team accounts caused login confusion and missing subscription entitlements.",
+    "user_detail": "During the Mirage/Captions web transition, users reported confusion over whether paid plans applied to personal or team workspaces, resulting in locked features and support tickets."
+  },
+  {
+    "id": "B04-027",
+    "competitor_or_space": "Submagic",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Strict no-refund policy denies reimbursement even for accidental renewals or when site outages prevent cancellation.",
+    "user_detail": "Multiple Trustpilot and Reddit reviewers report being denied refunds after auto-renewals, including cases where website downtime prevented them from logging in to cancel before the billing date."
+  },
+  {
+    "id": "B04-028",
+    "competitor_or_space": "Submagic",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Failed or corrupted video exports still deduct monthly credits without returning usable output.",
+    "user_detail": "Users on r/ContentCreators complain that when a Submagic project freezes, corrupts, or fails to render due to server errors, the consumed monthly credits are not automatically restored."
+  },
+  {
+    "id": "B04-029",
+    "competitor_or_space": "Submagic",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Credit pool depletes much faster than expected because Magic Clips and add-on actions consume heavy credit chunks.",
+    "user_detail": "Reviewers note that beyond baseline upload costs, features like Magic Clips drain up to 8 credits per clip, exhausting monthly allowances far quicker than advertised for active creators."
+  },
+  {
+    "id": "B04-030",
+    "competitor_or_space": "Submagic",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "Free trial credit allocation is too restrictive to properly evaluate the platform before committing to a paid plan.",
+    "user_detail": "Prospective buyers on G2 complain that the one-time trial credit cap barely allows testing a couple of short clips before forcing a monthly subscription."
+  },
+  {
+    "id": "B04-031",
+    "competitor_or_space": "Submagic",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "Strict caps on video length and monthly upload counts make Submagic overpriced for high-volume creators.",
+    "user_detail": "Creators on r/NewTubers argue that Submagic's monthly pricing is poor value compared to CapCut or DaVinci Resolve templates once you hit upload count and duration ceilings."
+  },
+  {
+    "id": "B04-032",
+    "competitor_or_space": "Submagic",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Unexpected multi-day website outages lock creators out of projects during tight publishing deadlines.",
+    "user_detail": "Heavy users on Reddit report instances where the Submagic web app went down unexpectedly without clear status updates, halting content schedules and blocking access to account settings."
+  },
+  {
+    "id": "B04-033",
+    "competitor_or_space": "Submagic",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Exported videos suffer from laggy playback, out-of-sync captions, and pixelated or blurry rendering.",
+    "user_detail": "Users report that even when the browser preview looks fine, final rendered exports frequently exhibit choppy playback, audio-caption drift, or noticeably degraded video sharpness."
+  },
+  {
+    "id": "B04-034",
+    "competitor_or_space": "Submagic",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "iPhone HDR footage exports with a washed-out white filter unless manually converted to SDR beforehand.",
+    "user_detail": "Mobile creators uploading iPhone HDR clips encounter severe color wash-out on export, requiring an extra manual SDR conversion step outside Submagic."
+  },
+  {
+    "id": "B04-035",
+    "competitor_or_space": "Submagic",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Saved caption and title placements unexpectedly shift or un-center upon final export.",
+    "user_detail": "Creators complain that carefully positioned titles and captions drift away from their saved coordinates in the exported file, ruining visual framing for Reels and TikTok."
+  },
+  {
+    "id": "B04-036",
+    "competitor_or_space": "Submagic",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Magic Clips long-to-short repurposing produces incoherent clips that miss narrative context.",
+    "user_detail": "Creators comparing Submagic's Magic Clips against dedicated clippers like OpusClip report that extracted segments often cut mid-thought or lack coherent hooks."
+  },
+  {
+    "id": "B04-037",
+    "competitor_or_space": "Submagic",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Automated silence removal and auto-trimming are imprecise and cut awkwardly into speech.",
+    "user_detail": "G2 reviewers note that Submagic's auto-trimming and silence removal frequently clip breaths or word endings too aggressively, requiring manual cleanup."
+  },
+  {
+    "id": "B04-038",
+    "competitor_or_space": "Submagic",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Auto-transcription cuts off text early and mishears technical terminology.",
+    "user_detail": "Users report that while initial transcription is fast, specialized terms are frequently mangled and the last words of a clip can be truncated prematurely."
+  },
+  {
+    "id": "B04-039",
+    "competitor_or_space": "Submagic",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Caption template styles, fonts, and animation presets are too rigid for brand-focused editors.",
+    "user_detail": "Design-oriented G2 reviewers complain that Submagic's preset library feels constrained compared to desktop NLEs, making videos look overly similar to other creators' templates."
+  },
+  {
+    "id": "B04-040",
+    "competitor_or_space": "Submagic",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Poor mobile browser UX makes on-the-go editing and account management cumbersome on phones and tablets.",
+    "user_detail": "Creators on Reddit point out that Submagic lacks a smooth mobile workflow, with cramped browser controls that make quick caption tweaks or billing changes frustrating on phones."
+  },
+  {
+    "id": "B04-041",
+    "competitor_or_space": "Submagic",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "Customer Support & Trust",
+    "severity": "High",
+    "complaint_summary": "Support chat bots loop users and human responses stall when billing disputes or refund requests are raised.",
+    "user_detail": "Negative Trustpilot and G2 reviewers report slow turnaround times, automated chat-bot runarounds, and abrupt silence from support once a refund or cancellation dispute is mentioned."
+  },
+  {
+    "id": "B04-042",
+    "competitor_or_space": "Submagic",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Browser cache bugs stall video exports and force users to clear cookies and retry renders.",
+    "user_detail": "G2 reviewers note recurring browser-side stalls where export progress bars freeze indefinitely until cookies and cache are cleared."
+  },
+  {
+    "id": "B04-043",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "High",
+    "complaint_summary": "Descript Eye Contact breaks down on medium-wide and wide shots, producing twitchy 'crazy eyes.'",
+    "user_detail": "Users on r/Descript and r/editors report that while Eye Contact works passably on tight close-ups, wider framing or natural head movement causes the pupils to twitch and snap unnaturally."
+  },
+  {
+    "id": "B04-044",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "High",
+    "complaint_summary": "Eyeglass glare and thick frames confuse Descript Eye Contact, warping lenses and misplacing pupils.",
+    "user_detail": "Creators wearing glasses report that reflections on lenses or thick frames cause Descript's gaze-correction model to warp the frames and glitch pupil placement unless lighting is carefully re-angled."
+  },
+  {
+    "id": "B04-045",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Applying Eye Contact degrades video sharpness around the eyes, forcing manual masking in After Effects.",
+    "user_detail": "Professional editors on r/editors complain that Descript's eye-contact pass softens and compresses the eye region, requiring them to mask and keyframe the effect in After Effects to hide quality drops."
+  },
+  {
+    "id": "B04-046",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Descript becomes sluggish and unresponsive during long video renders and heavy AI effect passes.",
+    "user_detail": "Reddit users frequently complain that the Descript app feels heavy and slow on longer talking-head timelines, especially when stacking AI effects like Eye Contact and Studio Sound."
+  },
+  {
+    "id": "B04-047",
+    "competitor_or_space": "Descript",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "AI credit consumption on Eye Contact and generative features forces users to ration basic post-production fixes.",
+    "user_detail": "Users on r/Descript complain that running resource-intensive AI features like Eye Contact burns through monthly AI credits quickly, creating anxiety over re-rendering takes."
+  },
+  {
+    "id": "B04-048",
+    "competitor_or_space": "NVIDIA Broadcast",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "High",
+    "complaint_summary": "NVIDIA Broadcast Eye Contact creates a 'cursed' unblinking stare and jitters when the speaker moves their head.",
+    "user_detail": "Users on r/Twitch and r/technology describe the real-time gaze lock as deeply unnerving, noting that eyes snap back and forth erratically whenever the speaker glances far off-axis."
+  },
+  {
+    "id": "B04-049",
+    "competitor_or_space": "NVIDIA Broadcast",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "High",
+    "complaint_summary": "Artificial eyes accidentally render on top of hands, hair, or eyelids when objects pass near the face.",
+    "user_detail": "Streamers and video creators report jarring visual glitches where NVIDIA Broadcast paints synthetic pupils directly over fingers, glasses frames, or bangs crossing the eye line."
+  },
+  {
+    "id": "B04-050",
+    "competitor_or_space": "NVIDIA Broadcast",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "NVIDIA Broadcast acts as a 'power vampire,' locking GPU clocks at maximum speed even while idle.",
+    "user_detail": "PC creators complain that keeping NVIDIA Broadcast running in the background keeps RTX GPU clocks maxed out and elevates idle temperatures and fan noise."
+  },
+  {
+    "id": "B04-051",
+    "competitor_or_space": "NVIDIA Broadcast",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Conflicts with Windows MPO and Chromium hardware acceleration cause video stuttering and freezing during calls.",
+    "user_detail": "Users report that enabling NVIDIA Broadcast Eye Contact alongside Chrome or streaming software triggers severe frame drops, stuttering, or complete camera freezes."
+  },
+  {
+    "id": "B04-052",
+    "competitor_or_space": "VEED.io",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Pricing page pushes users into upfront annual subscriptions while obscuring flexible monthly testing options.",
+    "user_detail": "Reddit users complain that VEED's checkout flow makes it difficult to select a single-month trial, trapping new users into full annual charges upfront."
+  },
+  {
+    "id": "B04-053",
+    "competitor_or_space": "VEED.io",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Users report continued billing after attempting to cancel and strict refund refusals even when the editor is buggy.",
+    "user_detail": "Dissatisfied customers on Reddit and Trustpilot report obscure cancellation flows, post-cancellation charges, and blanket refund denials once a user has exported or tested any feature."
+  },
+  {
+    "id": "B04-054",
+    "competitor_or_space": "VEED.io",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Customer Support & Trust",
+    "severity": "High",
+    "complaint_summary": "Live chat support traps users in automated bot loops for hours without reaching a human agent.",
+    "user_detail": "Users attempting to resolve billing or export bugs report waiting hours in VEED's live chat only to receive repetitive automated replies."
+  },
+  {
+    "id": "B04-055",
+    "competitor_or_space": "VEED.io",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Browser editor suffers from severe preview stuttering, lag, and UI freezes during multi-track edits.",
+    "user_detail": "Trustpilot reviewers note that VEED's web editor frequently freezes or stutters during playback, making precision caption and trim timing frustrating."
+  },
+  {
+    "id": "B04-056",
+    "competitor_or_space": "VEED.io",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Auto-generated subtitles drift out of sync and advanced AI tools like eye contact and avatars feel glitchy.",
+    "user_detail": "Reviewers praise basic subtitle speed but complain that captions periodically fall out of sync and that heavily marketed AI avatars, B-roll, and eye-contact tools produce low-quality or glitchy results."
+  },
+  {
+    "id": "B04-057",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Free trial converts to paid billing with hard-to-find self-service cancellation buttons.",
+    "user_detail": "Reddit users report signing up for BIGVU's free trial to test the teleprompter and captions, then struggling to locate the cancellation option in web or app settings before being billed."
+  },
+  {
+    "id": "B04-058",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Customer Support & Trust",
+    "severity": "High",
+    "complaint_summary": "Delayed or unanswered billing support emails force users to dispute charges through their credit card issuer.",
+    "user_detail": "Frustrated subscribers on Reddit state that when support emails about unexpected renewals went unanswered, they had to contact their banks to block future BIGVU charges."
+  },
+  {
+    "id": "B04-059",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "Core AI editing and eye-contact features are gated behind expensive higher-tier subscriptions.",
+    "user_detail": "G2 reviewers note that while the basic teleprompter is useful, unlocking advanced AI features, filler-word removal, and full export capabilities requires upgrading to pricey upper tiers."
+  },
+  {
+    "id": "B04-060",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "G2",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Editing suite feels clunky and AI eye-contact correction looks unnatural under uneven lighting.",
+    "user_detail": "Users on G2 and Trustpilot report software clunkiness in BIGVU's post-recording editor and note that its AI Eye Contact correction can look glitchy or uncanny when head movement or lighting varies."
+  },
+  {
+    "id": "B04-061",
+    "competitor_or_space": "OpusClip",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Free trials and short-term plans auto-renew into full subscriptions with no advance reminder emails.",
+    "user_detail": "Users on Trustpilot and Canny complain that OpusClip rolls over trials into recurring monthly or annual charges without prior notification and resists refunding unused periods."
+  },
+  {
+    "id": "B04-062",
+    "competitor_or_space": "OpusClip",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Google SSO vs. email login creates accidental duplicate accounts that double-bill the same user.",
+    "user_detail": "Users on r/opusclip report unknowingly creating a second account via Google sign-in and getting charged for two simultaneous active subscriptions."
+  },
+  {
+    "id": "B04-063",
+    "competitor_or_space": "OpusClip",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Users report continued charges after confirming cancellation and confusing credit-expiration warnings.",
+    "user_detail": "Subscribers on r/opusclip complain of seeing subsequent charges after believing they canceled, alongside opaque credit-vs-minute math that expires unused credits upon cancellation."
+  },
+  {
+    "id": "B04-064",
+    "competitor_or_space": "OpusClip",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Auto-generated clips miss key narrative context and require manual caption timing overrides.",
+    "user_detail": "Creators report that OpusClip's viral-score clipper frequently cuts off punchlines or misaligns auto-caption timing, requiring manual editing before publishing."
+  },
+  {
+    "id": "B04-065",
+    "competitor_or_space": "Kapwing",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Free-tier users spend hours editing only to be hit with a large unavoidable watermark on export.",
+    "user_detail": "Trustpilot reviewers describe Kapwing as a 'money trap' because users can complete an entire edit on the free tier before discovering that watermark-free export requires a paid subscription."
+  },
+  {
+    "id": "B04-066",
+    "competitor_or_space": "Kapwing",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Browser-based editor lags severely and crashes on longer videos, wasting credits on failed renders.",
+    "user_detail": "Users on Trustpilot report that longer timelines overwhelm browser memory, causing sudden crashes and consuming AI/export credits even when the render fails."
+  },
+  {
+    "id": "B04-067",
+    "competitor_or_space": "Kapwing",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Untested UI updates pushed live break active editing workflows right before publishing deadlines.",
+    "user_detail": "Reddit users complain that Kapwing periodically deploys unpolished web updates that render core timeline and caption tools unusable mid-project."
+  },
+  {
+    "id": "B04-068",
+    "competitor_or_space": "Kapwing / Zubtitle",
+    "source_platform": "Trustpilot",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Auto-captions struggle with proper nouns, punctuation, and pacing, with clunky timeline styling.",
+    "user_detail": "Reviewers on Trustpilot note that automated transcriptions in browser caption tools like Kapwing and Zubtitle require extensive manual punctuation and timing fixes."
+  },
+  {
+    "id": "B04-069",
+    "competitor_or_space": "PromptSmart",
+    "source_platform": "AppSumo",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Base or lifetime purchasers discover essential remote-control and cross-device sync features require ongoing subscriptions.",
+    "user_detail": "Reviewers on AppSumo and the App Store complain that core utilities like iCast cross-device script sync and remote control are locked behind recurring subscription tiers."
+  },
+  {
+    "id": "B04-070",
+    "competitor_or_space": "PromptSmart",
+    "source_platform": "AppSumo",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Account synchronization between the desktop web portal and mobile apps breaks after upgrading.",
+    "user_detail": "Users report persistent sync bugs where scripts edited in the web portal fail to appear reliably on iOS or Android devices after upgrading plans."
+  },
+  {
+    "id": "B04-071",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Cloud-based voice tracking introduces noticeable lag between spoken words and script scrolling.",
+    "user_detail": "Creators complain that server-side speech recognition adds hundreds of milliseconds of round-trip latency, forcing them to either race the prompt or pause awkwardly waiting for text to catch up."
+  },
+  {
+    "id": "B04-072",
+    "competitor_or_space": "Speakflow / PromptSmart",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Misheard words or repeated phrases cause voice-activated teleprompters to jump paragraphs ahead or freeze mid-sentence.",
+    "user_detail": "Users on r/ContentCreators and r/VideoProfessionals report that a single misrecognized word, background noise, or ad-libbed remark causes the script to leap forward or lock up, ruining the take."
+  },
+  {
+    "id": "B04-073",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Variable frame-rate recording causes audio drift, making exported teleprompter videos look poorly dubbed.",
+    "user_detail": "App Store reviewers complain that recorded takes suffer from progressive audio-video desynchronization upon export, rendering longer talking-head recordings unusable."
+  },
+  {
+    "id": "B04-074",
+    "competitor_or_space": "AI Teleprompter Apps (General)",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Bluetooth microphones like AirPods interfere with local voice-tracking audio pipelines.",
+    "user_detail": "Video creators on r/VideoProfessionals note that connecting AirPods or Bluetooth mics frequently breaks voice-activated scrolling, forcing them to disconnect wireless audio to keep tracking working."
+  },
+  {
+    "id": "B04-075",
+    "competitor_or_space": "AI Teleprompter Apps (General)",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Poorly positioned phone text overlays force visible eye darting away from the selfie camera lens.",
+    "user_detail": "Creators on Reddit complain that built-in mobile teleprompters often fail to anchor text tightly against the top camera bezel, making it obvious to viewers that the speaker is reading."
+  },
+  {
+    "id": "B04-076",
+    "competitor_or_space": "AI Eye-Contact SaaS (General)",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Post-processing AI eye correction introduces color shifts that require extra color grading to match surrounding clips.",
+    "user_detail": "Editors on r/videography report that running footage through cloud AI eye-contact tools alters color balance and compression enough to require manual re-matching on the main edit timeline."
+  }
+]

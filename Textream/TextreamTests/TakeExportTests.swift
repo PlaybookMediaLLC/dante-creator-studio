@@ -1754,4 +1754,151 @@ final class TakeExportTests: XCTestCase {
         embeddedHistoryHost.layoutSubtreeIfNeeded()
         XCTAssertLessThanOrEqual(embeddedHistoryHost.fittingSize.width, 396)
     }
+
+    func testSMPTE24HourWrappingEDLBoundaryStrictTimecodeParseAndLocaleForwarding() async throws {
+        // 1. NDF formatSMPTE wraps hours modulo 24 cleanly (matching DF and integer FPS formatters).
+        let frames24h30 = 24 * 3600 * 30
+        XCTAssertEqual(
+            NLEMarkerExporter.formatSMPTE(frameNumber: frames24h30, timebase: .fps30),
+            "00:00:00:00"
+        )
+        XCTAssertEqual(
+            NLEMarkerExporter.formatSMPTE(frameNumber: frames24h30 + 30 * 65 + 7, timebase: .fps30),
+            "00:01:05:07"
+        )
+        let frames24h23976 = 24 * 3600 * 24
+        XCTAssertEqual(
+            NLEMarkerExporter.formatSMPTE(frameNumber: frames24h23976 + 24, timebase: .fps23_976),
+            "00:00:01:00"
+        )
+
+        // 2. exportDaVinciEDL stops cleanly at maxEDLInFrame instead of emitting duplicate clamped events.
+        let nearRolloverConfig = try XCTUnwrap(ExportTimecodeConfig.parse(smpte: "23:59:58:00", timebase: .fps30))
+        let lateMarkersRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Midnight Rollover",
+            createdAt: Date(timeIntervalSince1970: 1_760_000_000),
+            durationSeconds: 15.0,
+            targetWPM: 150,
+            wordTimings: [],
+            markers: [
+                TakeMarker(kind: .chapter, timestampSeconds: 0.5, label: "Before Midnight", wordIndex: 0),
+                TakeMarker(kind: .manual, timestampSeconds: 1.5, label: "Still Valid", wordIndex: 1),
+                TakeMarker(kind: .manual, timestampSeconds: 4.0, label: "Past Midnight 1", wordIndex: 2),
+                TakeMarker(kind: .manual, timestampSeconds: 8.0, label: "Past Midnight 2", wordIndex: 3),
+            ]
+        )
+        let edl = NLEMarkerExporter.exportDaVinciEDL(
+            from: lateMarkersRecord,
+            timebase: .fps30,
+            startTimecodeSeconds: nearRolloverConfig.startTimecodeSeconds
+        )
+        XCTAssertTrue(edl.contains("|M:Before Midnight"))
+        XCTAssertTrue(edl.contains("|M:Still Valid"))
+        XCTAssertFalse(edl.contains("|M:Past Midnight 1"), "Markers past 24h maxEDLInFrame must not clamp and duplicate")
+        XCTAssertFalse(edl.contains("|M:Past Midnight 2"))
+
+        // 3. Strict ExportTimecodeConfig.parse: rejects empty subsequences and mixed delimiters.
+        XCTAssertNil(ExportTimecodeConfig.parse(smpte: "01::02:03", timebase: .fps30))
+        XCTAssertNil(ExportTimecodeConfig.parse(smpte: ":01:02:03:04", timebase: .fps30))
+        XCTAssertNil(ExportTimecodeConfig.parse(smpte: "01:02:03:04:", timebase: .fps30))
+        XCTAssertNil(ExportTimecodeConfig.parse(smpte: "01;02:03:04", timebase: .fps30))
+        XCTAssertNil(ExportTimecodeConfig.parse(smpte: "01:02;03:04", timebase: .fps30))
+        XCTAssertNil(ExportTimecodeConfig.parse(smpte: "01:02:03;04", timebase: .fps30))
+        XCTAssertNil(ExportTimecodeConfig.parse(smpte: "01:02:03;04", timebase: .fps23_976))
+        XCTAssertNil(ExportTimecodeConfig.parse(smpte: "01;02:03;04", timebase: .fps29_97DF))
+        XCTAssertNil(ExportTimecodeConfig.parse(smpte: "01;02;03;04", timebase: .fps29_97DF))
+        XCTAssertNil(ExportTimecodeConfig.parse(smpte: "+1:02:03:04", timebase: .fps30))
+        XCTAssertNotNil(ExportTimecodeConfig.parse(smpte: "01:02:03:04", timebase: .fps30))
+        XCTAssertNotNil(ExportTimecodeConfig.parse(smpte: "00:01:00;02", timebase: .fps29_97DF))
+
+        // 4. TakeExportFormat.render forwards record.localeIdentifier for SRT and VTT.
+        let rtlRecord = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Arabic Lesson",
+            createdAt: Date(timeIntervalSince1970: 1_760_000_000),
+            durationSeconds: 3.0,
+            targetWPM: 140,
+            wordTimings: [
+                WordTimingSample(wordIndex: 0, text: "Hello", startSeconds: 0.2, endSeconds: 0.8, passIndex: 0),
+                WordTimingSample(wordIndex: 1, text: "world", startSeconds: 0.8, endSeconds: 1.4, passIndex: 0),
+            ],
+            markers: [],
+            localeIdentifier: "ar-SA"
+        )
+        let renderedVTT = TakeExportFormat.vtt.render(record: rtlRecord, frameRate: 30)
+        XCTAssertTrue(renderedVTT.contains("Language: ar-SA"))
+        XCTAssertTrue(renderedVTT.contains("\u{2068}\u{200F}"))
+        let renderedSRT = TakeExportFormat.srt.render(record: rtlRecord, timecodeConfig: .cinema23_976)
+        XCTAssertTrue(renderedSRT.contains("\u{2068}\u{200F}"))
+        let renderedVTTConfig = TakeExportFormat.vtt.render(record: rtlRecord, timecodeConfig: .cinema23_976)
+        XCTAssertTrue(renderedVTTConfig.contains("Language: ar-SA"))
+
+        // 5. ScriptPublishingBundle.computeRevisionHash covers vttContent, description metadata,
+        //    social hashtags/CTA, and assetLicenseLedger; PublishingBundleStore backs up corrupt JSON.
+        let scriptID = UUID()
+        let baseBundle = ScriptPublishingBundle(
+            scriptID: scriptID,
+            descriptionPack: ScriptDescriptionPack(
+                shortSummary: "Summary A",
+                fullDescription: "Full description body",
+                keyTakeaways: ["Point 1"],
+                hashtags: ["#dante"],
+                pinnedComment: "Comment A",
+                sourceReferences: [
+                    SourceReferenceLink(label: "Docs", urlString: "https://usedante.app", verifiedLocal: true, rationale: "Cited")
+                ]
+            ),
+            captionPacks: [
+                LocalizedCaptionPack(
+                    localeIdentifier: "en-US",
+                    displayLanguage: "English",
+                    cueCount: 1,
+                    srtContent: "1\n00:00:00,000 --> 00:00:01,000\nHi\n",
+                    vttContent: "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHi\n"
+                )
+            ],
+            socialCaptions: [
+                SocialPostCaption(platform: .linkedIn, caption: "Ship fast", hashtags: ["#video"], callToAction: "Watch now")
+            ],
+            assetLicenseLedger: [
+                MediaAssetLicenseEntry(assetName: "Track 1", kind: .music, licenseStatus: .licensedOwned, sourceProvider: "Epidemic")
+            ]
+        )
+        let baseHash = baseBundle.computeRevisionHash(scriptText: "Hello", winningTitle: "Title")
+
+        var vttChanged = baseBundle
+        vttChanged.captionPacks[0].vttContent += "NOTE v2\n"
+        XCTAssertNotEqual(vttChanged.computeRevisionHash(scriptText: "Hello", winningTitle: "Title"), baseHash)
+
+        var descChanged = baseBundle
+        descChanged.descriptionPack?.pinnedComment = "Comment B"
+        XCTAssertNotEqual(descChanged.computeRevisionHash(scriptText: "Hello", winningTitle: "Title"), baseHash)
+
+        var socialChanged = baseBundle
+        socialChanged.socialCaptions[0].callToAction = "Subscribe today"
+        XCTAssertNotEqual(socialChanged.computeRevisionHash(scriptText: "Hello", winningTitle: "Title"), baseHash)
+
+        var ledgerChanged = baseBundle
+        ledgerChanged.assetLicenseLedger[0].licenseStatus = .unknownUnverified
+        XCTAssertNotEqual(ledgerChanged.computeRevisionHash(scriptText: "Hello", winningTitle: "Title"), baseHash)
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DanteCorruptBundleTest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let bundleStore = PublishingBundleStore(directoryURL: tempDir)
+        let corruptURL = bundleStore.fileURL(for: scriptID)
+        let corruptRaw = Data("{ broken json payload".utf8)
+        try corruptRaw.write(to: corruptURL)
+
+        let loaded = await bundleStore.load(scriptID: scriptID, forceDiskRead: true)
+        XCTAssertEqual(loaded.scriptID, scriptID)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: corruptURL.path), "Corrupt file must be moved aside into a backup")
+        let files = try FileManager.default.contentsOfDirectory(atPath: tempDir.path)
+        let backupName = try XCTUnwrap(files.first(where: { $0.contains(".corrupt-") && $0.hasSuffix(".json") }))
+        let backupData = try Data(contentsOf: tempDir.appendingPathComponent(backupName))
+        XCTAssertEqual(backupData, corruptRaw)
+    }
 }

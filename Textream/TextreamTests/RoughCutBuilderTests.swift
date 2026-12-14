@@ -1162,6 +1162,53 @@ final class RoughCutBuilderTests: XCTestCase {
         }
     }
 
+    func testRoughCutEDL24HourRolloverMaintainsExactSourceRecordDurationParity() throws {
+        // Silence cuts shift sourceStart ahead of recordStart; near 23:59:50 start timecode,
+        // quantize() must cap frames using `maxFramesBelow24Hours - startFrames` so srcOut - srcIn == recOut - recIn.
+        let record = TakeTranscriptRecord(
+            id: UUID(),
+            scriptTitle: "Midnight Rough Cut",
+            createdAt: Date(timeIntervalSince1970: 1_760_002_000),
+            durationSeconds: 20.0,
+            targetWPM: 150,
+            wordTimings: [
+                WordTimingSample(wordIndex: 0, text: "First", startSeconds: 2.0, endSeconds: 4.0, passIndex: 0),
+                // 3.0s silence cut
+                WordTimingSample(wordIndex: 1, text: "Second", startSeconds: 7.0, endSeconds: 12.0, passIndex: 0),
+                // 3.0s silence cut -> clip 3 crosses 24h boundary when startTC is 23:59:50:00
+                WordTimingSample(wordIndex: 2, text: "Third", startSeconds: 15.0, endSeconds: 19.0, passIndex: 0),
+            ],
+            markers: []
+        )
+
+        for (tb, startSMPTE) in [(VideoTimebase.fps30, "23:59:50:00"), (VideoTimebase.fps29_97DF, "23:59:50;00")] {
+            let startConfig = try XCTUnwrap(ExportTimecodeConfig.parse(smpte: startSMPTE, timebase: tb))
+            let edl = RoughCutBuilder.exportEDL(
+                from: record,
+                options: .default,
+                timebase: tb,
+                startTimecodeSeconds: startConfig.startTimecodeSeconds
+            )
+            let events = parseEDLEvents(edl)
+            XCTAssertFalse(events.isEmpty, "Expected clips before 24h boundary at \(tb)")
+            var expectedRecFrame = Int(startConfig.startFrameOffset)
+            for event in events {
+                let srcIn = try XCTUnwrap(Self.parseSMPTE(event.srcIn, timebase: tb))
+                let srcOut = try XCTUnwrap(Self.parseSMPTE(event.srcOut, timebase: tb))
+                let recIn = try XCTUnwrap(Self.parseSMPTE(event.recIn, timebase: tb))
+                let recOut = try XCTUnwrap(Self.parseSMPTE(event.recOut, timebase: tb))
+                XCTAssertEqual(recIn, expectedRecFrame, "Contiguous record-in broken near 24h rollover at \(tb)")
+                XCTAssertGreaterThan(srcOut, srcIn)
+                XCTAssertEqual(
+                    srcOut - srcIn,
+                    recOut - recIn,
+                    "24h rollover EDL clip violated srcOut - srcIn == recOut - recIn at \(tb): \(event)"
+                )
+                expectedRecFrame = recOut
+            }
+        }
+    }
+
     // MARK: - Test Fixtures & Independent Non-Tautological Validators
 
     private func makeHybridTestRecord() -> TakeTranscriptRecord {

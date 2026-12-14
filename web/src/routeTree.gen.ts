@@ -10,7 +10,9 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as AppRouteImport } from './routes/app'
 import { Route as AppcastDotxmlRouteImport } from './routes/appcast[.]xml'
+import { Route as AppsRouteImport } from './routes/apps'
 import { Route as ChangelogRouteImport } from './routes/changelog'
 import { Route as IosRouteImport } from './routes/ios'
 import { Route as LlmsDottxtRouteImport } from './routes/llms[.]txt'
@@ -20,20 +22,44 @@ import { Route as RobotsDottxtRouteImport } from './routes/robots[.]txt'
 import { Route as SitemapDotxmlRouteImport } from './routes/sitemap[.]xml'
 import { Route as SupportRouteImport } from './routes/support'
 import { Route as SupportDothtmlRouteImport } from './routes/support[.]html'
+import { Route as AppIndexRouteImport } from './routes/app.index'
+import { Route as AppBillingRouteImport } from './routes/app.billing'
+import { Route as AppOrgRouteImport } from './routes/app.org'
+import { Route as AppResetPasswordRouteImport } from './routes/app.reset-password'
+import { Route as AppSecurityRouteImport } from './routes/app.security'
+import { Route as AppStudioRouteImport } from './routes/app.studio'
+import { Route as AppsSplatRouteImport } from './routes/apps.$'
 import { Route as CompareSplatRouteImport } from './routes/compare/$'
+import { Route as DirectorRoomIdRouteImport } from './routes/director.$roomId'
 import { Route as DocsIndexRouteImport } from './routes/docs/index'
+import { Route as HandoffTokenRouteImport } from './routes/handoff.$token'
+import { Route as ReviewTokenRouteImport } from './routes/review.$token'
+import { Route as ApiAuthSplatRouteImport } from './routes/api.auth.$'
+import { Route as ApiV1SplatRouteImport } from './routes/api.v1.$'
 import { Route as ApiV1AiGenerateRouteImport } from './routes/api.v1.ai.generate'
 import { Route as ApiV1AiImageRouteImport } from './routes/api.v1.ai.image'
 import { Route as ApiV1AiStatusRouteImport } from './routes/api.v1.ai.status'
+import { Route as ApiV1DirectorRoomIdRouteImport } from './routes/api.v1.director.$roomId'
+import { Route as ApiV1ReviewsTokenRouteImport } from './routes/api.v1.reviews.$token'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AppRoute = AppRouteImport.update({
+  id: '/app',
+  path: '/app',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AppcastDotxmlRoute = AppcastDotxmlRouteImport.update({
   id: '/appcast.xml',
   path: '/appcast.xml',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AppsRoute = AppsRouteImport.update({
+  id: '/apps',
+  path: '/apps',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ChangelogRoute = ChangelogRouteImport.update({
@@ -81,14 +107,74 @@ const SupportDothtmlRoute = SupportDothtmlRouteImport.update({
   path: '/support.html',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AppIndexRoute = AppIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppBillingRoute = AppBillingRouteImport.update({
+  id: '/billing',
+  path: '/billing',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppOrgRoute = AppOrgRouteImport.update({
+  id: '/org',
+  path: '/org',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppResetPasswordRoute = AppResetPasswordRouteImport.update({
+  id: '/reset-password',
+  path: '/reset-password',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppSecurityRoute = AppSecurityRouteImport.update({
+  id: '/security',
+  path: '/security',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppStudioRoute = AppStudioRouteImport.update({
+  id: '/studio',
+  path: '/studio',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppsSplatRoute = AppsSplatRouteImport.update({
+  id: '/$',
+  path: '/$',
+  getParentRoute: () => AppsRoute,
+} as any)
 const CompareSplatRoute = CompareSplatRouteImport.update({
   id: '/compare/$',
   path: '/compare/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DirectorRoomIdRoute = DirectorRoomIdRouteImport.update({
+  id: '/director/$roomId',
+  path: '/director/$roomId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DocsIndexRoute = DocsIndexRouteImport.update({
   id: '/docs/',
   path: '/docs/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const HandoffTokenRoute = HandoffTokenRouteImport.update({
+  id: '/handoff/$token',
+  path: '/handoff/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ReviewTokenRoute = ReviewTokenRouteImport.update({
+  id: '/review/$token',
+  path: '/review/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
+  id: '/api/auth/$',
+  path: '/api/auth/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiV1SplatRoute = ApiV1SplatRouteImport.update({
+  id: '/api/v1/$',
+  path: '/api/v1/$',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiV1AiGenerateRoute = ApiV1AiGenerateRouteImport.update({
@@ -106,10 +192,22 @@ const ApiV1AiStatusRoute = ApiV1AiStatusRouteImport.update({
   path: '/api/v1/ai/status',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiV1DirectorRoomIdRoute = ApiV1DirectorRoomIdRouteImport.update({
+  id: '/api/v1/director/$roomId',
+  path: '/api/v1/director/$roomId',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiV1ReviewsTokenRoute = ApiV1ReviewsTokenRouteImport.update({
+  id: '/api/v1/reviews/$token',
+  path: '/api/v1/reviews/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/app': typeof AppRouteWithChildren
   '/appcast.xml': typeof AppcastDotxmlRoute
+  '/apps': typeof AppsRouteWithChildren
   '/changelog': typeof ChangelogRoute
   '/ios': typeof IosRoute
   '/llms.txt': typeof LlmsDottxtRoute
@@ -119,15 +217,30 @@ export interface FileRoutesByFullPath {
   '/sitemap.xml': typeof SitemapDotxmlRoute
   '/support': typeof SupportRoute
   '/support.html': typeof SupportDothtmlRoute
+  '/app/billing': typeof AppBillingRoute
+  '/app/org': typeof AppOrgRoute
+  '/app/reset-password': typeof AppResetPasswordRoute
+  '/app/security': typeof AppSecurityRoute
+  '/app/studio': typeof AppStudioRoute
+  '/apps/$': typeof AppsSplatRoute
   '/compare/$': typeof CompareSplatRoute
+  '/director/$roomId': typeof DirectorRoomIdRoute
+  '/handoff/$token': typeof HandoffTokenRoute
+  '/review/$token': typeof ReviewTokenRoute
+  '/app/': typeof AppIndexRoute
   '/docs/': typeof DocsIndexRoute
+  '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/v1/$': typeof ApiV1SplatRoute
   '/api/v1/ai/generate': typeof ApiV1AiGenerateRoute
   '/api/v1/ai/image': typeof ApiV1AiImageRoute
   '/api/v1/ai/status': typeof ApiV1AiStatusRoute
+  '/api/v1/director/$roomId': typeof ApiV1DirectorRoomIdRoute
+  '/api/v1/reviews/$token': typeof ApiV1ReviewsTokenRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/appcast.xml': typeof AppcastDotxmlRoute
+  '/apps': typeof AppsRouteWithChildren
   '/changelog': typeof ChangelogRoute
   '/ios': typeof IosRoute
   '/llms.txt': typeof LlmsDottxtRoute
@@ -137,16 +250,32 @@ export interface FileRoutesByTo {
   '/sitemap.xml': typeof SitemapDotxmlRoute
   '/support': typeof SupportRoute
   '/support.html': typeof SupportDothtmlRoute
+  '/app/billing': typeof AppBillingRoute
+  '/app/org': typeof AppOrgRoute
+  '/app/reset-password': typeof AppResetPasswordRoute
+  '/app/security': typeof AppSecurityRoute
+  '/app/studio': typeof AppStudioRoute
+  '/apps/$': typeof AppsSplatRoute
   '/compare/$': typeof CompareSplatRoute
+  '/director/$roomId': typeof DirectorRoomIdRoute
+  '/handoff/$token': typeof HandoffTokenRoute
+  '/review/$token': typeof ReviewTokenRoute
+  '/app': typeof AppIndexRoute
   '/docs': typeof DocsIndexRoute
+  '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/v1/$': typeof ApiV1SplatRoute
   '/api/v1/ai/generate': typeof ApiV1AiGenerateRoute
   '/api/v1/ai/image': typeof ApiV1AiImageRoute
   '/api/v1/ai/status': typeof ApiV1AiStatusRoute
+  '/api/v1/director/$roomId': typeof ApiV1DirectorRoomIdRoute
+  '/api/v1/reviews/$token': typeof ApiV1ReviewsTokenRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/app': typeof AppRouteWithChildren
   '/appcast.xml': typeof AppcastDotxmlRoute
+  '/apps': typeof AppsRouteWithChildren
   '/changelog': typeof ChangelogRoute
   '/ios': typeof IosRoute
   '/llms.txt': typeof LlmsDottxtRoute
@@ -156,17 +285,33 @@ export interface FileRoutesById {
   '/sitemap.xml': typeof SitemapDotxmlRoute
   '/support': typeof SupportRoute
   '/support.html': typeof SupportDothtmlRoute
+  '/app/billing': typeof AppBillingRoute
+  '/app/org': typeof AppOrgRoute
+  '/app/reset-password': typeof AppResetPasswordRoute
+  '/app/security': typeof AppSecurityRoute
+  '/app/studio': typeof AppStudioRoute
+  '/apps/$': typeof AppsSplatRoute
   '/compare/$': typeof CompareSplatRoute
+  '/director/$roomId': typeof DirectorRoomIdRoute
+  '/handoff/$token': typeof HandoffTokenRoute
+  '/review/$token': typeof ReviewTokenRoute
+  '/app/': typeof AppIndexRoute
   '/docs/': typeof DocsIndexRoute
+  '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/v1/$': typeof ApiV1SplatRoute
   '/api/v1/ai/generate': typeof ApiV1AiGenerateRoute
   '/api/v1/ai/image': typeof ApiV1AiImageRoute
   '/api/v1/ai/status': typeof ApiV1AiStatusRoute
+  '/api/v1/director/$roomId': typeof ApiV1DirectorRoomIdRoute
+  '/api/v1/reviews/$token': typeof ApiV1ReviewsTokenRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/app'
     | '/appcast.xml'
+    | '/apps'
     | '/changelog'
     | '/ios'
     | '/llms.txt'
@@ -176,15 +321,30 @@ export interface FileRouteTypes {
     | '/sitemap.xml'
     | '/support'
     | '/support.html'
+    | '/app/billing'
+    | '/app/org'
+    | '/app/reset-password'
+    | '/app/security'
+    | '/app/studio'
+    | '/apps/$'
     | '/compare/$'
+    | '/director/$roomId'
+    | '/handoff/$token'
+    | '/review/$token'
+    | '/app/'
     | '/docs/'
+    | '/api/auth/$'
+    | '/api/v1/$'
     | '/api/v1/ai/generate'
     | '/api/v1/ai/image'
     | '/api/v1/ai/status'
+    | '/api/v1/director/$roomId'
+    | '/api/v1/reviews/$token'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/appcast.xml'
+    | '/apps'
     | '/changelog'
     | '/ios'
     | '/llms.txt'
@@ -194,15 +354,31 @@ export interface FileRouteTypes {
     | '/sitemap.xml'
     | '/support'
     | '/support.html'
+    | '/app/billing'
+    | '/app/org'
+    | '/app/reset-password'
+    | '/app/security'
+    | '/app/studio'
+    | '/apps/$'
     | '/compare/$'
+    | '/director/$roomId'
+    | '/handoff/$token'
+    | '/review/$token'
+    | '/app'
     | '/docs'
+    | '/api/auth/$'
+    | '/api/v1/$'
     | '/api/v1/ai/generate'
     | '/api/v1/ai/image'
     | '/api/v1/ai/status'
+    | '/api/v1/director/$roomId'
+    | '/api/v1/reviews/$token'
   id:
     | '__root__'
     | '/'
+    | '/app'
     | '/appcast.xml'
+    | '/apps'
     | '/changelog'
     | '/ios'
     | '/llms.txt'
@@ -212,16 +388,32 @@ export interface FileRouteTypes {
     | '/sitemap.xml'
     | '/support'
     | '/support.html'
+    | '/app/billing'
+    | '/app/org'
+    | '/app/reset-password'
+    | '/app/security'
+    | '/app/studio'
+    | '/apps/$'
     | '/compare/$'
+    | '/director/$roomId'
+    | '/handoff/$token'
+    | '/review/$token'
+    | '/app/'
     | '/docs/'
+    | '/api/auth/$'
+    | '/api/v1/$'
     | '/api/v1/ai/generate'
     | '/api/v1/ai/image'
     | '/api/v1/ai/status'
+    | '/api/v1/director/$roomId'
+    | '/api/v1/reviews/$token'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  AppRoute: typeof AppRouteWithChildren
   AppcastDotxmlRoute: typeof AppcastDotxmlRoute
+  AppsRoute: typeof AppsRouteWithChildren
   ChangelogRoute: typeof ChangelogRoute
   IosRoute: typeof IosRoute
   LlmsDottxtRoute: typeof LlmsDottxtRoute
@@ -232,10 +424,17 @@ export interface RootRouteChildren {
   SupportRoute: typeof SupportRoute
   SupportDothtmlRoute: typeof SupportDothtmlRoute
   CompareSplatRoute: typeof CompareSplatRoute
+  DirectorRoomIdRoute: typeof DirectorRoomIdRoute
+  HandoffTokenRoute: typeof HandoffTokenRoute
+  ReviewTokenRoute: typeof ReviewTokenRoute
   DocsIndexRoute: typeof DocsIndexRoute
+  ApiAuthSplatRoute: typeof ApiAuthSplatRoute
+  ApiV1SplatRoute: typeof ApiV1SplatRoute
   ApiV1AiGenerateRoute: typeof ApiV1AiGenerateRoute
   ApiV1AiImageRoute: typeof ApiV1AiImageRoute
   ApiV1AiStatusRoute: typeof ApiV1AiStatusRoute
+  ApiV1DirectorRoomIdRoute: typeof ApiV1DirectorRoomIdRoute
+  ApiV1ReviewsTokenRoute: typeof ApiV1ReviewsTokenRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -247,11 +446,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/app': {
+      id: '/app'
+      path: '/app'
+      fullPath: '/app'
+      preLoaderRoute: typeof AppRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/appcast.xml': {
       id: '/appcast.xml'
       path: '/appcast.xml'
       fullPath: '/appcast.xml'
       preLoaderRoute: typeof AppcastDotxmlRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/apps': {
+      id: '/apps'
+      path: '/apps'
+      fullPath: '/apps'
+      preLoaderRoute: typeof AppsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/changelog': {
@@ -317,6 +530,55 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SupportDothtmlRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/app/': {
+      id: '/app/'
+      path: '/'
+      fullPath: '/app/'
+      preLoaderRoute: typeof AppIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app/billing': {
+      id: '/app/billing'
+      path: '/billing'
+      fullPath: '/app/billing'
+      preLoaderRoute: typeof AppBillingRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app/org': {
+      id: '/app/org'
+      path: '/org'
+      fullPath: '/app/org'
+      preLoaderRoute: typeof AppOrgRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app/reset-password': {
+      id: '/app/reset-password'
+      path: '/reset-password'
+      fullPath: '/app/reset-password'
+      preLoaderRoute: typeof AppResetPasswordRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app/security': {
+      id: '/app/security'
+      path: '/security'
+      fullPath: '/app/security'
+      preLoaderRoute: typeof AppSecurityRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app/studio': {
+      id: '/app/studio'
+      path: '/studio'
+      fullPath: '/app/studio'
+      preLoaderRoute: typeof AppStudioRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/apps/$': {
+      id: '/apps/$'
+      path: '/$'
+      fullPath: '/apps/$'
+      preLoaderRoute: typeof AppsSplatRouteImport
+      parentRoute: typeof AppsRoute
+    }
     '/compare/$': {
       id: '/compare/$'
       path: '/compare/$'
@@ -324,11 +586,46 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof CompareSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/director/$roomId': {
+      id: '/director/$roomId'
+      path: '/director/$roomId'
+      fullPath: '/director/$roomId'
+      preLoaderRoute: typeof DirectorRoomIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/docs/': {
       id: '/docs/'
       path: '/docs'
       fullPath: '/docs/'
       preLoaderRoute: typeof DocsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/handoff/$token': {
+      id: '/handoff/$token'
+      path: '/handoff/$token'
+      fullPath: '/handoff/$token'
+      preLoaderRoute: typeof HandoffTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/review/$token': {
+      id: '/review/$token'
+      path: '/review/$token'
+      fullPath: '/review/$token'
+      preLoaderRoute: typeof ReviewTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/auth/$': {
+      id: '/api/auth/$'
+      path: '/api/auth/$'
+      fullPath: '/api/auth/$'
+      preLoaderRoute: typeof ApiAuthSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/v1/$': {
+      id: '/api/v1/$'
+      path: '/api/v1/$'
+      fullPath: '/api/v1/$'
+      preLoaderRoute: typeof ApiV1SplatRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/v1/ai/generate': {
@@ -352,12 +649,58 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiV1AiStatusRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/v1/director/$roomId': {
+      id: '/api/v1/director/$roomId'
+      path: '/api/v1/director/$roomId'
+      fullPath: '/api/v1/director/$roomId'
+      preLoaderRoute: typeof ApiV1DirectorRoomIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/v1/reviews/$token': {
+      id: '/api/v1/reviews/$token'
+      path: '/api/v1/reviews/$token'
+      fullPath: '/api/v1/reviews/$token'
+      preLoaderRoute: typeof ApiV1ReviewsTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
+interface AppRouteChildren {
+  AppBillingRoute: typeof AppBillingRoute
+  AppOrgRoute: typeof AppOrgRoute
+  AppResetPasswordRoute: typeof AppResetPasswordRoute
+  AppSecurityRoute: typeof AppSecurityRoute
+  AppStudioRoute: typeof AppStudioRoute
+  AppIndexRoute: typeof AppIndexRoute
+}
+
+const AppRouteChildren: AppRouteChildren = {
+  AppBillingRoute: AppBillingRoute,
+  AppOrgRoute: AppOrgRoute,
+  AppResetPasswordRoute: AppResetPasswordRoute,
+  AppSecurityRoute: AppSecurityRoute,
+  AppStudioRoute: AppStudioRoute,
+  AppIndexRoute: AppIndexRoute,
+}
+
+const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
+
+interface AppsRouteChildren {
+  AppsSplatRoute: typeof AppsSplatRoute
+}
+
+const AppsRouteChildren: AppsRouteChildren = {
+  AppsSplatRoute: AppsSplatRoute,
+}
+
+const AppsRouteWithChildren = AppsRoute._addFileChildren(AppsRouteChildren)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  AppRoute: AppRouteWithChildren,
   AppcastDotxmlRoute: AppcastDotxmlRoute,
+  AppsRoute: AppsRouteWithChildren,
   ChangelogRoute: ChangelogRoute,
   IosRoute: IosRoute,
   LlmsDottxtRoute: LlmsDottxtRoute,
@@ -368,10 +711,17 @@ const rootRouteChildren: RootRouteChildren = {
   SupportRoute: SupportRoute,
   SupportDothtmlRoute: SupportDothtmlRoute,
   CompareSplatRoute: CompareSplatRoute,
+  DirectorRoomIdRoute: DirectorRoomIdRoute,
+  HandoffTokenRoute: HandoffTokenRoute,
+  ReviewTokenRoute: ReviewTokenRoute,
   DocsIndexRoute: DocsIndexRoute,
+  ApiAuthSplatRoute: ApiAuthSplatRoute,
+  ApiV1SplatRoute: ApiV1SplatRoute,
   ApiV1AiGenerateRoute: ApiV1AiGenerateRoute,
   ApiV1AiImageRoute: ApiV1AiImageRoute,
   ApiV1AiStatusRoute: ApiV1AiStatusRoute,
+  ApiV1DirectorRoomIdRoute: ApiV1DirectorRoomIdRoute,
+  ApiV1ReviewsTokenRoute: ApiV1ReviewsTokenRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

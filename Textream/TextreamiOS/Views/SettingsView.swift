@@ -1,6 +1,9 @@
 import Foundation
 import Speech
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 nonisolated enum IOSSettingsGroup: String, CaseIterable, Identifiable, Sendable {
     case general
@@ -26,7 +29,7 @@ nonisolated enum IOSSettingsGroup: String, CaseIterable, Identifiable, Sendable 
         case .general:           return "Appearance, import, rough-cut export, about"
         case .prompter:          return "Display, ergonomics, mirror, Smart Text Fit, font"
         case .voice:             return "Smart Follow language, pace, speakability, voices"
-        case .connections:       return "iCloud sync, Wi-Fi sync, iOS Studio Remote, Gemini AI"
+        case .connections:       return "iCloud sync, Wi-Fi sync, iOS Studio Remote, Dante Cloud, Gemini AI"
         case .shortcutsHardware: return "Camera rig, resolution, framing guides, overlay"
         }
     }
@@ -50,7 +53,7 @@ nonisolated enum IOSSettingsGroup: String, CaseIterable, Identifiable, Sendable 
         case .voice:
             return ["voice", "pace", "wpm", "calibrate", "speakability", "breath", "pronunciation", "phonetic", "speech", "language", "smart follow", "synthesis", "kokoro", "voiceover"]
         case .connections:
-            return ["connections", "icloud", "sync", "wifi", "lan", "bonjour", "studio remote", "mac", "pair", "gemini", "ai", "google", "api key", "byok", "keychain", "proxy", "hosted", "thumbnail", "nano banana"]
+            return ["connections", "icloud", "sync", "wifi", "lan", "bonjour", "studio remote", "mac", "pair", "dante cloud", "device code", "sign in", "nda", "enterprise", "gemini", "ai", "google", "api key", "byok", "keychain", "proxy", "hosted", "thumbnail", "nano banana"]
         case .shortcutsHardware:
             return ["shortcuts", "hardware", "camera", "resolution", "frame rate", "fps", "safe zone", "rule of thirds", "audio", "microphone", "overlay", "opacity", "rig"]
         }
@@ -229,6 +232,7 @@ struct SettingsView: View {
     @ViewBuilder
     private var connectionsSections: some View {
         scriptSyncSection
+        DanteCloudSettingsSectionIOS(model: model)
         GeminiSettingsSectionIOS(model: model)
     }
 
@@ -1211,5 +1215,338 @@ private struct ColorPresetPicker: View {
             }
         }
         .padding(.vertical, 2)
+    }
+}
+
+// MARK: - Dante Cloud Section (iOS Settings → Connections)
+
+struct DanteCloudSettingsSectionIOS: View {
+    @Environment(\.openURL) private var openURL
+    @Bindable var model: AppModel
+    let tokenStore: any DanteCloudTokenStoring
+
+    private static let fallbackApprovalURLString = "https://creators.usedante.app/app/security#device-auth"
+
+    @State private var deviceClient: BetterAuthDeviceClient
+    @State private var activeAttemptID: UUID?
+    @State private var storedSession: DanteCloudAuthSession?
+    @State private var activeUserCode: String?
+    @State private var activeApprovalURL: URL?
+    @State private var isRequestingCode = false
+    @State private var isPollingApproval = false
+    @State private var copiedCode = false
+    @State private var statusMessage: String?
+    @State private var errorMessage: String?
+    @State private var authTask: Task<Void, Never>?
+    @State private var resetTask: Task<Void, Never>?
+
+    init(
+        model: AppModel,
+        tokenStore: any DanteCloudTokenStoring = DanteCloudKeychainStore.shared,
+        deviceClient: BetterAuthDeviceClient = BetterAuthDeviceClient()
+    ) {
+        self.model = model
+        self.tokenStore = tokenStore
+        _deviceClient = State(initialValue: deviceClient)
+    }
+
+    var body: some View {
+        let ndaPolicy = model.effectiveEnterpriseNDAPolicy
+
+        Section {
+            if let session = storedSession {
+                LabeledContent("Account") {
+                    Text(session.userEmail ?? "Signed In")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                LabeledContent("Status") {
+                    let needsReauth = session.isExpired() && !session.canRefresh()
+                    Label(
+                        needsReauth ? "Session Expired" : "Signed In",
+                        systemImage: needsReauth ? "exclamationmark.circle.fill" : "checkmark.shield.fill"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(needsReauth ? .orange : .green)
+                }
+
+                Button(role: .destructive) {
+                    signOut()
+                } label: {
+                    Label("Sign Out of Dante Cloud", systemImage: "rectangle.portrait.and.arrow.right")
+                }
+                .accessibilityIdentifier("iosSettingsDanteCloudSignOutButton")
+            } else {
+                LabeledContent("Status") {
+                    Text(isPollingApproval ? "Awaiting Approval" : "Signed Out")
+                        .font(.caption)
+                        .foregroundStyle(isPollingApproval ? .orange : .secondary)
+                }
+
+                if let userCode = activeUserCode {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text(userCode)
+                                .font(.title3.weight(.semibold).monospaced())
+                            Spacer()
+                            Button {
+                                #if canImport(UIKit)
+                                UIPasteboard.general.setItems(
+                                    [[UIPasteboard.typeAutomatic: userCode]],
+                                    options: [
+                                        .localOnly: true,
+                                        .expirationDate: Date().addingTimeInterval(300)
+                                    ]
+                                )
+                                #endif
+                                copiedCode = true
+                            } label: {
+                                Label(copiedCode ? "Copied" : "Copy", systemImage: copiedCode ? "checkmark" : "doc.on.doc")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+
+                        HStack(spacing: 8) {
+                            Button {
+                                openApprovalPage()
+                            } label: {
+                                Label("Open Approval Page", systemImage: "safari")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+
+                            Button("Cancel", role: .cancel) {
+                                cancelDeviceAuthorization()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                } else {
+                    Button {
+                        beginDeviceCodeSignIn()
+                    } label: {
+                        HStack {
+                            if isRequestingCode {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: "key.horizontal")
+                            }
+                            Text(isRequestingCode ? "Requesting Device Code…" : "Sign in with 6-Character Device Code")
+                        }
+                    }
+                    .disabled(isRequestingCode)
+                    .accessibilityIdentifier("iosSettingsDanteCloudSignInButton")
+                }
+            }
+
+            Toggle("Cloud Script Sync (Opt-In)", isOn: $model.cloudSyncEnabled)
+                .tint(Color.accentColor)
+                .accessibilityIdentifier("iosSettingsDanteCloudSyncToggle")
+
+            Toggle("Enforce Local-Only Media (Enterprise NDA)", isOn: $model.enterpriseNDALocalOnly)
+                .tint(Color.accentColor)
+                .accessibilityIdentifier("iosSettingsEnterpriseNDAToggle")
+
+            LabeledContent("Enterprise NDA") {
+                Label(
+                    ndaPolicy.shieldStatusLabel,
+                    systemImage: ndaPolicy.localOnlyNDAMode ? "lock.shield.fill" : "shield"
+                )
+                .font(.caption)
+                .foregroundStyle(ndaPolicy.localOnlyNDAMode ? .green : .secondary)
+                .lineLimit(2)
+                .multilineTextAlignment(.trailing)
+            }
+            .accessibilityIdentifier("iosSettingsEnterpriseNDABadge")
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            } else if let statusMessage {
+                Text(statusMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Dante Cloud")
+        } footer: {
+            Text("Off by default. Session tokens are stored exclusively in device-only Apple Keychain. Local Scripts stored on this device are never deleted when you sign out.")
+        }
+        .onAppear {
+            storedSession = try? tokenStore.loadSession()
+        }
+        .onDisappear {
+            cancelDeviceAuthorization()
+        }
+    }
+
+    private func openApprovalPage() {
+        if let url = activeApprovalURL ?? URL(string: Self.fallbackApprovalURLString) {
+            openURL(url)
+        }
+    }
+
+    private static func resolvedApprovalURL(from response: DeviceAuthCodeResponse) -> URL? {
+        if let verified = BetterAuthDeviceAuthEndpointValidator.validatedVerificationURI(response.verificationURI),
+           var components = URLComponents(url: verified, resolvingAgainstBaseURL: false) {
+            if components.path == "/app/security" {
+                components.fragment = "device-auth"
+            }
+            if let urlWithFragment = components.url {
+                return urlWithFragment
+            }
+            return verified
+        }
+        return URL(string: fallbackApprovalURLString)
+    }
+
+    private func beginDeviceCodeSignIn() {
+        let attemptID = UUID()
+        activeAttemptID = attemptID
+        resetTask?.cancel()
+        resetTask = nil
+        authTask?.cancel()
+        authTask = nil
+
+        errorMessage = nil
+        statusMessage = nil
+        activeUserCode = nil
+        activeApprovalURL = nil
+        isPollingApproval = false
+        copiedCode = false
+        isRequestingCode = true
+
+        let client = deviceClient
+        let store = tokenStore
+
+        authTask = Task { @MainActor in
+            do {
+                await client.reset()
+                guard activeAttemptID == attemptID, !Task.isCancelled else { return }
+
+                let codeResponse = try await client.requestDeviceCode()
+                guard activeAttemptID == attemptID, !Task.isCancelled else { return }
+
+                let approvalURL = Self.resolvedApprovalURL(from: codeResponse)
+                let displayCode = codeResponse.normalizedUserCode
+
+                isRequestingCode = false
+                isPollingApproval = true
+                activeUserCode = displayCode
+                activeApprovalURL = approvalURL
+                statusMessage = "Approve \(displayCode) at creators.usedante.app/app/security#device-auth."
+                if let approvalURL {
+                    openURL(approvalURL)
+                }
+
+                let envelope = try await client.pollUntilAuthorized()
+                guard activeAttemptID == attemptID, !Task.isCancelled else { return }
+
+                let session = DanteCloudAuthSession(envelope: envelope)
+                try store.saveSession(session)
+
+                storedSession = session
+                activeUserCode = nil
+                activeApprovalURL = nil
+                isPollingApproval = false
+                isRequestingCode = false
+                copiedCode = false
+                authTask = nil
+                activeAttemptID = nil
+                errorMessage = nil
+                statusMessage = "Signed in. Session saved securely in device-only Apple Keychain."
+            } catch is CancellationError {
+                guard activeAttemptID == attemptID else { return }
+                await client.reset()
+                guard activeAttemptID == attemptID else { return }
+                isRequestingCode = false
+                isPollingApproval = false
+                activeUserCode = nil
+                activeApprovalURL = nil
+                copiedCode = false
+                authTask = nil
+                activeAttemptID = nil
+            } catch {
+                guard activeAttemptID == attemptID else { return }
+                if let urlError = error as? URLError, urlError.code == .cancelled {
+                    await client.reset()
+                    guard activeAttemptID == attemptID else { return }
+                    isRequestingCode = false
+                    isPollingApproval = false
+                    activeUserCode = nil
+                    activeApprovalURL = nil
+                    copiedCode = false
+                    authTask = nil
+                    activeAttemptID = nil
+                    return
+                }
+                await client.reset()
+                guard activeAttemptID == attemptID, !Task.isCancelled else { return }
+                isRequestingCode = false
+                isPollingApproval = false
+                activeUserCode = nil
+                activeApprovalURL = nil
+                copiedCode = false
+                authTask = nil
+                activeAttemptID = nil
+                statusMessage = nil
+                errorMessage = "Could not complete Dante Cloud sign-in. Please try again."
+            }
+        }
+    }
+
+    private func cancelDeviceAuthorization() {
+        let wasActive = activeAttemptID != nil || authTask != nil || isRequestingCode || isPollingApproval
+        activeAttemptID = nil
+        authTask?.cancel()
+        authTask = nil
+        resetTask?.cancel()
+        resetTask = nil
+        isRequestingCode = false
+        isPollingApproval = false
+        activeUserCode = nil
+        activeApprovalURL = nil
+        copiedCode = false
+        guard wasActive else { return }
+        let client = deviceClient
+        resetTask = Task { @MainActor in
+            guard !Task.isCancelled, activeAttemptID == nil else { return }
+            await client.reset()
+            guard !Task.isCancelled, activeAttemptID == nil else { return }
+            resetTask = nil
+        }
+    }
+
+    private func signOut() {
+        cancelDeviceAuthorization()
+        errorMessage = nil
+        let loadedSession = try? tokenStore.loadSession()
+        let existingToken = loadedSession?.refreshToken
+            ?? loadedSession?.accessToken
+            ?? storedSession?.refreshToken
+            ?? storedSession?.accessToken
+        do {
+            try tokenStore.clearSession()
+            storedSession = nil
+            model.cloudSyncEnabled = false
+            statusMessage = "Signed out. Local Scripts stored on this device are never deleted."
+            if let token = existingToken, !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let client = deviceClient
+                Task {
+                    await client.signOut(accessToken: token)
+                }
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 }

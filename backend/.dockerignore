@@ -1,0 +1,11 @@
+.git
+.gitignore
+.DS_Store
+charts/
+**/*_test.go
+*.md
+*.out
+*.prof
+coverage*
+tmp/
+dist/

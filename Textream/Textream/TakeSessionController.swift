@@ -48,6 +48,7 @@ final class TakeSessionController {
     private(set) var timerAnchorDate: Date? = nil
     private(set) var finalizedSnapshot: FinalizedTake? = nil
     private(set) var pendingOBSOutputFilename: String? = nil
+    private(set) var localCleanFeedFilename: String? = nil
     private(set) var didPersistLastTake: Bool = false
 
     init(
@@ -109,6 +110,7 @@ final class TakeSessionController {
         self.obsSyncStatusMessage = nil
         self.finalizedSnapshot = nil
         self.pendingOBSOutputFilename = nil
+        self.localCleanFeedFilename = nil
         self.didPersistLastTake = false
         self.completedAt = nil
         self.lastRecordedCharacterOffset = 0
@@ -132,11 +134,34 @@ final class TakeSessionController {
         }
     }
 
+    /// Anchors the active take timeline to frame 0 of a local macOS CFR clean-feed recording
+    /// so `RoughCutBuilder` FCPXML/EDL exports link directly to the recorded `.mov` with 0-frame drift.
+    func attachLocalCleanFeedRecording(
+        filename: String,
+        anchorSystemUptime: TimeInterval
+    ) {
+        guard let cleanFilename = OBSWebSocketProtocol.sanitizeOutputFilename(filename) else {
+            return
+        }
+        localCleanFeedFilename = cleanFilename
+        pendingOBSOutputFilename = cleanFilename
+        isOBSAnchored = false
+        isAwaitingOBSStart = false
+        timelineRecorder.anchorStart(
+            at: anchorSystemUptime,
+            label: "Local Clean-Feed Record Start",
+            isOBSAnchored: false
+        )
+        pacingEngine.anchorStart(at: anchorSystemUptime)
+        timerAnchorDate = Date().addingTimeInterval(anchorSystemUptime - clock())
+        hasUnpersistedMutations = true
+    }
+
     /// Stamps the local elapsed-timer anchor when active reading actually starts
     /// (for example, after a pre-roll countdown completes or is skipped), while
     /// preserving any OBS-anchored start timestamp that arrived mid-pre-roll.
     func markLiveStart() {
-        guard !isOBSAnchored else { return }
+        guard !isOBSAnchored && localCleanFeedFilename == nil else { return }
         timerAnchorDate = Date()
     }
 

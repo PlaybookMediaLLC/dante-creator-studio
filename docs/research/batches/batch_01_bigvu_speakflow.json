@@ -1,0 +1,752 @@
+[
+  {
+    "id": "B01-001",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "Trustpilot",
+    "source_url": "https://www.trustpilot.com/review/bigvu.tv",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Unexpected automatic annual renewal charges hit users after free trials or promotional months end.",
+    "user_detail": "Reviewers report signing up for a free trial or discounted intro month and being automatically billed a full upfront annual subscription fee without an obvious pre-renewal reminder."
+  },
+  {
+    "id": "B01-002",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "Trustpilot",
+    "source_url": "https://www.trustpilot.com/review/bigvu.tv",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Strict no-refund policy refuses reimbursement even for accidental renewal charges.",
+    "user_detail": "Customers who realized they were charged immediately after a renewal date complain that BIGVU's terms enforce a blanket no-refund stance except where legally required."
+  },
+  {
+    "id": "B01-003",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "App Store",
+    "source_url": "https://apps.apple.com/us/app/bigvu-teleprompter-captions/id1124958568",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Users mistakenly believe deleting the mobile app cancels their recurring subscription.",
+    "user_detail": "Mobile subscribers complain about continued billing because web, Apple App Store, and Google Play subscriptions must each be canceled in separate billing portals rather than inside the app."
+  },
+  {
+    "id": "B01-004",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "AppSumo",
+    "source_url": "https://appsumo.com/products/bigvu/",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Lifetime deal holders are locked out of newer AI features like AI Avatars without buying a separate full-price subscription.",
+    "user_detail": "Legacy AppSumo buyers express frustration that advanced AI Avatars and AI Max capabilities cannot be added as a discounted add-on and instead require an entirely separate recurring plan."
+  },
+  {
+    "id": "B01-005",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "G2",
+    "source_url": "https://www.g2.com/products/bigvu/reviews",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "Pricing escalates steeply once creators need AI eye contact, avatars, or unwatermarked exports.",
+    "user_detail": "Reviewers note that while entry-level tiers look affordable, unlocking the advertised AI tools and removing branding pushes the monthly cost significantly higher than dedicated prompters."
+  },
+  {
+    "id": "B01-006",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "The free tier stamps a permanent BIGVU watermark on every exported video, making it unusable for real publishing.",
+    "user_detail": "Solo creators complain that the free tier feels overly restrictive because the forced BIGVU logo watermark prevents publishing clean social clips without upgrading to a paid tier."
+  },
+  {
+    "id": "B01-007",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "AppSumo",
+    "source_url": "https://appsumo.com/products/bigvu/",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Pasting long scripts or making heavy edits and hitting save can trigger an error that wipes out all changes.",
+    "user_detail": "Users report losing entire script drafts after a save error fires, forcing many creators to write and back up master scripts externally in Notion or Google Docs before pasting them in."
+  },
+  {
+    "id": "B01-008",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "App Store",
+    "source_url": "https://apps.apple.com/us/app/bigvu-teleprompter-captions/id1124958568",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "On newer iPhone Pro Max screens, the script editor cuts off the left margin of the text.",
+    "user_detail": "iOS users report a text display layout bug where the left side of the script editing window is clipped off-screen, making it difficult to select, copy, or edit lines."
+  },
+  {
+    "id": "B01-009",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "G2",
+    "source_url": "https://www.g2.com/products/bigvu/reviews",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Recorded videos frequently get stuck uploading to the cloud when transferring from mobile to the desktop dashboard.",
+    "user_detail": "Creators moving between the mobile app and Mac/web dashboard complain that cloud uploads hang indefinitely, stalling post-production workflows."
+  },
+  {
+    "id": "B01-010",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "AppSumo",
+    "source_url": "https://appsumo.com/products/bigvu/",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Longer takes over 9 to 12 minutes routinely fail to upload or crash the mobile app.",
+    "user_detail": "Android and iOS users report that long continuous videos fail to process or upload unless the app is kept open in the foreground the entire time or the script is split into short chunks."
+  },
+  {
+    "id": "B01-011",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Creating new teleprompter documents or opening saved scripts can freeze the app completely.",
+    "user_detail": "Users report that opening existing scripts or starting a new document occasionally locks up the interface, requiring a full force-close and relaunch."
+  },
+  {
+    "id": "B01-012",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "App Store",
+    "source_url": "https://apps.apple.com/us/app/bigvu-teleprompter-captions/id1124958568",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Local storage bloat from completed videos causes severe app lag over time.",
+    "user_detail": "Long-term users note that BIGVU becomes noticeably sluggish and unresponsive unless finished videos are manually cleared out of local app storage on a regular basis."
+  },
+  {
+    "id": "B01-013",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "AppSumo",
+    "source_url": "https://appsumo.com/products/bigvu/",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Adjusting teleprompter settings like words-per-minute or text size forces the screen back into portrait mode.",
+    "user_detail": "Creators shooting in landscape on phones or iPads complain that tweaking scroll speed mid-session abruptly flips the UI into portrait orientation, disrupting tripod framing."
+  },
+  {
+    "id": "B01-014",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "AppSumo",
+    "source_url": "https://appsumo.com/products/bigvu/",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "The desktop video composer for merging clips is clunky and hides text elements.",
+    "user_detail": "Users attempting to stitch multiple takes together on the web composer complain about rigid formatting and title elements disappearing behind other layers."
+  },
+  {
+    "id": "B01-015",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "Capterra",
+    "source_url": "https://www.capterra.com/p/221647/BIGVU/",
+    "category": "AI Features & Captions",
+    "severity": "High",
+    "complaint_summary": "Auto-generated captions are locked into the bottom third of the screen and overlap TikTok and Reels UI.",
+    "user_detail": "Short-form creators complain that caption placement lacks free touch-and-drag positioning, causing subtitles to sit too low and collide with native TikTok, Reels, and Shorts buttons."
+  },
+  {
+    "id": "B01-016",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "Software Advice",
+    "source_url": "https://www.softwareadvice.com/video-editing/bigvu-profile/",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Teleprompter scroll speed stutters or jumps unexpectedly even when locked to a fixed WPM setting.",
+    "user_detail": "Reviewers report that the scrolling text occasionally jerks forward or stalls mid-take despite a fixed speed setting, throwing off the presenter's rhythm."
+  },
+  {
+    "id": "B01-017",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "AppSumo",
+    "source_url": "https://appsumo.com/products/bigvu/",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "The teleprompter script can freeze or completely vanish mid-recording, ruining the take.",
+    "user_detail": "Low-rating mobile reviews describe the scrolling text suddenly disappearing or freezing halfway through a recording, forcing the creator to stop and start over."
+  },
+  {
+    "id": "B01-018",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "AppSumo",
+    "source_url": "https://appsumo.com/products/bigvu/",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Exporting or downloading captioned videos applies aggressive compression that makes footage blurry.",
+    "user_detail": "Users report a severe drop in resolution and sharpness after rendering captions and exporting compared to the crisp original camera capture."
+  },
+  {
+    "id": "B01-019",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "Google Play",
+    "source_url": "https://play.google.com/store/apps/details?id=bigvu.com.reporter",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Android front-camera video quality is noticeably degraded even on flagship phones.",
+    "user_detail": "Samsung Galaxy S-series owners complain that recording inside BIGVU compresses and softens front-camera video far below what the native camera app produces."
+  },
+  {
+    "id": "B01-020",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "AppSumo",
+    "source_url": "https://appsumo.com/products/bigvu/",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Audio and lip-sync drift out of alignment on longer recordings.",
+    "user_detail": "Reviewers note noticeable audio-video synchronization lag in exported files, especially on longer continuous takes, making the final clip unusable without external re-syncing."
+  },
+  {
+    "id": "B01-021",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "AppSumo",
+    "source_url": "https://appsumo.com/products/bigvu/",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "External microphone audio can sound degraded or fail to monitor properly during recording.",
+    "user_detail": "Mobile creators report that sound quality unexpectedly drops or sounds poor even with external mics connected, and microphone monitoring can cut out during teleprompter playback."
+  },
+  {
+    "id": "B01-022",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "AppSumo",
+    "source_url": "https://appsumo.com/products/bigvu/",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Video processing and rendering with auto-captions can take hours or fail partway through.",
+    "user_detail": "Creators complain that rendering short-form or multi-minute captioned videos is painfully slow compared to standalone editors and frequently aborts before completion."
+  },
+  {
+    "id": "B01-023",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "G2",
+    "source_url": "https://www.g2.com/products/bigvu/reviews",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "AI Eye Contact correction can make the speaker's eyes look uncanny, glassy, or warped.",
+    "user_detail": "Reviewers note that the AI eye fixer looks artificial in certain lighting or with glasses, and rapid head movement causes momentary digital eye warping."
+  },
+  {
+    "id": "B01-024",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "AppSumo",
+    "source_url": "https://appsumo.com/products/bigvu/",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Auto-caption transcription errors require tedious manual cleanup and edits can be wiped by glitches.",
+    "user_detail": "Users complain that fixing misheard words in auto-generated captions is clunky and that occasional app glitches discard their manual transcription corrections."
+  },
+  {
+    "id": "B01-025",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "G2",
+    "source_url": "https://www.g2.com/products/bigvu/reviews",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "AI-generated scripts sound generic and robotic and do not pace well for spoken delivery.",
+    "user_detail": "Creators report that BIGVU's AI Magic Writer produces formulaic copy that still requires heavy rewriting to sound conversational and flow naturally on a teleprompter."
+  },
+  {
+    "id": "B01-026",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "G2",
+    "source_url": "https://www.g2.com/products/bigvu/reviews",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Software green screen and background replacement produces fuzzy edges and hair flicker without studio lighting.",
+    "user_detail": "Users note that background removal suffers from edge bleed, color spill, and flickering around hair and shoulders unless lighting is near-ideal."
+  },
+  {
+    "id": "B01-027",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "Software Advice",
+    "source_url": "https://www.softwareadvice.com/video-editing/bigvu-profile/",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Bluetooth remote controls fail to sync or lack full compatibility on the Android app.",
+    "user_detail": "Android users report that standard Bluetooth teleprompter remotes fail to start, stop, or adjust scrolling speed reliably, forcing them to tap the phone screen and shake the shot."
+  },
+  {
+    "id": "B01-028",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "G2",
+    "source_url": "https://www.g2.com/products/bigvu/reviews",
+    "category": "Customer Support & Trust",
+    "severity": "High",
+    "complaint_summary": "Customer support response times are slow and replies often rely on generic troubleshooting scripts.",
+    "user_detail": "Users facing urgent billing disputes or rendering crashes complain that support tickets take days to receive a human reply and rarely resolve complex technical bugs quickly."
+  },
+  {
+    "id": "B01-029",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "G2",
+    "source_url": "https://www.g2.com/products/bigvu/reviews",
+    "category": "Team & Collaboration",
+    "severity": "Medium",
+    "complaint_summary": "Desktop-to-mobile script syncing delays and clunky multi-user workspaces disrupt team handoffs.",
+    "user_detail": "Teams report that scripts written on the web take too long or fail to sync to mobile devices, and managing shared assets across multiple seats causes version confusion."
+  },
+  {
+    "id": "B01-030",
+    "competitor_or_space": "BIGVU",
+    "source_platform": "G2",
+    "source_url": "https://www.g2.com/products/bigvu/reviews",
+    "category": "Privacy & Offline",
+    "severity": "Medium",
+    "complaint_summary": "Heavy cloud processing and AI avatar ingestion raise enterprise data-control concerns.",
+    "user_detail": "Corporate and privacy-conscious creators flag the lack of local-only processing and unclear boundaries around how cloud-synced scripts, raw footage, and custom avatars are handled."
+  },
+  {
+    "id": "B01-031",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Capterra",
+    "source_url": "https://www.capterra.com/p/222460/Speakflow/",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Flow voice-activated scrolling skips ahead erratically when repeated words appear near each other.",
+    "user_detail": "Users report that Speakflow's speech recognition gets confused by repeated phrases and jumps multiple lines forward, ruining the take mid-sentence."
+  },
+  {
+    "id": "B01-032",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Improvising, stuttering, or paraphrasing off-script causes Flow mode to lose its place.",
+    "user_detail": "Redditors discussing voice-activated teleprompters note that deviating from the exact pre-written script causes Speakflow to freeze or jump backward/forward unexpectedly."
+  },
+  {
+    "id": "B01-033",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Capterra",
+    "source_url": "https://www.capterra.com/p/222460/Speakflow/",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Fixing voice-tracking jumps requires manually wrapping problem words in square brackets.",
+    "user_detail": "Users complain that having to hunt down repeated words and enclose them in [square brackets] so Flow ignores them slows down script prep and only gets discovered after a ruined take."
+  },
+  {
+    "id": "B01-034",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "Medium",
+    "complaint_summary": "Cloud-based speech recognition introduces noticeable scroll latency behind natural speaking pace.",
+    "user_detail": "Presenters report that when network conditions fluctuate, voice-activated scrolling lags behind their actual speech, forcing them to pause awkwardly or switch to manual scrolling."
+  },
+  {
+    "id": "B01-035",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Capterra",
+    "source_url": "https://www.capterra.com/p/222460/Speakflow/",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Longer presentation recordings over 20 minutes become glitchy and unstable.",
+    "user_detail": "Formal software reviewers on Capterra note that Speakflow handles short clips well but becomes frustrating and unreliable during extended 20+ minute recording sessions."
+  },
+  {
+    "id": "B01-036",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Privacy & Offline",
+    "severity": "High",
+    "complaint_summary": "Speakflow's always-online cloud architecture prevents reliable offline teleprompting.",
+    "user_detail": "Users traveling or filming on location with weak Wi-Fi complain that scripts, cloud sync, and voice tracking depend on an active internet connection, making offline use impractical."
+  },
+  {
+    "id": "B01-037",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Wi-Fi fluctuations abort in-progress video recordings because footage uploads live during capture.",
+    "user_detail": "Because Speakflow streams video uploads as you record, any brief internet drop intentionally halts the recording mid-take, and closing the tab early cancels the upload."
+  },
+  {
+    "id": "B01-038",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Browser ad blockers like uBlock Origin break Flow voice tracking and real-time audio processing.",
+    "user_detail": "Users running standard privacy or ad-blocking extensions experience frozen or erratic voice scrolling until they disable extensions on Speakflow."
+  },
+  {
+    "id": "B01-039",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Browser recording reliability and output formats vary inconsistently across Chrome, Safari, and Firefox.",
+    "user_detail": "Users on Safari and Firefox hit more recording glitches and black screens than Chrome users, and exported files differ in format (WebM in Chrome/Firefox vs M4A in Safari)."
+  },
+  {
+    "id": "B01-040",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Black screen webcam previews occur when Zoom, Teams, or OBS holds camera access.",
+    "user_detail": "Presenters trying to record or preview their camera in-browser run into black preview screens due to webcam contention with video-conferencing apps or missing OS permissions."
+  },
+  {
+    "id": "B01-041",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "macOS Screen Recording permissions frequently block Overlay Mode until manually configured per browser.",
+    "user_detail": "Mac users complain that floating the teleprompter overlay over Zoom or Google Meet fails or shows blank spaces until they dig into System Settings to grant browser-level screen recording access."
+  },
+  {
+    "id": "B01-042",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Overlay Mode is desktop-only and completely unavailable on mobile browsers or tablets.",
+    "user_detail": "Creators who present or record from iPhones and iPads complain that Speakflow's signature floating overlay feature does not work on mobile devices."
+  },
+  {
+    "id": "B01-043",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Capterra",
+    "source_url": "https://www.capterra.com/p/222460/Speakflow/",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Lacks native 4K video recording and built-in auto-caption generation compared to standalone suites.",
+    "user_detail": "Reviewers note that Speakflow's web-first design misses higher-end production features like local 4K capture and automated subtitle generation, requiring extra tools."
+  },
+  {
+    "id": "B01-044",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "The free plan caps Flow voice scrolling at 2-minute takes, keeps only 7 days of history, and includes zero video recording.",
+    "user_detail": "Casual users complain that the free tier feels strictly like a short teaser because essential capabilities like longer takes and video recording are locked behind paid plans."
+  },
+  {
+    "id": "B01-045",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "No one-time purchase or lifetime license is offered, forcing recurring monthly or annual payments.",
+    "user_detail": "Solo creators and occasional presenters express frustration at paying $15-$19/month ($180/year) for Plus with no option to buy the software outright."
+  },
+  {
+    "id": "B01-046",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "Refunds are strictly limited to a 7-day window on only the most recent payment.",
+    "user_detail": "Subscribers who forget to cancel before a renewal complain that Speakflow's policy denies refunds outside a narrow 7-day window."
+  },
+  {
+    "id": "B01-047",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Team & Collaboration",
+    "severity": "Medium",
+    "complaint_summary": "Team and Studio tiers ($99-$129/month) are prohibitively expensive for small creators needing basic collaboration.",
+    "user_detail": "Reviewers point out a steep price jump from the $19/month Plus plan to the $99-$129/month Studio plan, making multi-workspace or collaborator features overkill for small teams."
+  },
+  {
+    "id": "B01-048",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Paid Plus plans cap cloud video recording storage at just 1 hour.",
+    "user_detail": "Creators recording regular long-form videos complain that the 1-hour cloud recording/storage ceiling on the Plus tier fills up quickly and forces frequent cleanup or upgrades."
+  },
+  {
+    "id": "B01-049",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Privacy & Offline",
+    "severity": "Medium",
+    "complaint_summary": "Cloud-linked audio, scripts, and device identifiers create privacy and data-ownership friction.",
+    "user_detail": "Privacy-focused reviewers note that Speakflow ties user scripts, audio, and device identifiers to cloud accounts rather than offering local-first file ownership."
+  },
+  {
+    "id": "B01-050",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "The desktop app still depends heavily on browser account syncing and exhibits minor interface quirks.",
+    "user_detail": "Early desktop app users report that local workflows like script creation and native recording still feel tethered to web connectivity rather than behaving like a true offline desktop app."
+  },
+  {
+    "id": "B01-051",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Low",
+    "complaint_summary": "Users expecting live AI interview assistance are disappointed that it only tracks pre-written scripts.",
+    "user_detail": "Job seekers and presenters sometimes mistake Speakflow for an AI copilot, only to find it cannot dynamically generate answers when an interviewer asks an unscripted question."
+  },
+  {
+    "id": "B01-052",
+    "competitor_or_space": "Speakflow",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "Medium",
+    "complaint_summary": "Browser microphone permission drops or wrong input selection silently freeze voice tracking.",
+    "user_detail": "Users report that when browser mic permissions reset or an incorrect mic input is selected, Flow mode stops listening without an obvious recovery cue."
+  },
+  {
+    "id": "B01-053",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "App Store",
+    "source_url": "https://apps.apple.com/us/app/teleprompter-com-video-script/id1533078079",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Recurring ~$90-$100/year Pro subscription draws heavy backlash from creators who want a one-time purchase.",
+    "user_detail": "The most common driver of 1-to-3-star App Store reviews is anger over paying nearly $100 per year for a teleprompter app, with casual users feeling essential features are locked behind the Pro paywall."
+  },
+  {
+    "id": "B01-054",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "Trustpilot",
+    "source_url": "https://www.trustpilot.com/review/teleprompter.com",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Free trials automatically convert into full annual subscription charges if not canceled 24 hours in advance.",
+    "user_detail": "Trustpilot and App Store reviewers complain of surprise annual charges immediately after a free trial expires, feeling misled by introductory trial terms."
+  },
+  {
+    "id": "B01-055",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "App Store",
+    "source_url": "https://apps.apple.com/us/app/teleprompter-com-video-script/id1533078079",
+    "category": "Customer Support & Trust",
+    "severity": "High",
+    "complaint_summary": "Support cannot directly refund App Store or Google Play charges, trapping users in slow third-party refund loops.",
+    "user_detail": "Customers who contact Teleprompter.com for accidental renewal refunds are frustrated when told the company cannot issue refunds directly and must instead petition Apple or Google."
+  },
+  {
+    "id": "B01-056",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "Trustpilot",
+    "source_url": "https://www.trustpilot.com/review/teleprompter.com",
+    "category": "Customer Support & Trust",
+    "severity": "Medium",
+    "complaint_summary": "Slow customer support response times delay resolution of billing disputes and technical glitches.",
+    "user_detail": "Trustpilot reviewers note that reaching support during urgent billing or recording issues takes too long, contributing to its ~2.8-3.0 star Trustpilot rating."
+  },
+  {
+    "id": "B01-057",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "Setapp",
+    "source_url": "https://setapp.com/apps/teleprompter-com",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "macOS Apple Silicon users hit fatal 'Session Runtime Error (-12780)' crashes when trying to record.",
+    "user_detail": "Mac users on M-series chips and newer macOS builds frequently report recording interruptions with error code -12780 that prevent capturing video."
+  },
+  {
+    "id": "B01-058",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "Setapp",
+    "source_url": "https://setapp.com/apps/teleprompter-com",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "External webcams like Logitech units cause crashes or fail to be recognized on macOS.",
+    "user_detail": "Desktop users report that switching from the built-in FaceTime camera to an external USB webcam triggers runtime errors or app crashes."
+  },
+  {
+    "id": "B01-059",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "Setapp",
+    "source_url": "https://setapp.com/apps/teleprompter-com",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "External USB microphones occasionally drop audio completely, producing silent recordings.",
+    "user_detail": "MacBook and desktop users complain that recording inside the app with an external USB mic plugged in sometimes fails to capture any audio track at all."
+  },
+  {
+    "id": "B01-060",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "VoiceGlide speech-activated scrolling stutters or stops abruptly during natural pauses for breath.",
+    "user_detail": "Creators on Reddit complain that when voice tracking treats speech like a binary on/off switch, natural breathing pauses cause jerky stops and starts."
+  },
+  {
+    "id": "B01-061",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Coughing, stumbling, or adding filler words causes VoiceGlide to jump paragraphs ahead or freeze.",
+    "user_detail": "Users report that going slightly off-script or saying 'um' can make VoiceGlide mishear a phrase and leap ahead wildly, panicking the speaker mid-take."
+  },
+  {
+    "id": "B01-062",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "App Store",
+    "source_url": "https://apps.apple.com/us/app/teleprompter-com-video-script/id1533078079",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "Medium",
+    "complaint_summary": "VoiceGlide recognition drops out or fails to keep pace with certain accents, fast speakers, or background noise.",
+    "user_detail": "Critical app store reviews note that voice-tracking reliability degrades sharply in noisy rooms or with faster delivery, causing the text to fall behind."
+  },
+  {
+    "id": "B01-063",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "Setapp",
+    "source_url": "https://setapp.com/apps/teleprompter-com",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Rewinding or dragging a script back to a specific line during practice is cumbersome and often forces a full reset to the top.",
+    "user_detail": "Users complain that during rehearsal or retakes it is awkward to scrub back to an exact paragraph without resetting the entire script to the beginning."
+  },
+  {
+    "id": "B01-064",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "Setapp",
+    "source_url": "https://setapp.com/apps/teleprompter-com",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Desktop UI elements feel cramped and do not scale cleanly on large Mac displays.",
+    "user_detail": "Because the app bridges mobile and desktop interfaces, Mac users report that controls feel non-intuitive or poorly proportioned on full desktop monitors."
+  },
+  {
+    "id": "B01-065",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "Setapp",
+    "source_url": "https://setapp.com/apps/teleprompter-com",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Low",
+    "complaint_summary": "Imported Markdown and formatted documents lose clean styling inside the script editor.",
+    "user_detail": "Users importing scripts from Markdown, Word, or PDF report formatting quirks that require manual cleanup before recording."
+  },
+  {
+    "id": "B01-066",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "Setapp",
+    "source_url": "https://setapp.com/apps/teleprompter-com",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "AI eye-contact correction can still look unnatural and fail to hide horizontal eye scanning.",
+    "user_detail": "Reviewers testing the eye-contact feature note that digital gaze correction sometimes looks slightly off or still betrays eyes tracking left-to-right across wide text."
+  },
+  {
+    "id": "B01-067",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "Google Play",
+    "source_url": "https://play.google.com/store/apps/details?id=com.teleprompter.app",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Built-in captioning and text overlay tools are too restrictive compared to standalone caption editors.",
+    "user_detail": "Creators looking for an all-in-one workflow complain that they still have to export recordings to third-party apps to style and fine-tune captions."
+  },
+  {
+    "id": "B01-068",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "Google Play",
+    "source_url": "https://play.google.com/store/apps/details?id=com.teleprompter.app",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Android devices experience UI scaling glitches and sporadic crashes during recording or playback.",
+    "user_detail": "Google Play reviewers on various Android phones and tablets report inconsistent performance, layout scaling bugs, and unexpected crashes mid-session."
+  },
+  {
+    "id": "B01-069",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "Setapp",
+    "source_url": "https://setapp.com/apps/teleprompter-com",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Simultaneous 4K recording and real-time voice-activated scrolling causes lag and session interruptions on older hardware.",
+    "user_detail": "Users running 4K capture alongside VoiceGlide on lower-spec laptops or older devices report dropped frames, rendering hiccups, and runtime errors."
+  },
+  {
+    "id": "B01-070",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Cross-device script syncing and remote-control pairing between web, Mac, and mobile can glitch.",
+    "user_detail": "Multi-device users report occasional sync delays, formatting drift between desktop and mobile scripts, and finicky remote-control pairing."
+  },
+  {
+    "id": "B01-071",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Bluetooth clicker and remote button mapping is finicky across operating systems and drops pairing.",
+    "user_detail": "Users pairing third-party Bluetooth remotes complain that play/pause and speed-up/speed-down mappings behave inconsistently and remotes frequently need full re-pairing loops."
+  },
+  {
+    "id": "B01-072",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Low",
+    "complaint_summary": "Calibrating horizontal and vertical mirror settings for physical beamsplitter glass rigs is awkward.",
+    "user_detail": "Creators using physical teleprompter glass rigs note frustration getting mirror orientation aligned cleanly without accidentally inverting text layout relative to their camera."
+  },
+  {
+    "id": "B01-073",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "App Store",
+    "source_url": "https://apps.apple.com/us/app/teleprompter-com-video-script/id1533078079",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "Free tier restricts export resolution, caps script length, and adds watermarks, forcing a Pro upgrade.",
+    "user_detail": "Users trying the free version complain that core needs like clean unwatermarked exports and full-length scripts are paywalled behind the expensive Pro subscription."
+  },
+  {
+    "id": "B01-074",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "Setapp",
+    "source_url": "https://setapp.com/apps/teleprompter-com",
+    "category": "Team & Collaboration",
+    "severity": "Low",
+    "complaint_summary": "Steep settings and remote-control learning curve slows down onboarding for teams.",
+    "user_detail": "Teams adopting Teleprompter.com report that configuring scrolling modes, remote pairings, and interface settings takes significant trial and error for non-technical presenters."
+  },
+  {
+    "id": "B01-075",
+    "competitor_or_space": "Teleprompter.com",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Privacy & Offline",
+    "severity": "Medium",
+    "complaint_summary": "Cloud-dependent voice tracking and script syncing degrade on weak internet connections.",
+    "user_detail": "Creators filming on location report that voice-tracking sync and cloud script updates can break or lag when Wi-Fi or cellular connectivity is spotty."
+  }
+]

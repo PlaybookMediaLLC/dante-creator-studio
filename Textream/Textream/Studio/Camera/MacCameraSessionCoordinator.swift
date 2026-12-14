@@ -10,6 +10,7 @@
 
 import AppKit
 @preconcurrency import AVFoundation
+import CoreMedia
 import Foundation
 import Observation
 
@@ -36,11 +37,22 @@ protocol MacCameraCaptureBackend: AnyObject {
     func stopSession(completion: (@MainActor @Sendable () -> Void)?)
     func stopSessionBoundedForTermination(timeout: TimeInterval)
 
+    nonisolated func attachVideoDataOutput(_ output: AVCaptureVideoDataOutput) -> Bool
+    nonisolated func detachVideoDataOutput(_ output: AVCaptureVideoDataOutput)
+
     func startObservingEnvironment(
         onDevicesChanged: @escaping @MainActor @Sendable () -> Void,
         onSystemSleep: @escaping @MainActor @Sendable () -> Void
     )
     func stopObservingEnvironment()
+}
+
+extension MacCameraCaptureBackend {
+    nonisolated func attachVideoDataOutput(_ output: AVCaptureVideoDataOutput) -> Bool {
+        false
+    }
+
+    nonisolated func detachVideoDataOutput(_ output: AVCaptureVideoDataOutput) {}
 }
 
 // MARK: - Single-Owner Session Coordinator
@@ -55,6 +67,10 @@ final class MacCameraSessionCoordinator {
     private(set) var availableDevices: [MacCameraDeviceDescriptor] = []
     private(set) var statusBannerMessage: String? = nil
     private(set) var isHandoffPending: Bool = false
+    private(set) var isCleanFeedRecording: Bool = false
+    private(set) var lastCleanFeedRecording: MacCleanFeedRecordingResult? = nil
+
+    @ObservationIgnored private let cleanFeedRecorder = MacCleanFeedRecorder()
 
     /// Incremented whenever the attached `AVCaptureSession` or `AVCaptureDevice` changes so
     /// `MacCameraPreviewSurfaceView` rebinds immediately without observing non-Equatable AV types.
@@ -237,7 +253,10 @@ final class MacCameraSessionCoordinator {
         completion: (@MainActor @Sendable () -> Void)? = nil
     ) {
         let previousOwner = activeOwner
+        let needsCleanFeedDrain = isCleanFeedRecording || cleanFeedRecorder.isActiveOrStopping
+        isCleanFeedRecording = false
         sessionGeneration &+= 1
+        let stopGeneration = sessionGeneration
         activeOwner = nil
         activeDeviceUID = nil
         statusBannerMessage = nil
@@ -245,15 +264,40 @@ final class MacCameraSessionCoordinator {
         observingOwner = nil
         removeResignObserver()
         backend.stopObservingEnvironment()
-        detachAllPreviewLayers()
+        detachAllPreviewLayers(stopCleanFeed: false)
         attachmentRevision &+= 1
 
         if waitForTerminationDrain {
+            if needsCleanFeedDrain {
+                cleanFeedRecorder.stopRecordingBoundedForTermination(timeout: 1.5)
+            }
             backend.stopSessionBoundedForTermination(timeout: 0.4)
             if let previousOwner {
                 notifyOwnerStopped(previousOwner, reason: reason)
             }
             completion?()
+        } else if needsCleanFeedDrain {
+            // Drain clean-feed `AVAssetWriter` (writing QuickTime `moov` atom + detaching video
+            // output on `captureQueue`) BEFORE tearing down `AVCaptureSession`.
+            let recorder = cleanFeedRecorder
+            Task { @MainActor [weak self] in
+                let result = await recorder.stopRecording()
+                guard let self else {
+                    completion?()
+                    return
+                }
+                if let result {
+                    self.lastCleanFeedRecording = result
+                }
+                if self.sessionGeneration == stopGeneration {
+                    self.backend.stopSession(completion: completion)
+                } else {
+                    completion?()
+                }
+            }
+            if let previousOwner {
+                notifyOwnerStopped(previousOwner, reason: reason)
+            }
         } else {
             backend.stopSession(completion: completion)
             if let previousOwner {
@@ -461,7 +505,14 @@ final class MacCameraSessionCoordinator {
         }
     }
 
-    private func detachAllPreviewLayers() {
+    private func detachAllPreviewLayers(stopCleanFeed: Bool = true) {
+        if stopCleanFeed && (isCleanFeedRecording || cleanFeedRecorder.isActiveOrStopping) {
+            isCleanFeedRecording = false
+            let recorder = cleanFeedRecorder
+            Task {
+                _ = await recorder.stopRecording()
+            }
+        }
         for hook in previewDetachHooks.values {
             hook()
         }
@@ -479,6 +530,61 @@ final class MacCameraSessionCoordinator {
             NotificationCenter.default.removeObserver(resignActiveObserver)
             self.resignActiveObserver = nil
         }
+    }
+
+    /// Starts hardware-accelerated CFR `.mov` clean-feed capture on the active camera session
+    /// and anchors `TakeSessionController` to frame 0 for zero-drift `RoughCutBuilder` export.
+    func startCleanFeedRecording(
+        scriptTitle: String,
+        timebase: VideoTimebase = .fps30,
+        codec: MacCleanFeedCodec = .h264,
+        outputDirectory: URL? = nil,
+        takeSession: TakeSessionController? = nil
+    ) throws -> URL {
+        guard attachedSession != nil else {
+            throw MacCleanFeedRecorderError.cameraSessionUnavailable
+        }
+        var resolvedWidth = 1920
+        var resolvedHeight = 1080
+        if let device = attachedDevice {
+            let dims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+            if dims.width >= 320, dims.height >= 180 {
+                resolvedWidth = Int(dims.width)
+                resolvedHeight = Int(dims.height)
+            }
+        }
+        let outputURL = try MacCleanFeedRecorder.defaultOutputURL(
+            scriptTitle: scriptTitle,
+            directory: outputDirectory
+        )
+        try cleanFeedRecorder.startRecording(
+            backend: backend,
+            outputURL: outputURL,
+            timebase: timebase,
+            videoWidth: resolvedWidth,
+            videoHeight: resolvedHeight,
+            codec: codec,
+            onFirstFrameAnchor: { [weak takeSession] uptime, filename in
+                takeSession?.attachLocalCleanFeedRecording(
+                    filename: filename,
+                    anchorSystemUptime: uptime
+                )
+            }
+        )
+        isCleanFeedRecording = true
+        return outputURL
+    }
+
+    /// Stops active CFR clean-feed capture and flushes the `.mov` file cleanly to disk.
+    @discardableResult
+    func stopCleanFeedRecording() async -> MacCleanFeedRecordingResult? {
+        guard isCleanFeedRecording || cleanFeedRecorder.isActiveOrStopping else { return nil }
+        let result = await cleanFeedRecorder.stopRecording()
+        isCleanFeedRecording = false
+        if let result {
+            lastCleanFeedRecording = result
+        }
+        return result
     }
 
     private func finishPendingHandoffs(expectedGeneration: UInt64) {

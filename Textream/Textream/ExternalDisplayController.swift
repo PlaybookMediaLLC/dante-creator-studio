@@ -6,6 +6,7 @@
 //
 
 import AppKit
+import CoreGraphics
 import SwiftUI
 import Combine
 
@@ -13,21 +14,52 @@ class ExternalDisplayController {
     private var panel: NSPanel?
     private var cancellables = Set<AnyCancellable>()
     private var dismissWorkItem: DispatchWorkItem?
+    private var screenChangeObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
+    private var isHiddenPendingReconnect: Bool = false
     let overlayContent = OverlayContent()
 
-    /// Find the target external screen based on saved screen ID, or first non-main screen
+    deinit {
+        removeDisplayLinkRecoveryObservers()
+    }
+
+    /// Find the target external screen based on saved screen ID, Elgato Prompter auto-recovery, or first non-main screen.
     func targetScreen() -> NSScreen? {
         let settings = NotchSettings.shared
-        let screens = NSScreen.screens.filter { $0 != NSScreen.main }
-        guard !screens.isEmpty else { return nil }
-
-        // Try to find saved screen
-        if settings.externalScreenID != 0 {
-            if let match = screens.first(where: { $0.displayID == settings.externalScreenID }) {
-                return match
-            }
+        let cgMainID = CGMainDisplayID()
+        let mainID = cgMainID != 0 ? cgMainID : (NSScreen.screens.first?.displayID ?? 0)
+        let descriptors = NSScreen.screens.map { screen -> ExternalDisplayDescriptor in
+            let displayID = screen.displayID
+            let nativePixels: (width: Int, height: Int) = {
+                if displayID != 0, let mode = CGDisplayCopyDisplayMode(displayID),
+                   mode.pixelWidth > 0, mode.pixelHeight > 0 {
+                    return (mode.pixelWidth, mode.pixelHeight)
+                }
+                return (
+                    Int(screen.frame.width * screen.backingScaleFactor),
+                    Int(screen.frame.height * screen.backingScaleFactor)
+                )
+            }()
+            let vendor = displayID != 0 ? CGDisplayVendorNumber(displayID) : 0
+            let model = displayID != 0 ? CGDisplayModelNumber(displayID) : 0
+            return ExternalDisplayDescriptor(
+                displayID: displayID,
+                localizedName: screen.localizedName,
+                pixelWidth: nativePixels.width,
+                pixelHeight: nativePixels.height,
+                isMainDisplay: displayID == mainID,
+                vendorNumber: vendor != 0 ? vendor : nil,
+                modelNumber: model != 0 ? model : nil
+            )
         }
-        return screens.first
+        guard let targetID = ElgatoPrompterDetector.resolveTargetDisplayID(
+            savedDisplayID: settings.externalScreenID,
+            preferElgatoAutoRecovery: settings.elgatoAutoRecoverDisplayLink,
+            in: descriptors
+        ) else {
+            return nil
+        }
+        return NSScreen.screens.first(where: { $0.displayID == targetID })
     }
 
     func show(
@@ -95,6 +127,8 @@ class ExternalDisplayController {
         panel.setFrame(screenFrame, display: true)
         panel.orderFront(nil)
         self.panel = panel
+        self.isHiddenPendingReconnect = false
+        installDisplayLinkRecoveryObservers()
         benchAttachProbe(to: panel, label: "external") { [weak speechRecognizer] in
             speechRecognizer?.recognizedCharCount ?? 0
         }
@@ -146,8 +180,70 @@ class ExternalDisplayController {
         dismissWorkItem = nil
     }
 
+    private func installDisplayLinkRecoveryObservers() {
+        removeDisplayLinkRecoveryObservers()
+        guard panel != nil else { return }
+
+        // Always observe screen parameter changes while `panel != nil` so hot-unplugging
+        // the external display ALWAYS calls `panel.orderOut(nil)` instead of stranding
+        // a `.screenSaver`-level panel on the primary Mac desktop. Automatic reconnect
+        // and re-show remain gated on `elgatoAutoRecoverDisplayLink`.
+        screenChangeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.reattachPanelIfNeeded()
+        }
+
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                self?.reattachPanelIfNeeded()
+            }
+        }
+    }
+
+    private func removeDisplayLinkRecoveryObservers() {
+        if let screenChangeObserver {
+            NotificationCenter.default.removeObserver(screenChangeObserver)
+            self.screenChangeObserver = nil
+        }
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
+    }
+
+    /// Re-seats the external prompter panel seamlessly when DisplayLink USB drops/reconnects
+    /// or macOS wakes from sleep (preserving active scroll position and speech tracking state).
+    /// If the external screen disconnected entirely, ALWAYS hides the `.screenSaver`-level panel
+    /// so it never covers the primary display.
+    private func reattachPanelIfNeeded() {
+        guard let panel, NotchSettings.shared.externalDisplayMode != .off else { return }
+        guard let screen = targetScreen() else {
+            panel.orderOut(nil)
+            isHiddenPendingReconnect = true
+            return
+        }
+        if isHiddenPendingReconnect && !NotchSettings.shared.elgatoAutoRecoverDisplayLink {
+            return
+        }
+        isHiddenPendingReconnect = false
+        let targetFrame = screen.frame
+        if panel.frame != targetFrame {
+            panel.setFrame(targetFrame, display: true)
+        }
+        panel.orderFront(nil)
+    }
+
     func dismiss() {
         cancelPendingDismiss()
+        removeDisplayLinkRecoveryObservers()
+        isHiddenPendingReconnect = false
         panel?.orderOut(nil)
         panel = nil
         cancellables.removeAll()
@@ -318,9 +414,38 @@ struct ExternalDisplayView: View {
 
                 if isDone && !activeStateSource.isHookStageAutoAdvance && (listeningMode == .wordTracking || hasNextPage) {
                     doneView
+                        .colorMultiply(
+                            (mirrorAxis != nil && NotchSettings.shared.elgatoAntiBlueFlareEnabled)
+                                ? Color(
+                                    red: ElgatoPrompterOpticalProfile.antiBlueFlareRed,
+                                    green: ElgatoPrompterOpticalProfile.antiBlueFlareGreen,
+                                    blue: ElgatoPrompterOpticalProfile.antiBlueFlareBlue
+                                )
+                                : .white
+                        )
+                        .opacity(
+                            (mirrorAxis != nil && NotchSettings.shared.elgatoAntiBlueFlareEnabled)
+                                ? ElgatoPrompterOpticalProfile.antiBlueFlareLuminanceCap
+                                : 1
+                        )
                 } else {
                     prompterView
-                        .opacity(isInlineEditingHere ? 0 : 1)
+                        .colorMultiply(
+                            (mirrorAxis != nil && NotchSettings.shared.elgatoAntiBlueFlareEnabled)
+                                ? Color(
+                                    red: ElgatoPrompterOpticalProfile.antiBlueFlareRed,
+                                    green: ElgatoPrompterOpticalProfile.antiBlueFlareGreen,
+                                    blue: ElgatoPrompterOpticalProfile.antiBlueFlareBlue
+                                )
+                                : .white
+                        )
+                        .opacity(
+                            isInlineEditingHere
+                                ? 0
+                                : ((mirrorAxis != nil && NotchSettings.shared.elgatoAntiBlueFlareEnabled)
+                                    ? ElgatoPrompterOpticalProfile.antiBlueFlareLuminanceCap
+                                    : 1)
+                        )
                         .allowsHitTesting(!isInlineEditingHere)
                         .accessibilityHidden(isInlineEditingHere)
                 }
@@ -399,9 +524,12 @@ struct ExternalDisplayView: View {
             .scaleEffect(x: mirrorAxis?.scaleX ?? 1, y: mirrorAxis?.scaleY ?? 1)
 
             // Un-mirrored quick Smart Text Fit controls centered at the top between
-            // fullscreenOBSStatusPill and ElapsedTimeView so HUD controls never collide
-            // in unmirrored or horizontally-mirrored modes.
-            if !(isDone && !activeStateSource.isHookStageAutoAdvance && (listeningMode == .wordTracking || hasNextPage))
+            // fullscreenOBSStatusPill and ElapsedTimeView. Strictly gated on
+            // `handlesAutoNextPage && mirrorAxis == nil` so non-mirrored bright-blue
+            // controls never cause lens flare on Elgato beamsplitter glass.
+            if handlesAutoNextPage
+                && mirrorAxis == nil
+                && !(isDone && !activeStateSource.isHookStageAutoAdvance && (listeningMode == .wordTracking || hasNextPage))
                 && !isPreRollActive
                 && !isInlineEditingHere
                 && !isTalkingPoints {

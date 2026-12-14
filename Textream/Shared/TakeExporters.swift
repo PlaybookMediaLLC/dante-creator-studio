@@ -185,9 +185,9 @@ nonisolated enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable 
         let safeFPS = Self.normalizedFrameRate(frameRate)
         switch self {
         case .srt:
-            return CaptionExporter.exportSRT(from: record)
+            return CaptionExporter.exportSRT(from: record, localeIdentifier: record.localeIdentifier)
         case .vtt:
-            return CaptionExporter.exportVTT(from: record)
+            return CaptionExporter.exportVTT(from: record, localeIdentifier: record.localeIdentifier)
         case .fcpxml:
             return NLEMarkerExporter.exportFCPXML(from: record, frameRate: safeFPS)
         case .edl:
@@ -224,6 +224,133 @@ nonisolated enum TakeExportFormat: String, CaseIterable, Identifiable, Sendable 
         case .roughCutEDL:
             let resolved = roughCutOptions ?? .default
             return RoughCutBuilder.exportEDL(from: record, options: resolved, frameRate: safeFPS)
+        }
+    }
+
+    /// Broadcast-accurate renderer supporting rational NTSC timebases (`23.976`, `29.97 DF/NDF`, `59.94 DF/NDF`)
+    /// and non-zero camera start timecode offsets (e.g., `01:00:00:00`) across captions, markers, and rough cuts.
+    func render(
+        record: TakeTranscriptRecord,
+        timecodeConfig: ExportTimecodeConfig,
+        roughCutOptions: RoughCutOptions? = nil,
+        transcriptOptions: TranscriptExportOptions? = nil,
+        mediaFilename: String? = nil
+    ) -> String {
+        let tb = timecodeConfig.timebase
+        let startTC = timecodeConfig.startTimecodeSeconds
+        switch self {
+        case .srt:
+            return CaptionExporter.exportSRT(
+                from: record,
+                localeIdentifier: record.localeIdentifier,
+                timebase: tb,
+                startTimecodeSeconds: startTC
+            )
+        case .vtt:
+            return CaptionExporter.exportVTT(
+                from: record,
+                localeIdentifier: record.localeIdentifier,
+                timebase: tb,
+                startTimecodeSeconds: startTC
+            )
+        case .fcpxml:
+            return NLEMarkerExporter.exportFCPXML(
+                from: record,
+                timebase: tb,
+                startTimecodeSeconds: startTC
+            )
+        case .edl:
+            return NLEMarkerExporter.exportDaVinciEDL(
+                from: record,
+                timebase: tb,
+                startTimecodeSeconds: startTC
+            )
+        case .premiereCSV:
+            return NLEMarkerExporter.exportPremiereCSV(
+                from: record,
+                timebase: tb,
+                startTimecodeSeconds: startTC
+            )
+        case .transcriptJSON:
+            let resolved = (transcriptOptions ?? .default).withMode(.cleanPass)
+            return TranscriptJSONExporter.exportWordAlignedJSON(from: record, options: resolved)
+        case .transcriptJSONFullTake:
+            let resolved = (transcriptOptions ?? .default).withMode(.fullTake)
+            return TranscriptJSONExporter.exportWordAlignedJSON(from: record, options: resolved)
+        case .premiereTranscriptJSON:
+            let resolved = (transcriptOptions ?? .default).withMode(.cleanPass)
+            return TranscriptJSONExporter.exportPremiereProJSON(from: record, options: resolved)
+        case .roughCutFCPXML:
+            let base = roughCutOptions ?? .default
+            let resolved = RoughCutOptions(
+                minSilenceToCutSeconds: base.minSilenceToCutSeconds,
+                prePadSeconds: base.prePadSeconds,
+                postPadSeconds: base.postPadSeconds,
+                keepRetakesAsDisabledClips: roughCutOptions?.keepRetakesAsDisabledClips ?? false
+            )
+            return RoughCutBuilder.exportFCPXML(
+                from: record,
+                options: resolved,
+                timebase: tb,
+                mediaFilename: mediaFilename,
+                startTimecodeSeconds: startTC
+            )
+        case .roughCutFCPXMLKeepRetakes:
+            let base = roughCutOptions ?? .default
+            let resolved = RoughCutOptions(
+                minSilenceToCutSeconds: base.minSilenceToCutSeconds,
+                prePadSeconds: base.prePadSeconds,
+                postPadSeconds: base.postPadSeconds,
+                keepRetakesAsDisabledClips: true
+            )
+            return RoughCutBuilder.exportFCPXML(
+                from: record,
+                options: resolved,
+                timebase: tb,
+                mediaFilename: mediaFilename,
+                startTimecodeSeconds: startTC
+            )
+        case .roughCutEDL:
+            let resolved = roughCutOptions ?? .default
+            return RoughCutBuilder.exportEDL(
+                from: record,
+                options: resolved,
+                timebase: tb,
+                mediaFilename: mediaFilename,
+                startTimecodeSeconds: startTC
+            )
+        }
+    }
+
+    /// Direct UTF-8 `Data` renderer supporting rational NTSC timebases and custom start timecode offsets.
+    func renderData(
+        record: TakeTranscriptRecord,
+        timecodeConfig: ExportTimecodeConfig,
+        roughCutOptions: RoughCutOptions? = nil,
+        transcriptOptions: TranscriptExportOptions? = nil,
+        mediaFilename: String? = nil
+    ) -> Data {
+        switch self {
+        case .transcriptJSON:
+            let resolved = (transcriptOptions ?? .default).withMode(.cleanPass)
+            return TranscriptJSONExporter.renderWordAlignedUTF8Data(from: record, options: resolved)
+        case .transcriptJSONFullTake:
+            let resolved = (transcriptOptions ?? .default).withMode(.fullTake)
+            return TranscriptJSONExporter.renderWordAlignedUTF8Data(from: record, options: resolved)
+        case .premiereTranscriptJSON:
+            let resolved = (transcriptOptions ?? .default).withMode(.cleanPass)
+            return TranscriptJSONExporter.renderPremiereProUTF8Data(from: record, options: resolved)
+        case .srt, .vtt, .fcpxml, .edl, .premiereCSV,
+             .roughCutFCPXML, .roughCutFCPXMLKeepRetakes, .roughCutEDL:
+            return Data(
+                render(
+                    record: record,
+                    timecodeConfig: timecodeConfig,
+                    roughCutOptions: roughCutOptions,
+                    transcriptOptions: transcriptOptions,
+                    mediaFilename: mediaFilename
+                ).utf8
+            )
         }
     }
 
@@ -529,7 +656,9 @@ nonisolated enum CaptionExporter {
         localeIdentifier: String? = nil
     ) -> [CaptionCue] {
         var rawCues: [CaptionCue] = []
-        for seg in segments.sorted(by: { $0.startSeconds < $1.startSeconds }) {
+        for seg in segments
+            .filter({ $0.startSeconds.isFinite && $0.endSeconds.isFinite })
+            .sorted(by: { $0.startSeconds < $1.startSeconds }) {
             let trimmed = sanitizeCueText(seg.text).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
             let tokens = CaptionWrapPolicy.containsUnspacedCJK(trimmed)
@@ -593,19 +722,86 @@ nonisolated enum CaptionExporter {
     static func exportSRT(
         from record: TakeTranscriptRecord,
         cleanPassOnly: Bool = true,
-        localeIdentifier: String? = nil
+        localeIdentifier: String? = nil,
+        timebase: VideoTimebase? = nil,
+        startTimecodeSeconds: Double = 0
     ) -> String {
-        let cues = buildCues(from: record, cleanPassOnly: cleanPassOnly, localeIdentifier: localeIdentifier)
+        let cues = alignCues(
+            buildCues(from: record, cleanPassOnly: cleanPassOnly, localeIdentifier: localeIdentifier),
+            timebase: timebase,
+            startTimecodeSeconds: startTimecodeSeconds
+        )
         return renderSRT(cues: cues)
     }
 
     static func exportVTT(
         from record: TakeTranscriptRecord,
         cleanPassOnly: Bool = true,
-        localeIdentifier: String? = nil
+        localeIdentifier: String? = nil,
+        timebase: VideoTimebase? = nil,
+        startTimecodeSeconds: Double = 0
     ) -> String {
-        let cues = buildCues(from: record, cleanPassOnly: cleanPassOnly, localeIdentifier: localeIdentifier)
+        let cues = alignCues(
+            buildCues(from: record, cleanPassOnly: cleanPassOnly, localeIdentifier: localeIdentifier),
+            timebase: timebase,
+            startTimecodeSeconds: startTimecodeSeconds
+        )
         return renderVTT(cues: cues, languageTag: localeIdentifier)
+    }
+
+    /// Snaps caption cues to exact rational `VideoTimebase` frame boundaries (eliminating 23.976 / 29.97
+    /// NTSC drift over long takes) and shifts timestamps by `startTimecodeSeconds` (e.g. `01:00:00:00`).
+    static func alignCues(
+        _ cues: [CaptionCue],
+        timebase: VideoTimebase?,
+        startTimecodeSeconds: Double
+    ) -> [CaptionCue] {
+        guard !cues.isEmpty else { return [] }
+        let safeOffset = startTimecodeSeconds.isFinite ? max(0, startTimecodeSeconds) : 0
+        guard let timebase else {
+            guard safeOffset > 0 else { return cues }
+            let shifted = cues.map { cue in
+                CaptionCue(
+                    index: cue.index,
+                    startSeconds: cue.startSeconds + safeOffset,
+                    endSeconds: max(cue.startSeconds + safeOffset + 0.05, cue.endSeconds + safeOffset),
+                    lines: cue.lines,
+                    speakerRole: cue.speakerRole
+                )
+            }
+            return normalizeNonOverlappingCues(shifted)
+        }
+
+        // Enforce strict monotonic non-overlapping alignment directly on exact integer frame counts
+        // so rational NTSC timestamps are never perturbed by arbitrary float separation constants.
+        let offsetFrames = ExportTimecodeConfig(timebase: timebase, startTimecodeSeconds: safeOffset).startFrameOffset
+        let rawFrames: [(start: Int64, end: Int64, cue: CaptionCue)] = cues.map { cue in
+            let s = offsetFrames + timebase.snappedFrameCount(seconds: cue.startSeconds)
+            let e = max(s + 1, offsetFrames + timebase.snappedFrameCount(seconds: cue.endSeconds))
+            return (s, e, cue)
+        }
+        var aligned: [CaptionCue] = []
+        aligned.reserveCapacity(rawFrames.count)
+        var prevEndFrame: Int64 = 0
+        for i in 0..<rawFrames.count {
+            let startFrame = max(prevEndFrame, rawFrames[i].start)
+            var endFrame = max(startFrame + 1, rawFrames[i].end)
+            if i + 1 < rawFrames.count {
+                let nextStart = max(startFrame + 1, rawFrames[i + 1].start)
+                if endFrame > nextStart {
+                    endFrame = nextStart
+                }
+            }
+            aligned.append(CaptionCue(
+                index: i + 1,
+                startSeconds: timebase.exactSeconds(forFrameCount: startFrame),
+                endSeconds: timebase.exactSeconds(forFrameCount: endFrame),
+                lines: rawFrames[i].cue.lines,
+                speakerRole: rawFrames[i].cue.speakerRole
+            ))
+            prevEndFrame = endFrame
+        }
+        return aligned
     }
 
     /// Renders `.srt` from pre-built cues, prefixing speaker roles (`HOST: ...`) when present (`#102`).
@@ -811,6 +1007,12 @@ nonisolated enum VideoTimebase: String, CaseIterable, Identifiable, Codable, Sen
         return max(0, Int64((clamped * exactFPS).rounded()))
     }
 
+    /// Exact wall-clock seconds corresponding to `frames` at this rational timebase (`frames * num / den`).
+    func exactSeconds(forFrameCount frames: Int64) -> Double {
+        let safeFrames = max(0, frames)
+        return (Double(safeFrames) * Double(frameDurationNumerator)) / Double(frameDurationDenominator)
+    }
+
     /// Snaps `seconds` to the nearest integer frame count and formats as a GCD-reduced FCPXML rational string.
     func snappedFCPXMLTime(seconds: Double) -> String {
         fcpxmlTime(forFrameCount: snappedFrameCount(seconds: seconds))
@@ -835,6 +1037,103 @@ nonisolated enum VideoTimebase: String, CaseIterable, Identifiable, Codable, Sen
             y = t
         }
         return max(1, x)
+    }
+}
+
+/// Broadcast export timecode configuration pairing rational `VideoTimebase` with an optional
+/// non-zero timeline start timecode offset (for example `01:00:00:00` on Sony/Canon/RED cameras).
+nonisolated struct ExportTimecodeConfig: Equatable, Hashable, Codable, Sendable {
+    static let `default` = ExportTimecodeConfig(timebase: .fps30, startFrameOffset: 0)
+    static let cinema23_976 = ExportTimecodeConfig(timebase: .fps23_976, startFrameOffset: 0)
+    /// Exact SMPTE `01:00:00:00` at 23.976 NDF = 86,400 frames (`3603.6s` wall clock).
+    static let cinema23_976OneHour = ExportTimecodeConfig(timebase: .fps23_976, startFrameOffset: 86_400)
+    /// Exact SMPTE `01:00:00;00` at 29.97 DF = 107,892 frames.
+    static let broadcast29_97DFOneHour = ExportTimecodeConfig(timebase: .fps29_97DF, startFrameOffset: 107_892)
+    static let highFrameRate59_94DF = ExportTimecodeConfig(timebase: .fps59_94DF, startFrameOffset: 0)
+
+    let timebase: VideoTimebase
+    let startFrameOffset: Int64
+
+    /// Maximum valid frame index strictly below 24 hours (`23:59:59:FF`) for this timebase.
+    static func maxFrameCount24Hours(for timebase: VideoTimebase) -> Int64 {
+        let fps = Int64(timebase.nominalIntegerFPS)
+        if timebase.isDropFrame {
+            let dropFrames: Int64 = (timebase == .fps59_94DF) ? 4 : 2
+            let totalMinutes: Int64 = 24 * 60
+            return (24 * 3600 * fps) - dropFrames * (totalMinutes - (totalMinutes / 10))
+        }
+        return 24 * 3600 * fps
+    }
+
+    init(timebase: VideoTimebase = .fps30, startFrameOffset: Int64) {
+        self.timebase = timebase
+        let maxValid = Self.maxFrameCount24Hours(for: timebase) - 1
+        self.startFrameOffset = min(max(0, startFrameOffset), maxValid)
+    }
+
+    init(timebase: VideoTimebase = .fps30, startTimecodeSeconds: Double = 0) {
+        self.timebase = timebase
+        let maxValid = Self.maxFrameCount24Hours(for: timebase) - 1
+        if startTimecodeSeconds.isFinite && startTimecodeSeconds > 0 {
+            let snapped = timebase.snappedFrameCount(seconds: startTimecodeSeconds)
+            self.startFrameOffset = min(max(0, snapped), maxValid)
+        } else {
+            self.startFrameOffset = 0
+        }
+    }
+
+    var startTimecodeSeconds: Double {
+        timebase.exactSeconds(forFrameCount: startFrameOffset)
+    }
+
+    var formattedStartSMPTE: String {
+        NLEMarkerExporter.formatSMPTE(frameNumber: Int(clamping: startFrameOffset), timebase: timebase)
+    }
+
+    /// Parses a SMPTE timecode string (`HH:MM:SS:FF` for NDF, or `HH:MM:SS;FF` / `HH:MM:SS:FF` for DF)
+    /// into an `ExportTimecodeConfig`. Rejects empty components and mixed delimiter positions.
+    static func parse(smpte: String, timebase: VideoTimebase) -> ExportTimecodeConfig? {
+        let trimmed = smpte.trimmingCharacters(in: .whitespacesAndNewlines)
+        let separators = trimmed.filter { $0 == ":" || $0 == ";" }
+        guard separators.count == 3 else { return nil }
+        let sepArray = Array(separators)
+        guard sepArray[0] == ":", sepArray[1] == ":" else { return nil }
+        if !timebase.isDropFrame && sepArray[2] == ";" {
+            return nil
+        }
+        let parts = trimmed.split(
+            omittingEmptySubsequences: false,
+            whereSeparator: { $0 == ":" || $0 == ";" }
+        ).map(String.init)
+        guard parts.count == 4,
+              parts.allSatisfy({ !$0.isEmpty && $0.count <= 2 && $0.allSatisfy({ $0.isASCII && $0.isNumber }) }),
+              let hh = Int(parts[0]),
+              let mm = Int(parts[1]),
+              let ss = Int(parts[2]),
+              let ff = Int(parts[3]),
+              (0...23).contains(hh),
+              (0...59).contains(mm),
+              (0...59).contains(ss),
+              (0..<timebase.nominalIntegerFPS).contains(ff) else {
+            return nil
+        }
+
+        let fps = timebase.nominalIntegerFPS
+        let totalMinutes = hh * 60 + mm
+        let frameNumber: Int64
+        if timebase.isDropFrame {
+            let dropFrames = (timebase == .fps59_94DF) ? 4 : 2
+            // Reject invalid dropped frame numbers (00, 01 on non-10th minutes at 29.97 DF; 00..03 at 59.94 DF)
+            if ss == 0 && (mm % 10) != 0 && ff < dropFrames {
+                return nil
+            }
+            let totalNominal = Int64(hh * 3600 + mm * 60 + ss) * Int64(fps) + Int64(ff)
+            let dropped = Int64(dropFrames) * Int64(totalMinutes - (totalMinutes / 10))
+            frameNumber = max(0, totalNominal - dropped)
+        } else {
+            frameNumber = Int64(hh * 3600 + mm * 60 + ss) * Int64(fps) + Int64(ff)
+        }
+        return ExportTimecodeConfig(timebase: timebase, startFrameOffset: frameNumber)
     }
 }
 
@@ -1029,12 +1328,15 @@ nonisolated enum NLEMarkerExporter {
         from record: TakeTranscriptRecord,
         timebase: VideoTimebase,
         linkedAudioTracks: [FCPXMLLinkedAudioTrack] = [],
-        shotMarkers: [FCPXMLShotMarker] = []
+        shotMarkers: [FCPXMLShotMarker] = [],
+        startTimecodeSeconds: Double = 0
     ) -> String {
         let maxAudioDur = linkedAudioTracks.map(\.durationSeconds).filter(\.isFinite).max() ?? 0
         let safeRecordDur = record.durationSeconds.isFinite ? record.durationSeconds : 0
         let totalDurationSec = max(safeRecordDur, maxAudioDur, 1.0)
         let totalFrames = max(Int64(timebase.nominalIntegerFPS), timebase.snappedFrameCount(seconds: totalDurationSec))
+        let startFrames = ExportTimecodeConfig(timebase: timebase, startTimecodeSeconds: startTimecodeSeconds).startFrameOffset
+        let tcStartStr = timebase.fcpxmlTime(forFrameCount: startFrames)
         let totalTimeStr = timebase.fcpxmlTime(forFrameCount: totalFrames)
         let titleEscaped = xmlEscape(record.scriptTitle)
         let tcFormat = timebase.isDropFrame ? "DF" : "NDF"
@@ -1058,7 +1360,7 @@ nonisolated enum NLEMarkerExporter {
                 """
             )
             assetClips.append(
-                "                    <asset-clip ref=\"\(rid)\" lane=\"\(track.lane)\" offset=\"0s\" name=\"\(safeName)\" duration=\"\(trackDurStr)\" audioRole=\"\(safeRole)\"/>"
+                "                    <asset-clip ref=\"\(rid)\" lane=\"\(track.lane)\" offset=\"\(tcStartStr)\" name=\"\(safeName)\" duration=\"\(trackDurStr)\" audioRole=\"\(safeRole)\"/>"
             )
         }
 
@@ -1100,7 +1402,7 @@ nonisolated enum NLEMarkerExporter {
         markerLines.reserveCapacity(prepared.count + shotMarkers.count)
         let oneFrameStr = timebase.fcpxmlTime(forFrameCount: 1)
         for item in prepared {
-            let startStr = timebase.fcpxmlTime(forFrameCount: item.clampedStart)
+            let startStr = timebase.fcpxmlTime(forFrameCount: startFrames + item.clampedStart)
             let valueEscaped = xmlEscape(item.marker.label)
             let noteEscaped = xmlEscape(item.marker.kind.displayLabel)
             if winningChapterIDByFrame[item.clampedStart] == item.marker.id {
@@ -1114,12 +1416,12 @@ nonisolated enum NLEMarkerExporter {
             }
         }
 
-        for shot in shotMarkers.sorted(by: { $0.startSeconds < $1.startSeconds }) {
+        for shot in shotMarkers.filter({ $0.startSeconds.isFinite }).sorted(by: { $0.startSeconds < $1.startSeconds }) {
             let clampedStart = min(max(0, totalFrames - 1), timebase.snappedFrameCount(seconds: shot.startSeconds))
             let maxRemainingFrames = max(1, totalFrames - clampedStart)
             let rawDurFrames = max(1, timebase.snappedFrameCount(seconds: shot.durationSeconds))
             let clampedDur = min(rawDurFrames, maxRemainingFrames)
-            let startStr = timebase.fcpxmlTime(forFrameCount: clampedStart)
+            let startStr = timebase.fcpxmlTime(forFrameCount: startFrames + clampedStart)
             let durStr = timebase.fcpxmlTime(forFrameCount: clampedDur)
             let valueEscaped = xmlEscape(shot.label)
             let noteEscaped = xmlEscape(shot.note)
@@ -1148,9 +1450,9 @@ nonisolated enum NLEMarkerExporter {
             <library>
                 <event name="Dante for Creators">
                     <project name="\(titleEscaped)">
-                        <sequence format="r1" duration="\(totalTimeStr)" tcStart="0s" tcFormat="\(tcFormat)">
+                        <sequence format="r1" duration="\(totalTimeStr)" tcStart="\(tcStartStr)" tcFormat="\(tcFormat)">
                             <spine>
-                                <gap name="\(titleEscaped)" offset="0s" duration="\(totalTimeStr)" start="0s">\(childrenBlock)
+                                <gap name="\(titleEscaped)" offset="\(tcStartStr)" duration="\(totalTimeStr)" start="\(tcStartStr)">\(childrenBlock)
                                 </gap>
                             </spine>
                         </sequence>
@@ -1167,7 +1469,12 @@ nonisolated enum NLEMarkerExporter {
 
     /// CMX 3600 / DaVinci Resolve EDL exporter with exact SMPTE ST 12-1 drop-frame timecode (`;`, `FCM: DROP FRAME`),
     /// quantized-frame priority deduplication, integer `outFrame = inFrame + 1`, newline-stripped `TITLE:` / `|M:`, and 999-event CMX limit guard (`#105`).
-    static func exportDaVinciEDL(from record: TakeTranscriptRecord, timebase: VideoTimebase) -> String {
+    static func exportDaVinciEDL(
+        from record: TakeTranscriptRecord,
+        timebase: VideoTimebase,
+        startTimecodeSeconds: Double = 0
+    ) -> String {
+        let startFrames = Int(clamping: ExportTimecodeConfig(timebase: timebase, startTimecodeSeconds: startTimecodeSeconds).startFrameOffset)
         let safeTitle = sanitizeEDLField(record.scriptTitle, maxLength: 120).uppercased()
         let fcm = timebase.isDropFrame ? "DROP FRAME" : "NON-DROP FRAME"
         var lines: [String] = [
@@ -1237,16 +1544,21 @@ nonisolated enum NLEMarkerExporter {
         }
         placedEvents.sort { $0.frame < $1.frame }
 
+        let maxEDLInFrame = Int(clamping: ExportTimecodeConfig.maxFrameCount24Hours(for: timebase) - 2)
+        var emittedAbsoluteInFrames = Set<Int>()
         var eventIndex = 0
         for placed in placedEvents {
             if eventIndex >= 999 { break }
-            let targetFrame = placed.frame
+            let rawIn = startFrames + placed.frame
+            if rawIn > maxEDLInFrame { break }
+            let clampedIn = max(0, rawIn)
+            guard emittedAbsoluteInFrames.insert(clampedIn).inserted else { continue }
             let marker = placed.marker
             eventIndex += 1
 
             let eventNum = String(format: "%03d", eventIndex)
-            let tcIn = formatSMPTE(frameNumber: targetFrame, timebase: timebase)
-            let tcOut = formatSMPTE(frameNumber: targetFrame + 1, timebase: timebase)
+            let tcIn = formatSMPTE(frameNumber: clampedIn, timebase: timebase)
+            let tcOut = formatSMPTE(frameNumber: clampedIn + 1, timebase: timebase)
             let color: String
             switch marker.kind {
             case .retake:        color = "ResolveColorRed"
@@ -1272,23 +1584,30 @@ nonisolated enum NLEMarkerExporter {
         exportPremiereCSV(from: record, timebase: timebase(forIntegerFPS: TakeExportFormat.normalizedFrameRate(frameRate)))
     }
 
-    static func exportPremiereCSV(from record: TakeTranscriptRecord, timebase: VideoTimebase) -> String {
+    static func exportPremiereCSV(
+        from record: TakeTranscriptRecord,
+        timebase: VideoTimebase,
+        startTimecodeSeconds: Double = 0
+    ) -> String {
+        let startFrames = Int(clamping: ExportTimecodeConfig(timebase: timebase, startTimecodeSeconds: startTimecodeSeconds).startFrameOffset)
         var lines: [String] = ["Marker Name,Description,In,Out,Duration,Marker Type"]
         lines.reserveCapacity(1 + record.markers.count)
         let zeroTC = timebase.isDropFrame ? "00:00:00;00" : "00:00:00:00"
-        let sorted = record.markers.enumerated().sorted { lhs, rhs in
-            if lhs.element.timestampSeconds != rhs.element.timestampSeconds {
-                return lhs.element.timestampSeconds < rhs.element.timestampSeconds
+        let sorted = record.markers.enumerated()
+            .filter { $0.element.timestampSeconds.isFinite }
+            .sorted { lhs, rhs in
+                if lhs.element.timestampSeconds != rhs.element.timestampSeconds {
+                    return lhs.element.timestampSeconds < rhs.element.timestampSeconds
+                }
+                let lhsPrio = chapterPriority(for: lhs.element.kind)
+                let rhsPrio = chapterPriority(for: rhs.element.kind)
+                if lhsPrio != rhsPrio {
+                    return lhsPrio > rhsPrio
+                }
+                return lhs.offset < rhs.offset
             }
-            let lhsPrio = chapterPriority(for: lhs.element.kind)
-            let rhsPrio = chapterPriority(for: rhs.element.kind)
-            if lhsPrio != rhsPrio {
-                return lhsPrio > rhsPrio
-            }
-            return lhs.offset < rhs.offset
-        }
         for (_, marker) in sorted {
-            let frameNum = Int(timebase.snappedFrameCount(seconds: marker.timestampSeconds))
+            let frameNum = startFrames + Int(timebase.snappedFrameCount(seconds: marker.timestampSeconds))
             let tc = formatSMPTE(frameNumber: frameNum, timebase: timebase)
             let name = csvEscape(marker.label)
             let desc = csvEscape(marker.kind.displayLabel)
@@ -1334,7 +1653,7 @@ nonisolated enum NLEMarkerExporter {
             let totalSeconds = safeFrame / fps
             let secs = totalSeconds % 60
             let minutes = (totalSeconds / 60) % 60
-            let hours = totalSeconds / 3600
+            let hours = (totalSeconds / 3600) % 24
             return String(format: "%02d:%02d:%02d:%02d", hours, minutes, secs, frames)
         }
 

@@ -5,13 +5,17 @@
   "compatibility_flags": ["nodejs_compat"],
   "main": "@tanstack/react-start/server-entry",
   "workers_dev": false,
-  "preview_urls": true,
+  "preview_urls": false,
   "routes": [
     {
       "pattern": "creators.usedante.app",
       "custom_domain": true
     }
   ],
+  "vars": {
+    "DANTE_AUTH_ORIGIN": "https://auth.usedante.app",
+    "DANTE_GO_API_ORIGIN": "https://api.usedante.app"
+  },
   "observability": {
     "enabled": true
   }

@@ -1,0 +1,752 @@
+[
+  {
+    "id": "B07-001",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQF92Jm5tS-qJ9tvOSy-oSqmd0YUBo3OgScnN7w7AN6GEDB32Zdqq74yBgpnKAHuPTlu1EGWholV7cfEK_nFjT--d87BAkO3FLzGS6PJ1zdhUvpqo0LVU2WnBnr-jMbJBDcZnHDN4EefF_TEl0awtcG2LBJlHa_LRWt-_I2pnJFYTNsocDhpysP6SOjIYCicP6bJAkc=",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Viewers immediately notice eye darting side-to-side when speakers read wide text blocks on a teleprompter.",
+    "user_detail": "Videographers on r/videography note that even with a beam-splitter prompter, wide text margins force the talent's eyes to visibly scan left-to-right across the glass, creating a dead-giveaway scripted look."
+  },
+  {
+    "id": "B07-002",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQExDCjBYDgCDGAlj4PihSoU_SaC8WqtDEyjpFfa4-fu2Wrf08i-NI9nVVHZ99oINTRiJgJj5WGl2Utx1zMy3x6wxvFuPrxyxYmYBmlprUM89g2u4bc1GjKNvqsUFDWV30WvDZdWVYxR35wo8fLRt-nq8sK_lhDWVDz2xRd2qOI5QPtswC_ldWq-eGeL6iE4AkmQo75aZ7wHgg==",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Slight physical shifts in teleprompter alignment force talent to stare at unnatural screen corners to fake lens eye contact.",
+    "user_detail": "Users report that if a teleprompter rig shifts even slightly relative to the camera lens, the speaker has to look toward the bottom corner of the glass to appear aligned with the lens, ruining natural eye-line."
+  },
+  {
+    "id": "B07-003",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHab0oWx_Fxs-nw5iHSGjfWQh1bwRxq6bh8uGxCdDUzTv5BDlDuzRV_Rz4ttQgGTt_cGH0v0_OYnyZ-_6F4SFrRLrjHEy-dEpjJlkpKVlduSIrIkwCEBBVt82H1R0hPHHm5Go0ydXOtUUAhUgfRgqRvPiJHadou5yO2fgTxEGLcQPWY9lHgjL0BWvmSWDtfU7H991nl3r1YoRoe8nDQzVpCgG6J",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Fixed-speed auto-scrolling teleprompters force speakers to rush or pause awkwardly, killing natural cadence.",
+    "user_detail": "Shooters complain that constant-speed scrolling forces talent to either race to catch up with the text or stall unnaturally waiting for the next line, making delivery feel stiff and robotic."
+  },
+  {
+    "id": "B07-004",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQEl5ylECy57nK4OyJlghgO_237N87CvgrRVr9mc_jtrX-s2aVOCCHyUbd-JK_JLrNHbV2xQSIl1J215lZWH51TkYOmSHaO7JXi9MUg_eJZPv4vwY3Nx9hMGyJtk75jv1_ZUQh9xbH8T6owdy30zNZZP0apCSWRxPSWRyUbMw3xnQP42-jyRBPTHuqZ4y8i-Gl6xWiBCwCmoQ-nISg==",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Budget split-beam teleprompter glass produces double-reflections and ghosted text.",
+    "user_detail": "Videographers warn that cheaper teleprompter glass causes echoing or double-image text reflections, making scripts harder for talent to read quickly under studio lighting."
+  },
+  {
+    "id": "B07-005",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQEr45lz4XvExUyAFHpJt7oLp98CiYMYUm0jc3YUjRBzB4qvzv85bFTugYoXK2VL87fo-F1vNZMCaosnZc9Hs28iRwepaHbm6QkcNxwTap30mF1qQcmVX7ULue9p4lndrSXKfg2NMPqiGDvClhM10_1fhBksG3EIAaBN4pHvybC5vf6yOhbf3sKVzSADoDlH-o15g8l6RlJ2h9dGkHwA",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Large 12-to-15-inch tablet teleprompters at close range exaggerate horizontal eye movement on camera.",
+    "user_detail": "Several r/videography users note that putting a large iPad prompter close to the talent makes eye scanning painfully obvious unless the app lets them aggressively narrow the text column."
+  },
+  {
+    "id": "B07-006",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQH3tbvQqnlmIWxta95SQvnDo4q66pW-EAR-wnz-9F4OpulvNcPvK7NuhO7DFSKAYowawSLYIPY5I-T1PubkmuavsZRkTYNrFFvx3rQiFI6U3-wKqDw41gWUSLqtyDW10qAr4hZIutX5fe-NMEI5GgFBpO_Tu-VHJ53j-IudtijtRORubJKHU6T130RgdqLlbe_HMetTCFx_5GVl",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "All-in-one desktop prompters like Elgato Prompter have limited mounting points and non-folding bulk.",
+    "user_detail": "Creators praise single-cable desktop prompters for calls but complain about relying on a single 1/4-20 mounting point and bulky non-collapsible housings that are awkward to pack for location shoots."
+  },
+  {
+    "id": "B07-007",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQG7C3UnDHNFDGJkRdJdsDbuP2LqXZvqF4JIp_XX0wTeH3CE2IU9zm4PNK7rKjwBzInp3JsbnLlzIoxnInuxfdEL9zgCiyobf8m6qpObkWe3Ou2aq2btsqLArbPOb7fb2bZ06F9IIVSkmNIfJgKr-YmU1_VDFE67oS62eEWdbHsnYZzW5DLorQ2jDIdbNS43MLNa",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Fragile teleprompter trays force heavy cameras onto unstable brackets instead of standard rails or light stands.",
+    "user_detail": "Solo shooters complain about clunky prompter brackets that require mounting heavy cinema or mirrorless rigs directly onto flimsy trays rather than attaching cleanly to standard 15mm rails or separate stands."
+  },
+  {
+    "id": "B07-008",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQGZv_UiX6zDslMVlt7IOvZyiaxDXmDNqm7XHaCBs2o5kLvOuLqCWZbwDP99icQ6ZPc2hopo2IF1-QT4xAa2ZHv6RJtwLa7dVBwy8KsCAcElNale0t54zO-Mu4y4vZ1NSG9zU-cxjM8kWnbhoIrp7G0TVzo7cofvvpaPF553jc1HVjjC8C3Vic6Sg3RAq9FwGZeavkj6Qi4VZ0mT",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Teleprompter screen light reflects back into the lens, causing hazy, washed-out, blue-tinted footage.",
+    "user_detail": "Users shooting with Elgato, Desview, and Neewer prompters report milky, hazy video when prompter brightness is too high or ambient light leaks behind the glass, requiring strict black backgrounds and lowered brightness."
+  },
+  {
+    "id": "B07-009",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQFAw7HR1dP6TVThwcg76Iiq1C7IFly__l9FCnhvLqyh7-LYQalt9keTTvNxFTZs5HGRffGEXBdZHPQM2NyUHV5T_lcjkQcaxGJf_kAIUdwtw-d8fFZMJmUaoW6_qoYX7r7oa-QgSg_UBBbm93b3N6VqUTBWYCDEWhlFMGu1yFJRXg==",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Direct lens-thread teleprompter mounts vignette wide-angle lenses, strain lens barrels, and confuse autofocus.",
+    "user_detail": "Videographers report that mounting prompters via filter threads on 24mm or wider lenses introduces housing vignetting, puts physical stress on focusing elements, and causes autofocus hunting."
+  },
+  {
+    "id": "B07-010",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQEMh0aJPKyQ5l1q11UrBdbLWJOBTtsDOnjyT0G2nlM9pHB5BVb9hGW0xB2fzCKCcmYH5Oz5wvnsY3mjDjGcqEPXjpv-DtAIJ2hi6ajRg5AsHjAUVqzrKhZB-jeWcvUeWBz4bVKs1FhuUVGx_PqNR3X03Kegk2Te3cVXiMrtPGfbaYDBj_eBTZPcbDKVXf4JYZc=",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Extended-display teleprompters cause camera auto-exposure to pump whenever bright windows appear on screen.",
+    "user_detail": "When using an Elgato Prompter as a desktop monitor, bright app chrome or flashing notifications reflect through the beam-splitter and make auto-exposure hunt and wash out the image."
+  },
+  {
+    "id": "B07-011",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQG7CJzeden_UJJzb9m0OrTvl463HLsw7kcJjx8SoyAUEn_gq4FoARZOHed1zR5fZaEdaRZfY3z6et6yY8GICxB8tz7Q2CkXi0X9GKEm2qCAuilogjfKyxDbjruuUq3iSJDDrMY6c4lZnT1MkGb776Ek19FpgzZE_js1wlEd3qO68nNYlMRnZHR0XaYHM_z29BZq0IIehal4zl82yw==",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Bluetooth teleprompter remotes freeze for 10 to 20 seconds mid-take due to stalled input queues or 2.4GHz interference.",
+    "user_detail": "Users report Bluetooth clickers and remotes randomly dropping out or freezing for up to 20 seconds when wireless mics, routers, or OS sleep states interfere with the connection."
+  },
+  {
+    "id": "B07-012",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHkfU8epoo9xHNUOsxZjMFY2fXoPzYcAcSAuUz-hrumO0JKBd12p0T3l3rMQkXms-4CcNio4iasKL45xdjtnZdbjifNSENg_lrn5yON83FRTy99JLlDmcSWOZ-NU6Fxvz2kCOc3omsKvyHRDVyFjKiRLKRjyVHMtAjFIwQ-e8lF0bz2ZPtkS60K4xqd7sTXk-IKEmj74h7WVDD10U3Yfw==",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Clicky tactile buttons on standard Bluetooth teleprompter remotes bleed into lavalier microphone recordings.",
+    "user_detail": "Videographers complain that standard Bluetooth media clickers make audible button clicks picked up cleanly by nearby lav mics, forcing them to hunt for silent mice or foot pedals."
+  },
+  {
+    "id": "B07-013",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQEus2u9uCm4gem4L-cax6fNsIRYsWYiQlAaXBM86_9PwgxdTORd0FAeQmABM1E3t7kAnaqexpbk7cV6QTorp9u8W6sm_LrJ-SSmZ5rO6PhFd6URInKZu-kf_Ceq20ciR_K4pfCwov64p8qC6PhhvK9BIllh9KZeLVsgZyh01aZx0dzW",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Built-in voice-sync teleprompter algorithms lag at paragraph breaks, skip ahead abruptly, or lose place on stumbles.",
+    "user_detail": "Professionals report abandoning native voice-tracking features in hardware prompters because the scroll lags behind at paragraph breaks or jumps wildly when a speaker pauses or ad-libs."
+  },
+  {
+    "id": "B07-014",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQFO-jMWpjbVotobGjIVamtm3j4k5-viPG8QEKrjddvHVseEtuqwmqlsMPGKgZZdDupimP1JyMMP8tBZLAJhJbBKbQLRS-rBxrZX7sBhdxLrw2bmJqd0xK9BggUcOR_jy0kHA-WyJA2eOCaMHV9JVt5PG2_X7ZVWFWV5wnfnf2AA-Qn2v3YLcyv6dYm5qmDsVT38QOQDK5dlEuqd",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Controlling an iPad teleprompter over Wi-Fi or Sidecar from a Mac suffers latency and mid-take disconnects.",
+    "user_detail": "Shooters trying to mirror or remote-control an iPad rig from a Mac over Sidecar or Wi-Fi complain of noticeable scroll lag and dropped connections in the middle of client takes."
+  },
+  {
+    "id": "B07-015",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHBY1AOlKDSNgOKCOLJVe1QZwAAUJgCO5hfCflhdQSEaw-VE3pyBkN4CZ4AhO29uQWixB8SqfmGGF8-5JJ0rbgka1u30042tOyV79BZAiA0RH2-R7ickVJvHumb7GFx6hnWud4nwS7xbTxZgjbHPs239pAyXP-XwjK8_srPZDO8Ic-8sgS5L0v4rpPSNhW-cT1A3uxHacnvgTuN",
+    "category": "Team & Collaboration",
+    "severity": "High",
+    "complaint_summary": "Clients scatter vague video revision notes across WhatsApp, Slack, email, and voice memos instead of review links.",
+    "user_detail": "Freelance videographers vent about clients sending fragmented WhatsApp texts or voice notes like 'at 0:12 make the text bigger' when three text layers are on screen, forcing guesswork."
+  },
+  {
+    "id": "B07-016",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHlhT6USHJsSQwpn0OVXDIGDu2m5zVjg1ShH6wNiAr96Xjhdi0Cd4zAgJkB9fj3gGXRYyDNg5i0bbUeACHf5vFYpApRPVy_Lgvt7HTB-GOrVmdGm516pJOTL9rqDc2QWy5RWcQrTKhK8EeuJ-1BnB3M9z4WQKB5SjEwvXD7eZNRQjAU5wVwkTVeWkoF4mi_fB-hjFyRSIKFxw==",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Non-technical clients find Frame.io intimidating, refuse to log in, and fall back to screenshots and emails.",
+    "user_detail": "Editors note that older or non-creative stakeholders get confused by timecoded pin-point review interfaces in Frame.io and revert to emailing screenshots unless hand-held with Loom tutorials."
+  },
+  {
+    "id": "B07-017",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHmyHKb5aflm6wolD0VienQBTaZBUVqGG_wflH6V5yQDFz3RTvCo3IOSD09Bycqm657EIJW9WPCvnQMIIbUhs0B_hRXS9-QPPZTzvFlAX0tmcHjrocI6R2Ltw-g76K67H1p23fz6aFlIQ0HHrg_EmfFyyHDMjqGxJsHiiPO1YPhViZb8EIQHLNBtyy-As_FwTLxp0vh",
+    "category": "Team & Collaboration",
+    "severity": "High",
+    "complaint_summary": "Multiple corporate stakeholders leave contradictory review notes on the same cut with no single decision-maker.",
+    "user_detail": "Videographers describe 'too many cooks' reviews where marketing, PMs, and directors independently leave conflicting timestamped edits, forcing the editor to mediate internal politics."
+  },
+  {
+    "id": "B07-018",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQEU54cqNCE895GsUe925xLxaeCRhxE6fR0lr0kavbuSSN34XadIitfQdJE3oQtfR7skm9hqLWPLVKdxUgYdjlC6WsU2HZzft2PqkGb-YjfUQncIXl8HeK3ZJFbrWYzKjcyhE67bP3c_Oc9Bw4G_Kju9zMonNwsi",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Adobe's Creative Cloud bundle for Frame.io caps teams at 2 members and 100GB, forcing costly standalone upgrades.",
+    "user_detail": "Small agencies and freelance collectives complain that Frame.io's per-seat pricing scales steeply as soon as you exceed the limited Creative Cloud bundle cap."
+  },
+  {
+    "id": "B07-019",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQEU54cqNCE895GsUe925xLxaeCRhxE6fR0lr0kavbuSSN34XadIitfQdJE3oQtfR7skm9hqLWPLVKdxUgYdjlC6WsU2HZzft2PqkGb-YjfUQncIXl8HeK3ZJFbrWYzKjcyhE67bP3c_Oc9Bw4G_Kju9zMonNwsi",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Frame.io V4 broke legacy review links and disrupted NLE round-tripping outside Premiere Pro.",
+    "user_detail": "Editors migrating to Frame.io V4 report that older review links could not be edited seamlessly and DaVinci Resolve panel integrations suffered friction compared to legacy workflows."
+  },
+  {
+    "id": "B07-020",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQFfKkiO7dfiad89i45YYXLJGTUX5Ri8qUvUPO35ZZbKQVcpg3phqiDGwYVV3tSCxMUw0lDzsIxntUznGQLhGPFvZOeM6-oPn_EETtL_bMdEsWSNzU7x7RW3jjnDgySuJMIXXkKkxbxbW72adaSBXKg2yk_ihr5ltR5pmW5MJ4U3kL25bm4X-Fs4r92i2FOuuZsI4CWFYYY=",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Long multi-cam takes drift out of audio sync over 40+ minutes even when jammed with external timecode boxes.",
+    "user_detail": "Shooters point out that external timecode boxes only align the start frame—without genlock, internal camera crystal clocks drift several frames from external audio recorders over long interviews."
+  },
+  {
+    "id": "B07-021",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQG31DCfn44fTnI6CiyBcfnjj6AQOypemHbt7sMXlkFp8g2fGH6-INaxU2bnJRbFvDxZ3jdBz8lBQhQakBD8WiF7gS3hDiS-iTD033t_e4gaHDf0UzNp8APAECb3DO-k7hegqW_PdqWo9JdRqMCgvxNXS6FaQLHH4Io1mUYwQY9_ZUR7AtKiccok2bXqvcX4aL6hfkfaIoKKsdIBWDM=",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Variable Frame Rate (VFR) phone footage breaks waveform and timecode sync mid-take in multi-take shoots.",
+    "user_detail": "Editors mixing iPhone or screen-recorded clips with mirrorless cameras report that sync aligns at the head of a take but falls apart midway, forcing slow Shutter Encoder transcodes to CFR."
+  },
+  {
+    "id": "B07-022",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQFR8lheBPcv0ABRJLSDcpm7rWTzFouR3fph9qEscRLhwuT1VB3-GkLb-AlnLiCHnu7qk2AwcZ4B5GpYRyb3Tckmo06Sw28LQlSp9qt8a8FX8lATVNWiKENVPM9zEuip1osbnj32kZZ_OcP0-fUZKAMYPRJ5Z2U81U3IBFz2qEOPItbmkSCbEpZhpp_AU193UiA1LAz7LrDwFIks9alxSQ==",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Repeatedly starting and stopping short takes on mirrorless bodies introduces a consistent 1-to-2-frame audio/video offset.",
+    "user_detail": "Videographers shooting rapid multi-take sessions on Sony FX3/FX6 or Blackmagic cameras report pipeline latency offsets where timecode matches but picture lags audio by 1-2 frames."
+  },
+  {
+    "id": "B07-023",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQGe97fLU_nxaYzN3EVCYk1iaInQnGBDFJ0hbrWdqOrzRGBFLPUUUppkBVYsWtBPgyQzca1NIPSx0yHsTTWI9Gt8WfJo8XKuu1q1gx5nEM3chrdrGCRVYWhggEXhh8iRZJH3iMIwK_Kk-L34SVw1_lnmDoigt52hLr6u2WvCyE_V",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Exported SRT and TTML subtitle files drift out of sync on 23.976 fps or non-zero start timecode timelines.",
+    "user_detail": "Editors complain that caption exports from major NLEs randomly introduce timing delays when timelines start at 01:00:00:00 or use broadcast 23.976 drop-frame rates."
+  },
+  {
+    "id": "B07-024",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQGe97fLU_nxaYzN3EVCYk1iaInQnGBDFJ0hbrWdqOrzRGBFLPUUUppkBVYsWtBPgyQzca1NIPSx0yHsTTWI9Gt8WfJo8XKuu1q1gx5nEM3chrdrGCRVYWhggEXhh8iRZJH3iMIwK_Kk-L34SVw1_lnmDoigt52hLr6u2WvCyE_V",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "NLEs lack direct options for broadcast frame-accurate hh:mm:ss:ff caption timecodes instead of milliseconds.",
+    "user_detail": "Editors delivering captions to TV networks or streaming platforms report frustration that standard NLE exporters default to millisecond SRT timestamps and poorly support strict broadcast specs."
+  },
+  {
+    "id": "B07-025",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQGAd7HkIxlZpXqcmAj09P6bdvvuz4TgcGQaIW4Odw6qvI9FZuTd4pEa-t1l8Oovt6CgyqUNn38IFVvFQztXjpUJXzFKyeDpjDjrEfHfyTwZpISaS2uGoaA7LBQ1uyhrD1mcFLPe3X1Aaf1RPZqcDz-HEt5TjDJdwsqTgmD71SutOH3LejXoW70WDPQYuCVuH2YjX0VQUBS5",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Navigating deeply nested menus to export an SRT sidecar in Premiere Pro lags badly on large projects.",
+    "user_detail": "Premiere Pro users complain that a simple SRT export is buried in slow, sluggish menus that hang or take an agonizingly long time to respond in heavier timelines."
+  },
+  {
+    "id": "B07-026",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHPCYwSQ7pG1ZPrtZu81Al6_QFT7y7qvGTLM3ZB_2FNEYX_DzkR9Fkfiq6Ub82oq67A5NG_sJoptozVqY96Ovi-z6kPG9rCl8P9DPy4Bj05Tu_rFDsfKcgk5JBh67z9AMTiVaS0_a5_TwD3FSmHM6U0t-j89DvMg-CCWwdiGeWevGVqWhtwBF7IHemo2j2MnIFD-flFuiKyFaWJwVsu",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Final Cut Pro caption styles and custom fonts revert to raw Arial with broken outlines upon final export.",
+    "user_detail": "FCP editors frequently vent that carefully styled captions break or reset to ugly default Arial text during render/export, forcing them to rebuild subtitles with third-party title plugins."
+  },
+  {
+    "id": "B07-027",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHH6ft2OSZul6sN9v4zi9hWO1Lr1uVxi4aStwPqV1JuH5Sg19CXRW2EHG-dOOADIbD9rjykFbvEAx8zFxSU7FnB-XnrCVAB8H9p3Gf0TYG2n8i2VkNXTtM75q3Aa_wAjfEkRzp2VITT1Zsjqch8SluYcyMZ9LiOJJOEgysV_S3WRPHWUHxjEhy8BpNYzwupd2OiCvu-bd5YTTcOtA==",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Rigid NLE subtitle tracks force one uniform style across the entire timeline, clashing with lower thirds and graphics.",
+    "user_detail": "DaVinci Resolve and Premiere editors complain that global subtitle track styling makes it painful to resize or reposition individual captions when a scene has motion graphics at the bottom."
+  },
+  {
+    "id": "B07-028",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQGFivW1oZOiazYGar0jBtYA7DmrlSiWdRaIpwCTHpHsAd8ExPQmSdV_HYT9K8mQHGdyvGRPkHw6w2yWTpyrFgAf6EBj0YOGwdZ1-XgarnlcCvaM-Uv2IXZcCDpgoBlR1BG7nGx1KNkPErBiZUm2vGogRxCpiCI9rBNvKc_XGVsXrkYiXnjV7S4XyX13ij6hrDjiDW17YbWp91su2t-Y",
+    "category": "AI Features & Captions",
+    "severity": "High",
+    "complaint_summary": "AI auto-captions and voiceover tools generate awkward mid-sentence line breaks, overlapping cues, and invalid timestamps.",
+    "user_detail": "Editors report spending hours doing manual SRT cleanup—fixing broken punctuation, overlapping cue ranges, and awkward line splits—even building custom browser scripts just to sanitize AI SRTs."
+  },
+  {
+    "id": "B07-029",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQGn5oey-EmFCzZxnxdYv-2GRmV36-tPcZkyx3JMwpa24elBFSQ1_Zi9FBY12HEJ_d2bcevJsl2VywQal6y3UDKW7X6VB9IjI2G1HytT0n09hecJwgp2Elq-od3OtYQ0Wg0od5mOCfYsTzjjCIUU2OwHWA3rpvDIY16gvp5mbX84gzOWiin1xGciXE6v3zi6mjxWvM3zyHfLqTF0",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Sifting through 30 to 60 minutes of repeated talking-head takes to assemble one clean string takes hours.",
+    "user_detail": "Editors describe the 'take maze' where speakers stumble, clear their throats, and repeat every sentence 3 to 5 times, turning a short final video into an exhausting assembly grind."
+  },
+  {
+    "id": "B07-030",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQEzrZXTM_1cAEyQvwFYgAlWG2XDtp8yKvamCnsa04PCPawBugeHiBPvddNsbgHUwmguOtfAaQnbPwFSdzbBgR5m0IuWFuyyb7I6RSkHBlncK3MKIJvUDIjcEChp1oJkT5YseTNHUWoqAxQKpJs4LsYjNH6vnUCoX2zAke_JomWqggUg2gUBIYK3IB2pQQjLiGritJBAAZ1WNiIcZcSZAQt_WA==",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Cleaning dead air, filler words, and botched lines from a 15-minute recording eats hours before creative editing starts.",
+    "user_detail": "Creators and editors vent that the base-edit cleanup of 'ums', 'likes', and false starts creates a brutal time ratio that drains all creative energy before pacing or visuals even begin."
+  },
+  {
+    "id": "B07-031",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQFVze9EDTiow-OZvL_4q5jRth35DscYEbohbMtpK8sBvIFoEAn1ctyh8LQC5GVJtolvUDrCdfxm8vIV0z73RJ0d1LpgErkAPp9m0-DWRdGYen5kJvA-X-oDyiBqEHJOsvLqEnJbZl21BMlg6ohvMN71DQbNtyC1k6AOBaZOd6j2x7GZ6B0CJewqMjiAWkvV6mJXgmnHXCSrHlDYurwo",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Rescuing flat, monotonous talking-head takes with endless punch-ins and jump cuts feels mind-numbing.",
+    "user_detail": "Editors complain that even after stripping bad takes, lifeless delivery forces them into repetitive manual keyframing of 4K punch-ins, jump cuts, and caption animations to keep viewer retention."
+  },
+  {
+    "id": "B07-032",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHTE4RgH4ntdYXmxprnqyqIknr0uypDG2NcyIXWIUPkQCTUW4UYeUyIn9kniggJOZ_W_AfxwgweMPwsVhpuzAccH5zxQLQDXhrPFvrAipm7jNmSuSYMxA47NIfp9r0S5mVvFVx40VVmaO2Xh1yq5-51WdDbcrChahljUPkS26L0EVAc7uo-VbIo2b88JPs-1zUq1tAVXrvq32vhCQ==",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "XML and FCPXML round-trips between Premiere Pro and DaVinci Resolve fail with cryptic line/column parse errors.",
+    "user_detail": "Editors frequently hit generic XML parsing failures ('No error detail available Location: Line 2, Column 9') or 'Invalid edit with no respective media' errors when moving timelines between NLEs."
+  },
+  {
+    "id": "B07-033",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQG0vGAf2tQbJpD4QB_VcjP1vfOx-T6TLiocA9aQGYj0c-qPjso7TOJt6Q7xSbTlrfTNaV0z9c3Nisi5IU23Fr3GZ_7pSCV_QbD7xTehUT6w9FHwGuNBn48_ulEFE_beScfdSVCPxMoPaTJUG1OUn2Dz8ero8jBvasYhxccjDSPrKAt8Vvb9o74p6cvJFGs_DWJZYDGiFzYfVg==",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Premiere Pro freezes or crashes instantly when exporting XML, EDL, or AAF files from complex or nested timelines.",
+    "user_detail": "Editors working on long-form projects report that active nested sequences or After Effects Dynamic Links cause Premiere to hang on XML export, forcing them to flatten and split projects into reels."
+  },
+  {
+    "id": "B07-034",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQF6vKi_pOhsXlIAu6oLIMpm9ZLEtemoFb6Gb7cba-mfn9DavsQcf12zD3AK0QJmeinLQMzCyElPWV5U2_AWYWQ4wSwc60UoQ8r4yYuMKVUL1zUsnANj7VBTDYnp96FDk8J8R0EbnSZMJ0dYjl5_pdVVQxUcUOw-CdH5vb_Sy7Sf_w-EcryVg4nZJMELfX4XPFXFrIOeo1U=",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Speed ramps, time-remapping, and mixed frame rates cause clips to go offline or desync during XML/EDL transfers.",
+    "user_detail": "Round-tripping timelines with retimed clips or variable frame rates breaks frame math in XML/EDL files, forcing editors to strip speed ramps and manually re-apply them in the destination NLE."
+  },
+  {
+    "id": "B07-035",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQENs9WiYztPhaoBoccyOklSkAuGEc5yj_36-BHdgaf9SJel0gt0IQhOoGsl4KZCg930iWnSyw2NvghKY09Iv39FJ8rBSTkzy1bDX-f69_UXshtwjYFcGCZjWThmf6xtrGBQnkOyLu5tD3PAke-2aRs26UV0uPSfWMXMVB9cpUBR43WDn97q9KycTIAEwD9odBWMYs8jJhqzZ5_Bgw==",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "RAW camera metadata and custom settings made in Premiere fail to translate via XML into DaVinci Resolve.",
+    "user_detail": "Colorists and editors complain that RED R3D or BRAW adjustments get lost or trigger missing-metadata warnings on XML import, requiring RAW profiles to be rebuilt from scratch in Resolve."
+  },
+  {
+    "id": "B07-036",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQFrV0qe5qw9BgptBBh-edoB4jU7Hm7j2ao_WLV5EBExoz_JeIkVWDE9uimS0BMnTy1WH3P8QPm3SnvhT0V_CSlt33BVzW_hgv3xU6Xm4btODpStuuCjCULg61QoHdPJybTOMOj59JADJFlC-l6ovnDjSTqBM4Pqsk7Uty34yQhu1BzbW-eIXV8Z2u5_HoxKVDTIfOk3toL05w==",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "CapCut aggressively locked formerly free features like auto-captions and audio extraction behind CapCut Pro.",
+    "user_detail": "Editors on r/VideoEditing express heavy backlash over CapCut's freemium shift, noting that basic utilities they built daily workflows around were progressively moved behind a paid subscription."
+  },
+  {
+    "id": "B07-037",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHyrASW3mfJm6EL5jzeCrnGop3T3tdQHio03XRQWXW1oOOgFIQOQox4Nfe88dcetXS0urYzEQxSkn11n8t2FF4ykM8f5j2uEh0SdK4ST4w0hJQHh41Oo4YgqHcaz91so5K6GvoEzoTe-sW9lpp65pVu0NjGuR_vKAFXWYx7wEAxnOk=",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "CapCut desktop and mobile apps crash randomly on large files, long timelines, and UHD exports.",
+    "user_detail": "Users report frequent freezes and sudden crashes when exporting high-resolution videos or editing longer timelines in CapCut, losing unsaved progress."
+  },
+  {
+    "id": "B07-038",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQGu7HVpLPGHp7uZoZOBGU2ozkYTnkJ38_jzDqoVNToBVrVun4gfY-r5BnEfBMDOvQecL9UqwaubGs6XGaKLffYpgEgnzhwVSK9HVZX6b7m1jmgMqE6azTuF4nCZ-oRwbe9oPLpKF612rvKctX_6C-SqwpqzHwUIgR-3x-FsIoQvbh5R5h7Csy0taH0IOX4d1wcGo2iwfNkn-Ew2n4Ws6g==",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "CapCut audio waveforms desync from actual playback on VFR or voiceover clips, causing accidental bad cuts.",
+    "user_detail": "Editors complain that CapCut displays misaligned audio waveforms and stutters during playback, leading them to slice right through spoken words when trimming visually."
+  },
+  {
+    "id": "B07-039",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQGSmam5z1WY5YBajdfojlKLbrmrUQQL6MyLvdxaPro8Oxm1pVfHNg2gIKg827-Mh9Jk7tK7Itu_UT-TaOggyXxHzQh1s51sMCkgQxr_SqGcdFD-pt5zS4v6ccx3FNC2ypn1D1mX0q3CxXrBOIWcMrccW8VQeA-wM5vmP2ej5ev4adggFg==",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Descript's monthly AI credit quotas burn through rapidly when AI mistakes require repeated redos.",
+    "user_detail": "Users complain that filler-word removal, AI voice fixes, and transcription retries eat into strict monthly credit limits, punishing users when the AI itself produces errors."
+  },
+  {
+    "id": "B07-040",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQH0qi29guEUllFWsL1pUjFkiUM9nWvGzHUHJLVIiLcFoPpCv_lVrTxY0bOFqIU4DdltX_z1TQvSc2OOdBHXLZ26TsDCe0iEwFdCLpXGjQzKSbgOO2DnjNymKJkthNO44glsnvZgOBQdXOh716FKO1D18JGBzJt4DA78O2uG-0EUQQIEhw==",
+    "category": "Customer Support & Trust",
+    "severity": "Medium",
+    "complaint_summary": "Editing subscription apps enforce unwanted auto-renewals with strict refund windows.",
+    "user_detail": "Video editors on Reddit share billing frustration with SaaS tools like Descript over surprise annual auto-renewals and rigid customer support refund policies."
+  },
+  {
+    "id": "B07-041",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQE32afElSAVMy-_v-FUoN71iTzezyptzb6hqTzCmv1EEXiPsW9Cb25fUQaDCgwpQAnmd5PzIzFk-YBi5KeKyLqWUJX_2yZG8vFx6MHuF0Wu1PQJvdaGe1dhvSu5UU_vf9AaMqBDFKUcWUIcLIv5vm3xfvJJhehk8Mn4j_AdWmZKw8ohBqtUQZiiuZgN2H6NjaI_9YhPDjRnQqHTjQ==",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Descript feels bloated and lags or crashes mid-project due to heavy cloud-syncing overhead.",
+    "user_detail": "Users report persistent performance stalls during script-based editing in Descript, frequently having to force-quit and relaunch the app just to keep cutting."
+  },
+  {
+    "id": "B07-042",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQEHnEUNI318lhQg_8i8G-F5NC5bc-6NJQ3d_wJfiSPXBY957915L5i_IlcnTIVpQnZ7tYfcicGRy_1b3YKpzxe0plUI3E0mrlvPjWyDTHOChNEwmZQABHBPWFTEgagmGRUFdSXy-hpt7gudFJTASFpMZIz-HG0mlWp4a8rkwhiGdD3oYTgg3jQfNItGzh1d",
+    "category": "Privacy & Offline",
+    "severity": "High",
+    "complaint_summary": "Cloud-mandatory transcription tools prevent editors from handling confidential corporate, legal, or unreleased footage.",
+    "user_detail": "Editors working under NDAs or with sensitive bodycam and internal corporate media complain that uploading raw files to cloud tools like Descript violates privacy requirements."
+  },
+  {
+    "id": "B07-043",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQEHnEUNI318lhQg_8i8G-F5NC5bc-6NJQ3d_wJfiSPXBY957915L5i_IlcnTIVpQnZ7tYfcicGRy_1b3YKpzxe0plUI3E0mrlvPjWyDTHOChNEwmZQABHBPWFTEgagmGRUFdSXy-hpt7gudFJTASFpMZIz-HG0mlWp4a8rkwhiGdD3oYTgg3jQfNItGzh1d",
+    "category": "Privacy & Offline",
+    "severity": "Medium",
+    "complaint_summary": "Cloud-first editing apps have steadily restricted offline editing capabilities in favor of server-side AI.",
+    "user_detail": "Users complain that updates to tools like Descript increasingly require constant internet connectivity, pushing privacy-minded or traveling editors toward local Whisper and Vosk setups."
+  },
+  {
+    "id": "B07-044",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQGxst9LAX-h9xxlZH8TVWc7i7JjOQgEvTvfumneQki58V7TT8lTtGlT9H7PrCIKpkFUTt6V9yOVj1wkKxDbNCnPlSMTzTHq4ibQu0W88Jb4LecJH_F4nJ41YyuM_cHM0fP_3VveMqk_5pJn_QVA6jbQgBV4-bYAxSPieqZfUg==",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Descript lacks native support for professional MXF codecs and struggles with timecode when round-tripping to NLEs.",
+    "user_detail": "Pro editors note that moving rough cuts from Descript back into Premiere or DaVinci Resolve introduces timecode headaches and requires transcoding professional camera codecs first."
+  },
+  {
+    "id": "B07-045",
+    "competitor_or_space": "r/VideoEditing",
+    "source_platform": "Reddit r/VideoEditing",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQFacwbRTjsHx_CRZ6kFFrGHZV60YDA3hjJboxsIxxBim81zm3fE98yRyKu2LgxT_264GiwSmth9RHNFrlQtQb9CDvhclYJJDejiQw9QL4aBH9gEGL8wyE_vkIAmH8mTZT_s3eJDl0q2DYv7OkFuiRDWMYklWm2hpAh2UsMagPEOPi13FiT0t-0ukoCht4089gyqU3TKaQ1k",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Premiere Pro's built-in transcription struggles with accuracy on multi-speaker or noisy archival audio.",
+    "user_detail": "While convenient inside the NLE, editors report that Premiere's native transcription produces significantly more errors than Whisper-based tools when audio is complex or lower quality."
+  },
+  {
+    "id": "B07-046",
+    "competitor_or_space": "r/Filmmakers",
+    "source_platform": "Reddit r/Filmmakers",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQG5IugOmPl23xbezBHzXeuXOEiFqXMBa2lbwxI7KBGjJg2lAiE8ChCP4wWmYNI1m3uL_VQv330km4roOO3UZsHaZZwy4JJTm_YPVO4uhVnBLi1cmptHaGW-fwk0gRKM-dhU5e_iRSB0RdOoMp6ylBKcfU09Mxu7oKgLnsEDPizC_D9OC6axx_OI",
+    "category": "Team & Collaboration",
+    "severity": "High",
+    "complaint_summary": "Clients reject teleprompters to seem 'natural' only for untrained executives to freeze up and forget lines on set.",
+    "user_detail": "Filmmakers describe the teleprompter paradox: clients refuse a prompter insisting on conversational delivery, then burn hours of shoot time when on-camera talent blanks out."
+  },
+  {
+    "id": "B07-047",
+    "competitor_or_space": "r/Filmmakers",
+    "source_platform": "Reddit r/Filmmakers",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQE4HyzbfDBgLh2-1WqT-UAVvQYRx6ENLky3lZfk1BwTZalFfr5Lz-3GA32DHGNM16lXVuw0Cj90WWFsC8Rf6X3bxoLFCINmkjZmHhC2nYVbQjcHgYu0jQlmZAKSQrl9xgkg6wGrG5p-TOiVs3ROPy3j7VzXbJGxfnDYG9UjCMRKxwqeDGEIDZIMRmQ=",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Untrained corporate speakers reading poorly paced teleprompters stare blankly and sound robotic, blaming the crew.",
+    "user_detail": "Directors on r/Filmmakers note that clients who refuse to rehearse before rolling end up delivering stiff, lifeless reads on the prompter and then blame the videographer for the flat result."
+  },
+  {
+    "id": "B07-048",
+    "competitor_or_space": "r/Filmmakers",
+    "source_platform": "Reddit r/Filmmakers",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQG5IugOmPl23xbezBHzXeuXOEiFqXMBa2lbwxI7KBGjJg2lAiE8ChCP4wWmYNI1m3uL_VQv330km4roOO3UZsHaZZwy4JJTm_YPVO4uhVnBLi1cmptHaGW-fwk0gRKM-dhU5e_iRSB0RdOoMp6ylBKcfU09Mxu7oKgLnsEDPizC_D9OC6axx_OI",
+    "category": "Team & Collaboration",
+    "severity": "High",
+    "complaint_summary": "Simple client reviews devolve into 40-reply email chains with conflicting notes from every stakeholder.",
+    "user_detail": "Filmmakers vent about 'death by committee' where everyone in a corporate email thread feels obligated to leave a mark, trapping editors in an infinite revision loop."
+  },
+  {
+    "id": "B07-049",
+    "competitor_or_space": "r/Filmmakers",
+    "source_platform": "Reddit r/Filmmakers",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQFXcFURImfNy9u5zq1Sko8ix5gi-q_0g1aXW0s3VBGlrUWtOVK3pslARzyhVZRvNmCGK1Din6zKlr01NK3KqToWHC-Nkie2H01DYBIT_XLe3I0HRGEdqQBvn74FKQWXaYrm9ySSln5olQ82U7-W0p_babeAUQ8n9rBZ_OmRdFXqNWLQth_KG31d-Qp9S64G9FBmBKLuAehavimJ",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Clients demand endless micro-revisions while trying to dodge extra revision or hourly fees.",
+    "user_detail": "Editors complain that without ironclad contract caps on revision rounds, picky clients treat post-production as unlimited free labor for tiny tweaks."
+  },
+  {
+    "id": "B07-050",
+    "competitor_or_space": "r/Filmmakers",
+    "source_platform": "Reddit r/Filmmakers",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHKvcEAqhOlS_olL4S0Qb7NweYxqwy6-EX9KbKVPKJz6qReOvubPTbXHF0VgT8VNG0NnYWcRjo99_-uLVFAFefobLPwskJrk6FpXJJ3JJogwHda_yvd3N9eA2-gx9uD0Q7RRHSVaE8von5BRKlb255uPgjhrQuujb4L1lzDQOlynb8BwvCCQV3QGYyS-nFhs8OXSv42vQo=",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Client-written scripts are formatted for reading silently rather than speaking aloud, forcing frantic on-set reformatting.",
+    "user_detail": "Teleprompter operators complain that copywriters hand over dense, academic paragraphs with clunky bracketed notes and unpronounceable jargon that must be manually broken up and phonetically spelled on set."
+  },
+  {
+    "id": "B07-051",
+    "competitor_or_space": "r/Filmmakers",
+    "source_platform": "Reddit r/Filmmakers",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQEPeSqVIWIylLmxsQ8McIwAyqpKOmwa8_wkXYBtwWrQ8We4zZue04dzaYXZhHUWRmS5WfnZ9CI00l-nPaDZkeP-LTwrXEAlQsFWax6vYImFIQ7Rq7WTcs6X3JZ6WjoyZOwKhdMj0kVBaQdNEeUhzglpqkmDHEVINpB--xqNMpPEQ3XhQW4vdxdo",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Teleprompter software jumps erratically on the talent screen whenever operators type live script edits.",
+    "user_detail": "Operators on client-heavy shoots report that making last-minute script edits in the operator window causes the talent's mirrored display to jump or stutter, breaking concentration mid-rehearsal."
+  },
+  {
+    "id": "B07-052",
+    "competitor_or_space": "r/Filmmakers",
+    "source_platform": "Reddit r/Filmmakers",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQF21z24rwKRFHXQLC6e3sbBKwgsW56ye_qWHGI3Ld1HoCXu-JpehXBLIaGzSiIZoS38YmFb4O8AGjJorewN7FkDb8R1e99wzIBSM-gpRvh7d8wW5WBlqYbNpOHeOWPd9YUGFDn73NTS2WCK1O4J99bF5maIqzG_4RPGlGL2puyS1ISquWNHP3eqk_7FhwAimhVF3kjN315smdWb",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Forcing one budget device to handle wireless video monitoring, camera control, and script management leads to unreliable compromises.",
+    "user_detail": "Filmmakers discussing wireless client monitors warn that overloading a single cheap unit causes dropouts and lag, advocating separate dedicated feeds for confidence monitoring vs. script control."
+  },
+  {
+    "id": "B07-053",
+    "competitor_or_space": "r/Filmmakers",
+    "source_platform": "Reddit r/Filmmakers",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQE-5v0YJ3_QuCp9JYBDmnzJtqLshbLeMXZvJANnzc58sy4NVP-tc4M1f8WHowyV5ZMzCcImGEnIRqMNQ4lwlnBI2atPDBwOfAyinr6hgZaiJZaqA0WVfcnoIYEC-LWk12lOF-xtrohQaTG18tyC1N1d_1HUNYYsrIyYa9JkVc2QvljP05Lk",
+    "category": "Team & Collaboration",
+    "severity": "High",
+    "complaint_summary": "Clients deliver half-baked scripts, change the narrative on set, and then demand free reshoots after wrap.",
+    "user_detail": "Filmmakers share horror stories of producers refusing to lock storyboards, rewriting lines mid-shoot, and demanding full reshoots because the edit 'felt different than expected' despite following the script."
+  },
+  {
+    "id": "B07-054",
+    "competitor_or_space": "r/Filmmakers",
+    "source_platform": "Reddit r/Filmmakers",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQH8efUF6rIBVEKM5TC-mVTzYeuDWfft4xOG9SVw4WjQbrQd6PE9114ursMcsFVorI7Kbyab7qEBoV3O402SJhSnOh2P-CGpyjE8sIX0TcrXfPWg07Ai8cwn2xBpY8p8bJ5NL350XZhwToyfvMMZW1bV9hfDHQ__IyCRLpTTmJ1T8qBfU1HlAzEVoRafXNEuH-uco8QauiXy27EACpM=",
+    "category": "Team & Collaboration",
+    "severity": "High",
+    "complaint_summary": "Middle-man agencies overpromise to brands on under-budgeted shoots and dump endless unpaid revisions onto filmmakers.",
+    "user_detail": "Crew members and editors vent about agencies acting as broken-telephone middlemen, passing down infinite revision loops and on-set micromanagement while refusing to fund extra hours."
+  },
+  {
+    "id": "B07-055",
+    "competitor_or_space": "r/UGCcreators",
+    "source_platform": "Reddit r/UGCcreators",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQFLnSQ-B4F6_3jn0MXQJjXNesgoyga8llH4mAF6i8wZk9RqxvFGJfGB6wouqSxCavaTd_Ubjzr4JfclMcRKXlxz24CB-q6TQECbcHGOO2kclHVHw34msr9p2ezspvx9MRIL8W0xATlgK2t7O1xtPjBr4poR0j-0LE0GZYfqKgh-Rdif3-oQi-yTVCXBofDPOSwrw5EqprHW9npiOPc=",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Writing 30-to-45-second UGC scripts and hooks often takes longer than filming and editing combined.",
+    "user_detail": "UGC creators complain about staring at blank docs and falling into 'saved reel' research black holes, spending hours drafting hooks before ever hitting record."
+  },
+  {
+    "id": "B07-056",
+    "competitor_or_space": "r/UGCcreators",
+    "source_platform": "Reddit r/UGCcreators",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQGSFwdh2kxHL0tjwolOpCEtUdTGqNQiWRSwr8GIzMqxdUNmqvegd69dPtCQjNg7om-pGYlN_eE6vdGxKGenat7oYSjiYI-sWLujWry38FoYelFSYOl_BJQGg-Wuzg2cO6-iH2RV3F_-b9_S1amv-b0mPvTAjRDtVZgY3AtCh3S5oBVTs-Q3g5nULmhJAAMnJJ8qMDuKda6Hd2RIhg0=",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "Medium",
+    "complaint_summary": "Reading phone teleprompters without voice-tracking makes creators lose their place whenever they gesture or look away.",
+    "user_detail": "UGC creators note that standard scrolling prompters force them to stay glued to the text, whereas natural UGC requires gesturing, holding products, and breaking eye contact briefly."
+  },
+  {
+    "id": "B07-057",
+    "competitor_or_space": "r/UGCcreators",
+    "source_platform": "Reddit r/UGCcreators",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQGUWJMACsFvdk-iRjbF4coKyum0Sn0U1mbg37oyBu9biSSrjf11jge5M0G2lBsNvS0fM1NTtvNoK4Vl9gJvraGEunvKQONNY1YEBJae6ZqV1Pl8ygAY5YCNDDUX7FFKDPRs5iQbP0IMs6m0GqRUVpw_24prxsGgYNIlO76JK3L1IPmjyAy4ZE8HGGdLcFQ-YjXtiiCpnaVWqx-DDA==",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Bundled teleprompter-camera mobile apps downgrade video and audio quality compared to the native phone camera.",
+    "user_detail": "UGC creators switch to floating-window teleprompters because all-in-one prompter recording apps compress video or degrade mic quality relative to the native iOS/Android camera."
+  },
+  {
+    "id": "B07-058",
+    "competitor_or_space": "r/UGCcreators",
+    "source_platform": "Reddit r/UGCcreators",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHd_DaBYejV7vMdrgwIO8qmn9GlC_N06mJt94uxxgpybUtv1ClGKYbMj6sDkHNzI6KHMrotXzWPUWNBtRidOeHm2P75aKL_HUVl4DH-6qwj2JWvitGzjZqWFNmuZkYx6NuE3lTnIaYKofujV2NzYgy2NsdQIHckVQvKUQvnSXMzE1EqW_yLhPjXcXlOjY44z-2bIgq5yade5Rg=",
+    "category": "Team & Collaboration",
+    "severity": "High",
+    "complaint_summary": "Brands demand full reshoots with new scripts or locations after creators already delivered to the approved brief.",
+    "user_detail": "UGC creators frequently vent about brands backtracking on their own approved verbiage and expecting free complete reshoots under vague promises of 'future projects'."
+  },
+  {
+    "id": "B07-059",
+    "competitor_or_space": "r/UGCcreators",
+    "source_platform": "Reddit r/UGCcreators",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQGJXiKTOAuFToA9QmuAaUCf3x1FVnsg1m6GflCkFR4X5CHWL5M1KadJg7P0AJq3Nf0aYGoksprf2-hkXVBRSZth8q4wntoMKq6tFJjhNysGMl-Wb5BmOlxbYXWU4zovvKCCdh89w_Jrkmnx_S2fD5HPdm0wP0EfW1UHZzaOYEhepktV24SqvdIXXA==",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Silent CapCut updates retroactively slap 'Pro' badges on free templates, locking exports mid-project.",
+    "user_detail": "Creators report a bait-and-switch where projects built with free effects suddenly cannot be exported after an app update unless they pay or hunt down and strip every newly paywalled asset."
+  },
+  {
+    "id": "B07-060",
+    "competitor_or_space": "r/UGCcreators",
+    "source_platform": "Reddit r/UGCcreators",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQGBNbLwNxF9WyQ_Zu4Jo_S7ov7_3ZH7MqBCJaBU5WtajoOHZmJ56HtHWaXyAyw1MVslSfsfXeaEECbm0Jg4NScYN-4XnI2WhljkqciOyR9O9MOUy1eTbyWdCcfHlZjYHscgT5TTzkZtOXG8dw4S4xOThN-EAIYHZTjtAHcMirfV89NKLzE7KFlJBaYzQobHRPe9yZJEkg==",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Paying CapCut subscribers still get stuck with watermarks on exports due to login sync bugs.",
+    "user_detail": "UGC creators on paid Standard or Pro tiers complain that app glitches or un-refreshed sessions leave watermarks on client deliverables, forcing cache clears and re-exports."
+  },
+  {
+    "id": "B07-061",
+    "competitor_or_space": "r/UGCcreators",
+    "source_platform": "Reddit r/UGCcreators",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQEV1lmOEkThYew_J80HCf5apc6QD3dyw0oVow6b79GHciNkkmdMq0AMcLjWAx0FIxF07lagpfv1vsAbzx5wITtsvjtICFg5e37i6_-_Ryu6W-t9Z9ZFNbO6NX6RIXfT0w77Q7McwozMywll4sjZPO4_yS43XBeWWI_K5xS4qgZyZPytsJA1raUQcHgbmorg8X07Z67k28Tb",
+    "category": "Privacy & Offline",
+    "severity": "High",
+    "complaint_summary": "CapCut's Terms of Service and cloud draft uploads grant broad likeness and content licenses that risk commercial brand deals.",
+    "user_detail": "UGC creators warn each other against saving commercial client drafts to CapCut's cloud because the platform's ToS claims sweeping usage rights over uploaded footage and likenesses."
+  },
+  {
+    "id": "B07-062",
+    "competitor_or_space": "r/UGCcreators",
+    "source_platform": "Reddit r/UGCcreators",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHYdIgZFDHiLL8RkB4vlI1IxPHiDuYZIBuYPrpF4ecT95GigAVfxGJFOixI7RYHP4pdcfDxTiB-ca1tDFd0R76-MF1h4dXs-LN0wmrRxzjwFRmwYSNhew6RA14FHDn4lVlsJ-uRXoy-b8Dw8wxjnf-_R2fKm9JBlskUDP0TeQ==",
+    "category": "Customer Support & Trust",
+    "severity": "High",
+    "complaint_summary": "Brands demand all raw footage and full usage buyouts for free after approving an edited UGC video.",
+    "user_detail": "Newer creators complain about getting pressured by brands claiming 'small budgets' to hand over unedited raw takes for free, stripping creators of licensing leverage."
+  },
+  {
+    "id": "B07-063",
+    "competitor_or_space": "r/UGCcreators",
+    "source_platform": "Reddit r/UGCcreators",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQGsFlNC1-yMWtAgYKRva4FuF4IgaZo6L5-G_u6AaT2WriCgKAWc5a1iQgwKiRFAuDAWUY0wSfoZIuTZXA2jku35fEqxyojfECQRevIYi2KPZoYvED-tCobkIRpY5Sp3RP56jJ9D9ZYFzlWKK87uQLvNWd1O4e76P5-5jJhUUmMxCFODH-walAAcmKMLIZYyUV7E3qT7sfps",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Aggressive social platform compression on Android devices tanks UGC video quality despite good cameras.",
+    "user_detail": "Creators vent that uploading to TikTok or Instagram from Android triggers harsh re-compression that ruins crisp footage and draws negative viewer comments."
+  },
+  {
+    "id": "B07-064",
+    "competitor_or_space": "r/UGCcreators",
+    "source_platform": "Reddit r/UGCcreators",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQEoFGQSbVwH2f4VdJDWPVKIHgU7V3xebxMrvSswGL9JrN_40_Enh7sb5OVmKrrEX4u4qZOO4ue9L6rGFjO0La8MYlGn0u5T8CRf_yFuoizykA_fqCcCRjCFuqypN5BrQlGuBCWMl5AYLxxh7GVm3_ApviktsPuVaZsPKRvFLoWyUNt3dFbXccLDmIIrKUF5VJGEprKzbC-XgueVaMHT4Q==",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Constantly inventing pattern-interrupt 3-second hooks and fast-paced edits drives rapid UGC creator burnout.",
+    "user_detail": "Creators say filming is enjoyable, but the relentless pressure to craft viral 3-second hooks and tight jump-cut pacing for every brief turns editing into a draining chore."
+  },
+  {
+    "id": "B07-065",
+    "competitor_or_space": "r/ContentCreators",
+    "source_platform": "Reddit r/ContentCreators",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHVcqigz4_hRKNmKAVqg3mRjUV0zrIn7G38lMY83k_Sdz8OTBrKy1e2tk8gz4fLGnz143eb-yRjhDkGtMojKxoBPBvjq2m29FC_ldpuFMy1zpPT3krOV4pGqRAaRENhPzmoP1OSo2zMZaEyNebCC99GG8VIZR_WH4Of7FAoQcvdkPE03s5jVHJWPwVaAHOPmbRE0S8DPe1IE9Dbw==",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Creators feel trapped between robotic teleprompter eye-tracking or recording 5 to 8 awkward takes per sentence.",
+    "user_detail": "Talking-head creators on r/ContentCreators lament that teleprompters make them look stiff without extensive practice, while ditching the prompter means endless retakes and dead-air scrubbing."
+  },
+  {
+    "id": "B07-066",
+    "competitor_or_space": "r/ContentCreators",
+    "source_platform": "Reddit r/ContentCreators",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHLX0_VMSSp_zwZ0AeAWxqpyyeqMfvDTc3f_gR9nWi9xd5vGxBwRSflU3VO9Kxvom7mWHY4Szp3EhNxtdRbzotBQn62KWCwFdV0dJvj3C961ygLuk_tO4Ef6uV0yg3UtiFl6b_DMsNOOKFDVD8AsayZ5UzswxEAtZZ1FYmE8BEMgodVjtDDdOqVr49deA-ChPtDcrdBhbE9k7wW",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "A 20-minute talking-head shoot routinely turns into 2+ hours of tedious assembly cutting, driving burnout.",
+    "user_detail": "Creators cite the brutal '2 hours of editing per 20 minutes of footage' ratio—cutting breaths, pauses, and duplicate takes—as the primary bottleneck causing them to quit posting."
+  },
+  {
+    "id": "B07-067",
+    "competitor_or_space": "r/ContentCreators",
+    "source_platform": "Reddit r/ContentCreators",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHLX0_VMSSp_zwZ0AeAWxqpyyeqMfvDTc3f_gR9nWi9xd5vGxBwRSflU3VO9Kxvom7mWHY4Szp3EhNxtdRbzotBQn62KWCwFdV0dJvj3C961ygLuk_tO4Ef6uV0yg3UtiFl6b_DMsNOOKFDVD8AsayZ5UzswxEAtZZ1FYmE8BEMgodVjtDDdOqVr49deA-ChPtDcrdBhbE9k7wW",
+    "category": "AI Features & Captions",
+    "severity": "High",
+    "complaint_summary": "AI word-by-word dynamic captions frequently drift out of sync by half a second, requiring tedious manual re-timing.",
+    "user_detail": "Short-form creators using CapCut, Descript, or Premiere for Hormozi-style captions complain that words pop up half a second early or late, breaking comedic timing and punchlines."
+  },
+  {
+    "id": "B07-068",
+    "competitor_or_space": "r/ContentCreators",
+    "source_platform": "Reddit r/ContentCreators",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHM4_dw32nohghvy2LXGO3wZ81NSnzRZ6cRr96EloCkW5KQfmi2KEnPFxusWUWgrxiI4m1Zfhy2Q2KkQBAuQiMSzEYs-rx_bVHqW5-w1nyjmZOJUr72OSsumOA2tXnUD-WeputbodCGEX3YZR_BHP3XoSbHpJv_gxsAfwqrlGjEdWN9tXF_68dTGIcYMMrVRrsp_pTuGzv-JMpx",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Auto-captioning tools mangle niche jargon and require separate styling passes for TikTok, Reels, and Shorts.",
+    "user_detail": "Creators note that transcription and branded caption styling are two separate chores—fixing AI misspellings of domain terms and reformatting safe zones across platforms becomes an administrative grind."
+  },
+  {
+    "id": "B07-069",
+    "competitor_or_space": "r/ContentCreators",
+    "source_platform": "Reddit r/ContentCreators",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQE108EZdbyH6uy-kpwDXCPqTb8sxHHBhtwncKreWoeQQ1KL8IOIq_tBq4vuDx8U5Gj-pTLXu2aP0spmsui-7BOyWlmWFzeddR00NYweFAClx4H8ygU9_qIh19Xjx6MTxd-oLolP9lMnNGHSIRjIsJasM1qb4el2WyiuumN8r6ECGDBRqkrgdU97CyXhe8ruBA2K3EEZyg18u36Pqz9kg_Up",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Memorizing word-for-word scripts spikes frustration on every tiny flub and makes delivery sound stiff.",
+    "user_detail": "Creators report that trying to memorize full scripts leads to constant restarts over single missed words, pushing them toward 3-bullet-point spines or 30-second chunked takes."
+  },
+  {
+    "id": "B07-070",
+    "competitor_or_space": "r/ContentCreators",
+    "source_platform": "Reddit r/ContentCreators",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQG_LkLF-3tyv65uxwkUtXp6QrWw8AEvYub3oatJbUFVMU8p85nJtVQivXHdoI7DDwyabtqOTbWrn12SN1GSH4lC7vo2gRe3lFqOuFGcZxBhajqcLlba0TYPC0eKJY7utT-szJ-_Lg2DIVVsW67LnouvXczdrjjNJqczIW27cOYjCmPo8qnTEd1JjHEVNEk95J6CQUuK68YalECtjQ==",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Automated silence-removal tools clip mid-clause and garble sentence grammar when cuts are too aggressive.",
+    "user_detail": "Creators relying on AI auto-cutters to strip dead air warn that over-aggressive thresholds chop off the ends of words or merge clauses unnaturally, requiring manual timeline repair."
+  },
+  {
+    "id": "B07-071",
+    "competitor_or_space": "r/ContentCreators",
+    "source_platform": "Reddit r/ContentCreators",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQG_LkLF-3tyv65uxwkUtXp6QrWw8AEvYub3oatJbUFVMU8p85nJtVQivXHdoI7DDwyabtqOTbWrn12SN1GSH4lC7vo2gRe3lFqOuFGcZxBhajqcLlba0TYPC0eKJY7utT-szJ-_Lg2DIVVsW67LnouvXczdrjjNJqczIW27cOYjCmPo8qnTEd1JjHEVNEk95J6CQUuK68YalECtjQ==",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Manually syncing external lavalier audio tracks by eye when scratch audio is missing wastes hours in post.",
+    "user_detail": "Solo creators complain that forgetting to record in-camera scratch audio turns external mic syncing into a painful manual alignment chore across dozens of short takes."
+  },
+  {
+    "id": "B07-072",
+    "competitor_or_space": "r/ContentCreators",
+    "source_platform": "Reddit r/ContentCreators",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQGQ9D0WEq1KLRNMavl9HUFyy6yht2BVMbaE2-VaYhVGrccA_eEZWvfUoO9tySZv0Np4XvicNNYASUMo0KntAZ0LSe5DRvLM58wpRfozMzSIn1rmdFYF01zqi1BVwY7l-0P5gtLrASpcanq5_tPwm4BIHkg49Y_AbHFhGbo0PdOjOwY2VEzy7UPH1sl33y5jv9vxdA==",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Tearing down and rebuilding camera, lighting, and teleprompter gear for every shoot creates massive friction.",
+    "user_detail": "Creators report that high physical setup friction stops them from filming consistently unless they dedicate a permanent recording corner with pre-rigged lights and prompter."
+  },
+  {
+    "id": "B07-073",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQEZqreBAgvk5XPLGwqgJkHLK-KHTaOdzpvvQvLGyAIGlMNETVv7JUBbMYK_ZiY1dFHdqnaCft9cr8BmtDYdWEabvkFyeXlZPjZSnwm9qHNFw74yy8r3rP1-_6sogrCJN-v0s1Op5xAC0HEAWuMp3kJn8OA6LeSDdiGVukj7hUwEm_28egRn3QQjRK34-hg==",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Keeping multiple confidence monitors and prompter screens synchronized across multi-camera setups is brittle.",
+    "user_detail": "Shooters running multi-angle or wandering-presenter shoots struggle to mirror synchronized scripts across multiple screens without resorting to complex HDMI-over-IP or specialized multi-device apps."
+  },
+  {
+    "id": "B07-074",
+    "competitor_or_space": "r/videography",
+    "source_platform": "Reddit r/videography",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQGK1krY7lZ9CbHCqSvXcpH0hzkaN_rZroqFoqzYXwbmGc6Hu7dfXd9o6usxy-fXYnKOkSLaockBUw9wcJ-ZBPyO7_E8PzuZD2B-S4UUrF8qpWGV1g71Cdh0ricLYAZVfr__EgF_oUHbihPmtws1CiEaUouIycHzrV-AgpcgAcT4d21fLmSHXhM2fT4oNQnc1xf8hG253BUUy7Y=",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Accidentally mixing 44.1kHz and 48kHz audio sample rates across devices causes creeping sync drift on timelines.",
+    "user_detail": "Editors and sound ops note that mixing 44.1kHz system/music audio with 48kHz camera and recorder tracks introduces subtle progressive sync drift that ruins long takes."
+  },
+  {
+    "id": "B07-075",
+    "competitor_or_space": "r/UGCcreators",
+    "source_platform": "Reddit r/UGCcreators",
+    "source_url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHKekH0zCz_iPhXwWVwXFWlhzC9pWfOJsDaSvaQQ4cA_3ajo2PbpgZ0bKV15YvaUHR6brpQVpFALWQEgMcBEipZcUz-G0pb0RpSVttqcrCIUremkuytPdIyWVA8EMYfrfGdg6KDu8ENvy0Lr5WpgUcuNSVnTKlKbTlx9JUegsiwanS4kddXApOL-e6mVSQYq9pVYhEelDJP13M=",
+    "category": "Customer Support & Trust",
+    "severity": "Medium",
+    "complaint_summary": "UGC platforms and brands exploit creators via unpaid content challenges, ghosted pitches, and slow support.",
+    "user_detail": "Creators express widespread frustration over delayed platform responses, brands ghosting after pitches, and 'gifted' or challenge loops demanding hours of unpaid production work."
+  }
+]

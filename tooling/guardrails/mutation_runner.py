@@ -148,7 +148,10 @@ def _prepare_isolated_sandbox(repo_root: Path, sandbox: Path, *, copy_textream: 
             symlinks=True,
             ignore=shutil.ignore_patterns("fixtures", "results", ".build", "__pycache__"),
         )
-    for rel_file in ("package.json", "CHANGELOG.md", "AGENTS.md", "CLAUDE.md", ".releaserc.json", "README.md"):
+    backend_src = repo_root / "backend"
+    if backend_src.is_dir():
+        os.symlink(backend_src.resolve(), sandbox / "backend")
+    for rel_file in ("package.json", "CHANGELOG.md", "AGENTS.md", "CLAUDE.md", ".releaserc.json", "README.md", "docker-compose.yml"):
         src = repo_root / rel_file
         if src.is_file():
             shutil.copy2(src, sandbox / rel_file)

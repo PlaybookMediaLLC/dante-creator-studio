@@ -549,6 +549,73 @@ extension SettingsView {
                 }
             }
 
+            SettingsSection(
+                title: "Elgato Prompter Software Brain",
+                subtitle: "Drive an Elgato Prompter or glass beamsplitter rig directly with Dante Smart Follow and offline speech models — no Camera Hub Voice Sync required.",
+                palette: palette
+            ) {
+                let primaryDisplayID = CGMainDisplayID()
+                let mainID: CGDirectDisplayID = primaryDisplayID != 0
+                    ? primaryDisplayID
+                    : (NSScreen.screens.first?.displayID ?? 0)
+                let displayDescriptors = availableScreens.map { screen in
+                    ExternalDisplayDescriptor(
+                        displayID: screen.displayID,
+                        localizedName: screen.localizedName,
+                        pixelWidth: Int(screen.frame.width * screen.backingScaleFactor),
+                        pixelHeight: Int(screen.frame.height * screen.backingScaleFactor),
+                        isMainDisplay: screen.displayID == mainID
+                    )
+                }
+                let elgatoMatch = ElgatoPrompterDetector.detectBestMatch(in: displayDescriptors)
+
+                SettingsRow(
+                    title: elgatoMatch.map { "Detected: \($0.model.displayName)" } ?? "One-click Elgato Prompter rig setup",
+                    subtitle: elgatoMatch.map {
+                        "Matched \"\($0.display.localizedName)\" (\($0.display.pixelWidth)×\($0.display.pixelHeight)). Configures horizontal mirror, anti-blue-flare tint, and Smart Follow."
+                    } ?? "Connect your Elgato Prompter via USB or click Apply to configure mirror mode, anti-blue-flare dimming, and Smart Follow.",
+                    icon: "sparkles.tv",
+                    iconColor: elgatoMatch != nil ? palette.accent : palette.textSecondary,
+                    palette: palette
+                ) {
+                    Button("Apply Rig Mode") {
+                        settings.applyElgatoPrompterSoftwareBrain(
+                            displayID: elgatoMatch?.display.displayID ?? settings.externalScreenID,
+                            model: elgatoMatch?.model ?? .prompter9Inch,
+                            preferOfflineASR: true
+                        )
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsRow(
+                    title: "Anti-blue-flare beamsplitter filter",
+                    subtitle: "Applies a warm low-blue text tint and luminance cap on mirrored displays to prevent blue lens flare.",
+                    icon: "sun.min",
+                    palette: palette
+                ) {
+                    Toggle("", isOn: $settings.elgatoAntiBlueFlareEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                }
+
+                SettingsRowDivider(palette: palette)
+
+                SettingsRow(
+                    title: "Auto-recover DisplayLink reconnects",
+                    subtitle: "Re-seats the external prompter automatically after macOS sleep/wake or USB DisplayLink drops.",
+                    icon: "arrow.triangle.2.circlepath",
+                    palette: palette
+                ) {
+                    Toggle("", isOn: $settings.elgatoAutoRecoverDisplayLink)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                }
+            }
+
             if settings.externalDisplayMode != .off {
                 SettingsSection(
                     title: "Target display",
@@ -1805,5 +1872,484 @@ extension SettingsView {
             return "\(modelStore.models.count) local model(s) installed. Choose one below to activate offline tracking."
         }
         return "No on-device model installed. Click Manage Models to download from Hugging Face."
+    }
+
+    // MARK: - Dante Cloud Page
+
+    var danteCloudTab: some View {
+        DanteCloudSettingsMacSection(
+            settings: settings,
+            palette: palette
+        )
+    }
+}
+
+// MARK: - Dante Cloud Settings View (macOS Connections)
+
+struct DanteCloudSettingsMacSection: View {
+    @Bindable var settings: NotchSettings
+    let palette: DantePalette
+    let tokenStore: any DanteCloudTokenStoring
+
+    private static let fallbackApprovalURLString = "https://creators.usedante.app/app/security#device-auth"
+
+    @State private var deviceClient: BetterAuthDeviceClient
+    @State private var activeAttemptID: UUID?
+    @State private var storedSession: DanteCloudAuthSession?
+    @State private var activeUserCode: String?
+    @State private var activeApprovalURL: URL?
+    @State private var isRequestingCode = false
+    @State private var isPollingApproval = false
+    @State private var statusMessage: String?
+    @State private var errorMessage: String?
+    @State private var authTask: Task<Void, Never>?
+    @State private var resetTask: Task<Void, Never>?
+
+    init(
+        settings: NotchSettings,
+        palette: DantePalette,
+        tokenStore: any DanteCloudTokenStoring = DanteCloudKeychainStore.shared,
+        deviceClient: BetterAuthDeviceClient = BetterAuthDeviceClient()
+    ) {
+        self.settings = settings
+        self.palette = palette
+        self.tokenStore = tokenStore
+        _deviceClient = State(initialValue: deviceClient)
+    }
+
+    var body: some View {
+        let ndaPolicy = settings.effectiveEnterpriseNDAPolicy
+
+        VStack(alignment: .leading, spacing: 26) {
+            SettingsPageHeader(
+                title: SettingsTab.danteCloud.label,
+                subtitle: SettingsTab.danteCloud.subtitle,
+                palette: palette
+            )
+
+            accountSection
+            cloudSyncSection
+            enterpriseNDASection(policy: ndaPolicy)
+        }
+        .onAppear {
+            refreshStoredSession()
+        }
+        .onDisappear {
+            cancelDeviceAuthorization()
+        }
+    }
+
+    // MARK: - Account & 6-Character Device Code Sign-In
+
+    private var accountSection: some View {
+        SettingsSection(
+            title: "Dante Cloud Account",
+            subtitle: "Device-only Apple Keychain authentication using RFC 8628 6-character device codes. Local Scripts stored on this Mac are never deleted when you sign out.",
+            palette: palette
+        ) {
+            if let session = storedSession {
+                SettingsRow(
+                    title: session.userEmail ?? "Dante Cloud Account",
+                    subtitle: signedInSubtitle(for: session),
+                    icon: "checkmark.shield.fill",
+                    iconColor: palette.statusSuccess,
+                    palette: palette
+                ) {
+                    HStack(spacing: 10) {
+                        SettingsStatusPill(
+                            label: "Signed In",
+                            color: palette.statusSuccess,
+                            palette: palette
+                        )
+
+                        SettingsActionButton(
+                            "Sign Out",
+                            icon: "rectangle.portrait.and.arrow.right",
+                            isDestructive: true,
+                            palette: palette
+                        ) {
+                            signOut()
+                        }
+                        .accessibilityIdentifier("macSettingsDanteCloudSignOutButton")
+                    }
+                }
+            } else {
+                SettingsRow(
+                    title: "Sign in with 6-Character Device Code",
+                    subtitle: signedOutSubtitle,
+                    icon: isPollingApproval ? "clock.badge.checkmark" : "person.crop.circle.badge.checkmark",
+                    iconColor: errorMessage != nil
+                        ? palette.statusDanger
+                        : (isPollingApproval ? palette.accentText : palette.textSecondary),
+                    palette: palette
+                ) {
+                    HStack(spacing: 10) {
+                        SettingsStatusPill(
+                            label: isPollingApproval ? "Awaiting Approval" : "Signed Out",
+                            color: isPollingApproval ? palette.statusWarning : palette.textTertiary,
+                            palette: palette
+                        )
+
+                        if isRequestingCode || isPollingApproval {
+                            SettingsActionButton(
+                                "Cancel",
+                                icon: "xmark",
+                                palette: palette
+                            ) {
+                                cancelDeviceAuthorization()
+                            }
+                            .accessibilityIdentifier("macSettingsDanteCloudCancelAuthButton")
+                        } else {
+                            SettingsActionButton(
+                                "Sign in with 6-Character Device Code",
+                                icon: "key.horizontal",
+                                isProminent: true,
+                                palette: palette
+                            ) {
+                                beginDeviceCodeSignIn()
+                            }
+                            .accessibilityIdentifier("macSettingsDanteCloudSignInButton")
+                        }
+                    }
+                }
+
+                if let userCode = activeUserCode {
+                    SettingsRowDivider(palette: palette)
+
+                    SettingsRow(
+                        title: "Enter this code on creators.usedante.app",
+                        subtitle: "Approve this Mac at https://creators.usedante.app/app/security#device-auth. Waiting for confirmation…",
+                        icon: "number.square",
+                        iconColor: palette.accentText,
+                        palette: palette
+                    ) {
+                        HStack(spacing: 8) {
+                            SettingsCopyablePill(
+                                value: userCode,
+                                accentValue: true,
+                                accessibilityContext: "Dante Cloud 6-character device code",
+                                palette: palette
+                            )
+
+                            SettingsActionButton(
+                                "Open Approval Page",
+                                icon: "arrow.up.right.square",
+                                palette: palette
+                            ) {
+                                openApprovalPage()
+                            }
+                            .accessibilityIdentifier("macSettingsDanteCloudOpenApprovalButton")
+                        }
+                    }
+                }
+            }
+
+            if let message = errorMessage ?? statusMessage {
+                SettingsRowDivider(palette: palette)
+
+                SettingsRow(
+                    title: errorMessage != nil ? "Authentication status" : "Status",
+                    subtitle: message,
+                    icon: errorMessage != nil ? "exclamationmark.triangle.fill" : "info.circle",
+                    iconColor: errorMessage != nil ? palette.statusDanger : palette.accentText,
+                    palette: palette
+                ) {
+                    EmptyView()
+                }
+            }
+        }
+    }
+
+    // MARK: - Cloud Script Sync (Opt-In)
+
+    private var cloudSyncSection: some View {
+        SettingsSection(
+            title: "Cloud Script Sync (Opt-In)",
+            subtitle: "Zero-cloud-by-default. Scripts stay strictly local on this Mac unless you opt in.",
+            palette: palette
+        ) {
+            SettingsRow(
+                title: "Cloud Script Sync (Opt-In)",
+                subtitle: settings.cloudSyncEnabled
+                    ? (storedSession != nil
+                        ? "Enabled. Syncs Scripts with your Dante Cloud workspace while keeping full local copies on this Mac."
+                        : "Enabled. Sign in with a 6-character device code above to start syncing Scripts.")
+                    : "Off by default. Zero Scripts leave this Mac via Dante Cloud unless enabled.",
+                icon: "icloud.and.arrow.up",
+                iconColor: settings.cloudSyncEnabled ? palette.accentText : palette.textSecondary,
+                palette: palette
+            ) {
+                HStack(spacing: 12) {
+                    SettingsStatusPill(
+                        label: settings.cloudSyncEnabled
+                            ? (storedSession != nil ? "Enabled" : "Sign In Required")
+                            : "Off",
+                        color: settings.cloudSyncEnabled
+                            ? (storedSession != nil ? palette.statusSuccess : palette.statusWarning)
+                            : palette.textTertiary,
+                        palette: palette
+                    )
+
+                    Toggle("", isOn: $settings.cloudSyncEnabled)
+                        .labelsHidden()
+                        .toggleStyle(SettingsSwitchToggleStyle(palette: palette))
+                        .accessibilityLabel("Cloud Script Sync (Opt-In)")
+                        .accessibilityIdentifier("macSettingsDanteCloudSyncToggle")
+                }
+            }
+        }
+    }
+
+    // MARK: - Enterprise NDA Status Badge
+
+    private func enterpriseNDASection(policy: EnterpriseNDAPolicy) -> some View {
+        SettingsSection(
+            title: "Enterprise NDA Protection",
+            subtitle: "Controls local-only audio and media isolation across speech tracking, uploads, and hosted AI.",
+            palette: palette
+        ) {
+            SettingsRow(
+                title: "Enterprise NDA Status",
+                subtitle: policy.localOnlyNDAMode
+                    ? "Local-only audio and media protection active. Cloud speech recognition, cloud media uploads, and hosted AI proxy calls are blocked."
+                    : "Standard cloud policy. Enable Local-Only Media below to lock speech audio and media assets strictly on this Mac.",
+                icon: policy.localOnlyNDAMode ? "lock.shield.fill" : "shield",
+                iconColor: policy.localOnlyNDAMode ? palette.statusSuccess : palette.textSecondary,
+                palette: palette
+            ) {
+                SettingsStatusPill(
+                    label: policy.shieldStatusLabel,
+                    color: policy.localOnlyNDAMode ? palette.statusSuccess : palette.textTertiary,
+                    palette: palette
+                )
+                .accessibilityIdentifier("macSettingsEnterpriseNDABadge")
+            }
+
+            SettingsRowDivider(palette: palette)
+
+            SettingsRow(
+                title: "Enforce Local-Only Media (Enterprise NDA)",
+                subtitle: "Forces offline on-device speech recognition and blocks cloud thumbnail/media uploads and hosted AI proxy requests.",
+                icon: "hand.raised.fill",
+                iconColor: settings.enterpriseNDALocalOnly ? palette.statusSuccess : palette.textSecondary,
+                palette: palette
+            ) {
+                Toggle("", isOn: $settings.enterpriseNDALocalOnly)
+                    .labelsHidden()
+                    .toggleStyle(SettingsSwitchToggleStyle(palette: palette))
+                    .accessibilityLabel("Enforce Local-Only Media (Enterprise NDA)")
+                    .accessibilityIdentifier("macSettingsEnterpriseNDAToggle")
+            }
+        }
+    }
+
+    // MARK: - Helpers & Device Auth Lifecycle
+
+    private var signedOutSubtitle: String {
+        if isRequestingCode {
+            return "Requesting a 6-character device code from creators.usedante.app…"
+        }
+        if isPollingApproval {
+            return "Approve the code in your browser to link this Mac. Token is stored only in device-only Apple Keychain."
+        }
+        return "Link this Mac without embedding a web login view. Session tokens stay in device-only Apple Keychain."
+    }
+
+    private func signedInSubtitle(for session: DanteCloudAuthSession) -> String {
+        var parts: [String] = []
+        if let orgID = session.orgID, !orgID.isEmpty {
+            parts.append("Org: \(orgID)")
+        }
+        if session.isExpired() && !session.canRefresh() {
+            parts.append("Session expired — sign in again to refresh")
+        } else {
+            parts.append("Stored in device-only Apple Keychain")
+        }
+        parts.append("Local Scripts stored on this Mac are never deleted.")
+        return parts.joined(separator: " · ")
+    }
+
+    private func refreshStoredSession() {
+        storedSession = try? tokenStore.loadSession()
+    }
+
+    private func openApprovalPage() {
+        if let url = activeApprovalURL ?? URL(string: Self.fallbackApprovalURLString) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    private static func resolvedApprovalURL(from response: DeviceAuthCodeResponse) -> URL? {
+        if let verified = BetterAuthDeviceAuthEndpointValidator.validatedVerificationURI(response.verificationURI),
+           var components = URLComponents(url: verified, resolvingAgainstBaseURL: false) {
+            if components.path == "/app/security" {
+                components.fragment = "device-auth"
+            }
+            if let urlWithFragment = components.url {
+                return urlWithFragment
+            }
+            return verified
+        }
+        return URL(string: fallbackApprovalURLString)
+    }
+
+    private func beginDeviceCodeSignIn() {
+        let attemptID = UUID()
+        activeAttemptID = attemptID
+        resetTask?.cancel()
+        resetTask = nil
+        authTask?.cancel()
+        authTask = nil
+
+        errorMessage = nil
+        statusMessage = nil
+        activeUserCode = nil
+        activeApprovalURL = nil
+        isPollingApproval = false
+        isRequestingCode = true
+
+        let client = deviceClient
+        let store = tokenStore
+
+        authTask = Task { @MainActor in
+            do {
+                await client.reset()
+                guard activeAttemptID == attemptID, !Task.isCancelled else { return }
+
+                let codeResponse = try await client.requestDeviceCode()
+                guard activeAttemptID == attemptID, !Task.isCancelled else { return }
+
+                let approvalURL = Self.resolvedApprovalURL(from: codeResponse)
+                let displayCode = codeResponse.normalizedUserCode
+
+                isRequestingCode = false
+                isPollingApproval = true
+                activeUserCode = displayCode
+                activeApprovalURL = approvalURL
+                statusMessage = "Enter \(displayCode) at creators.usedante.app/app/security#device-auth to approve this Mac."
+                if let approvalURL {
+                    NSWorkspace.shared.open(approvalURL)
+                }
+
+                let envelope = try await client.pollUntilAuthorized()
+                guard activeAttemptID == attemptID, !Task.isCancelled else { return }
+
+                let session = DanteCloudAuthSession(envelope: envelope)
+                try store.saveSession(session)
+
+                storedSession = session
+                activeUserCode = nil
+                activeApprovalURL = nil
+                isPollingApproval = false
+                isRequestingCode = false
+                authTask = nil
+                activeAttemptID = nil
+                errorMessage = nil
+                statusMessage = "Signed in to Dante Cloud. Session saved securely in device-only Apple Keychain."
+            } catch is CancellationError {
+                guard activeAttemptID == attemptID else { return }
+                await client.reset()
+                guard activeAttemptID == attemptID else { return }
+                isRequestingCode = false
+                isPollingApproval = false
+                activeUserCode = nil
+                activeApprovalURL = nil
+                authTask = nil
+                activeAttemptID = nil
+            } catch {
+                guard activeAttemptID == attemptID else { return }
+                if let urlError = error as? URLError, urlError.code == .cancelled {
+                    await client.reset()
+                    guard activeAttemptID == attemptID else { return }
+                    isRequestingCode = false
+                    isPollingApproval = false
+                    activeUserCode = nil
+                    activeApprovalURL = nil
+                    authTask = nil
+                    activeAttemptID = nil
+                    return
+                }
+                await client.reset()
+                guard activeAttemptID == attemptID, !Task.isCancelled else { return }
+                isRequestingCode = false
+                isPollingApproval = false
+                activeUserCode = nil
+                activeApprovalURL = nil
+                authTask = nil
+                activeAttemptID = nil
+                statusMessage = nil
+                errorMessage = Self.userFacingAuthError(error)
+            }
+        }
+    }
+
+    private func cancelDeviceAuthorization() {
+        let wasActive = activeAttemptID != nil || authTask != nil || isRequestingCode || isPollingApproval
+        activeAttemptID = nil
+        authTask?.cancel()
+        authTask = nil
+        resetTask?.cancel()
+        resetTask = nil
+        isRequestingCode = false
+        isPollingApproval = false
+        activeUserCode = nil
+        activeApprovalURL = nil
+        guard wasActive else { return }
+        let client = deviceClient
+        resetTask = Task { @MainActor in
+            guard !Task.isCancelled, activeAttemptID == nil else { return }
+            await client.reset()
+            guard !Task.isCancelled, activeAttemptID == nil else { return }
+            resetTask = nil
+        }
+    }
+
+    private func signOut() {
+        cancelDeviceAuthorization()
+        errorMessage = nil
+        let loadedSession = try? tokenStore.loadSession()
+        let existingToken = loadedSession?.refreshToken
+            ?? loadedSession?.accessToken
+            ?? storedSession?.refreshToken
+            ?? storedSession?.accessToken
+        do {
+            try tokenStore.clearSession()
+            storedSession = nil
+            settings.cloudSyncEnabled = false
+            statusMessage = "Signed out of Dante Cloud. Local Scripts stored on this Mac are never deleted."
+            if let token = existingToken, !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let client = deviceClient
+                Task {
+                    await client.signOut(accessToken: token)
+                }
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private static func userFacingAuthError(_ error: Error) -> String {
+        if let authError = error as? BetterAuthDeviceAuthError {
+            switch authError {
+            case .accessDenied:
+                return "Device sign-in request was denied."
+            case .expiredToken:
+                return "Device code expired before approval. Request a new code to try again."
+            case .httpStatusError(let code):
+                return "Dante Cloud returned HTTP \(code). Please try again."
+            case .maxPollAttemptsExceeded:
+                return "Timed out waiting for device approval. Request a new code to try again."
+            case .invalidEndpoint, .invalidVerificationURI:
+                return "Blocked an untrusted Dante Cloud endpoint or verification URL."
+            case .invalidClientID, .invalidDeviceCodeResponse, .invalidResponsePayload, .staleSessionResponse:
+                return "Unexpected response from Dante Cloud device authorization."
+            case .authorizationFailed(let detail):
+                return "Device sign-in failed (\(detail))."
+            }
+        }
+        if let keychainError = error as? DanteCloudKeychainError {
+            return keychainError.localizedDescription
+        }
+        return "Could not complete Dante Cloud sign-in. Check your network connection and try again."
     }
 }

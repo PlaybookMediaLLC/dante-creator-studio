@@ -1,0 +1,762 @@
+[
+  {
+    "id": "B02-001",
+    "competitor_or_space": "PromptSmart Pro",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "VoiceTrack speech recognition suddenly freezes or stops tracking mid-script, forcing an app restart.",
+    "user_detail": "Multiple App Store reviewers report that VoiceTrack loses sync with their speaking pace and freezes mid-take, forcing them to stop filming, kill the app, and restart from scratch."
+  },
+  {
+    "id": "B02-002",
+    "competitor_or_space": "PromptSmart Pro",
+    "source_platform": "Web Forums",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Background noise such as traffic, HVAC systems, or room echo severely disrupts VoiceTrack accuracy.",
+    "user_detail": "Users filming in non-studio environments complain that ambient noise from windows, air conditioning, or untreated room acoustics causes VoiceTrack to stall or jump erratically."
+  },
+  {
+    "id": "B02-003",
+    "competitor_or_space": "PromptSmart Pro",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Wearing AirPods or Bluetooth audio gear interferes with VoiceTrack speech capture.",
+    "user_detail": "Reddit users report that connecting AirPods breaks how PromptSmart captures and processes speech for VoiceTrack, forcing them to disconnect wireless earbuds to make scrolling work."
+  },
+  {
+    "id": "B02-004",
+    "competitor_or_space": "PromptSmart Pro",
+    "source_platform": "AppSumo",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "Medium",
+    "complaint_summary": "VoiceTrack fails on unsupported languages unless users artificially inject English filler words.",
+    "user_detail": "International reviewers note that attempting to prompt in unsupported languages breaks automated voice tracking completely, leaving only awkward workarounds like inserting English cue words."
+  },
+  {
+    "id": "B02-005",
+    "competitor_or_space": "PromptSmart Pro",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Fragmented app lineup (Pro, Plus, Gold, Studio, Remote) causes major purchase confusion.",
+    "user_detail": "Users express frustration over the confusing split between PromptSmart Pro, PromptSmart+, PromptSmart Gold, and separate remote control apps, making it unclear which version includes which features."
+  },
+  {
+    "id": "B02-006",
+    "competitor_or_space": "PromptSmart Pro",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Legacy Pro buyers who paid outright are forced into new apps or subscriptions for updates and languages.",
+    "user_detail": "Longtime customers who purchased PromptSmart Pro as a one-time buy complain that new features and language expansions like Spanish support are locked behind separate subscription apps rather than updating their paid app."
+  },
+  {
+    "id": "B02-007",
+    "competitor_or_space": "PromptSmart Pro",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "In-app video recordings suffer from progressive audio/video sync drift due to variable frame rate.",
+    "user_detail": "Creators report that longer takes recorded inside PromptSmart gradually fall out of audio-video sync because the app captures variable frame rate video against constant audio, requiring third-party transcoding to salvage."
+  },
+  {
+    "id": "B02-008",
+    "competitor_or_space": "PromptSmart Pro",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "App crashes immediately upon loading a script and pressing Play.",
+    "user_detail": "Several 1-star App Store reviews describe a persistent crash bug where opening a script and tapping Play instantly terminates the app before recording can begin."
+  },
+  {
+    "id": "B02-009",
+    "competitor_or_space": "PromptSmart Pro",
+    "source_platform": "AppSumo",
+    "source_url": "",
+    "category": "Team & Collaboration",
+    "severity": "High",
+    "complaint_summary": "Web dashboard and Google Drive script edits fail to sync reliably to mobile and iPad apps.",
+    "user_detail": "Users writing scripts on the my.promptsmart.com web portal or Google Drive complain that edits often fail to pull down in real time to their iPad or Android prompting device."
+  },
+  {
+    "id": "B02-010",
+    "competitor_or_space": "PromptSmart Pro",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Importing documents from Google Drive or local storage unexpectedly duplicates large blocks of text.",
+    "user_detail": "iPad reviewers report formatting corruption during external document imports where sections of the script are duplicated multiple times, forcing manual cleanup on set."
+  },
+  {
+    "id": "B02-011",
+    "competitor_or_space": "PromptSmart Pro",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "iPad mirroring lacks vertical inversion controls needed for certain physical teleprompter rigs.",
+    "user_detail": "Reviewers using physical beam-splitter hardware rigs note that while horizontal mirroring is supported, the lack of upside-down/vertical flip options breaks compatibility with specific mount orientations."
+  },
+  {
+    "id": "B02-012",
+    "competitor_or_space": "PromptSmart Pro",
+    "source_platform": "Google Play",
+    "source_url": "",
+    "category": "Customer Support & Trust",
+    "severity": "Medium",
+    "complaint_summary": "Rigid 'sales are final' policy and app-store refund finger-pointing frustrate users after trial conversions.",
+    "user_detail": "Users seeking refunds after accidental renewals or unmet expectations complain about being bounced to Apple or Google dispute portals and facing strict 24-hour or 'all sales final' refund policies."
+  },
+  {
+    "id": "B02-013",
+    "competitor_or_space": "PromptSmart Pro",
+    "source_platform": "Web Reviews",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "Pricing tiers are opaque or hidden behind login walls on the main website.",
+    "user_detail": "Prospective buyers reviewing PromptSmart complain that subscription pricing and tier differences are difficult to compare transparently before creating an account."
+  },
+  {
+    "id": "B02-014",
+    "competitor_or_space": "PromptSmart Pro",
+    "source_platform": "Web Reviews",
+    "source_url": "",
+    "category": "Team & Collaboration",
+    "severity": "Medium",
+    "complaint_summary": "Shared folders and remote control rooms are gated behind expensive Teams/Extended tiers.",
+    "user_detail": "Small production teams and solo creators working with a producer complain that basic multi-user script sharing and remote control require upgrading to costly Teams plans."
+  },
+  {
+    "id": "B02-015",
+    "competitor_or_space": "PromptSmart Pro",
+    "source_platform": "YouTube Reviews",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Desktop Mac/Windows Studio Edition lacks feature parity and struggles with macOS overlay window management.",
+    "user_detail": "Users moving between mobile and PromptSmart Studio Edition on Mac/PC report inconsistent UI behavior, menu-bar conflicts, and clunky transparent overlay handling during video calls."
+  },
+  {
+    "id": "B02-016",
+    "competitor_or_space": "PromptSmart Pro",
+    "source_platform": "Web Reviews",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Low",
+    "complaint_summary": "No full native browser-based teleprompter; web portal only acts as a script manager/remote.",
+    "user_detail": "Users expecting to run a teleprompter directly inside a desktop browser are disappointed to find that my.promptsmart.com only manages scripts and requires installing a separate desktop app."
+  },
+  {
+    "id": "B02-017",
+    "competitor_or_space": "PromptSmart Pro",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Local 4K recording combined with on-device VoiceTrack causes stuttering and lag on older phones.",
+    "user_detail": "Creators on older iOS and Android devices report that running on-device speech recognition alongside 4K video recording overloads the processor, causing noticeable scroll stutter."
+  },
+  {
+    "id": "B02-018",
+    "competitor_or_space": "Teleprompter Pro",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Subscription fatigue over $8–$25/month recurring fees for a basic text-scrolling utility.",
+    "user_detail": "Creators on Reddit video production boards vent that teleprompter apps like Teleprompter Pro gate core features like voice tracking and advanced exports behind steep recurring subscriptions."
+  },
+  {
+    "id": "B02-019",
+    "competitor_or_space": "Teleprompter Pro",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "App crashes or freezes at the end of long takes, losing recorded video before saving to gallery.",
+    "user_detail": "1-star App Store reviews describe devastating crashes right as a long recording finishes, causing the video file to fail to save to the device camera roll."
+  },
+  {
+    "id": "B02-020",
+    "competitor_or_space": "Teleprompter Pro",
+    "source_platform": "YouTube Reviews",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Loading long scripts (5,000+ words) exhausts RAM and crashes older tablets and phones.",
+    "user_detail": "Users filming long-form courses or speeches report that loading multi-thousand-word scripts causes memory overload, sluggish scrolling, and sudden crashes on older iPads."
+  },
+  {
+    "id": "B02-021",
+    "competitor_or_space": "Teleprompter Pro",
+    "source_platform": "YouTube Reviews",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Switching briefly to another app or answering a call causes the OS to kill the prompting session.",
+    "user_detail": "Creators complain that briefly leaving the app to check camera settings or dismiss a notification causes the mobile OS to suspend the app and lose their exact scroll position."
+  },
+  {
+    "id": "B02-022",
+    "competitor_or_space": "Teleprompter Pro",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "iPhone-to-iPad remote control feels sluggish, steppy, and drifts out of sync when left idle.",
+    "user_detail": "Multi-device users pairing an iPad prompter with an iPhone controller report noticeable input lag, steppy scrolling, and desynchronization if paused between takes."
+  },
+  {
+    "id": "B02-023",
+    "competitor_or_space": "Teleprompter Pro",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Awkward script editing mode and missing page up/down keys make on-set revisions cumbersome.",
+    "user_detail": "App Store reviewers note that quickly fixing a line or backtracking to reshoot a specific paragraph is frustrating due to clunky edit-mode transitions and lack of intuitive navigation keys."
+  },
+  {
+    "id": "B02-024",
+    "competitor_or_space": "Teleprompter Pro",
+    "source_platform": "Support Forums",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Bluetooth presentation remotes accidentally trigger Apple Music or YouTube instead of controlling the script.",
+    "user_detail": "Users report confusion and ruined takes when Bluetooth clickers in multimedia mode route play/pause commands to background iOS media apps instead of starting the teleprompter."
+  },
+  {
+    "id": "B02-025",
+    "competitor_or_space": "Teleprompter Pro",
+    "source_platform": "Setapp",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "macOS version throws runtime error -12780 or crashes when switching external webcams and microphones.",
+    "user_detail": "Desktop users pairing external USB webcams and studio mics report sudden session interruption errors (-12780) and camera-switching crashes following macOS updates."
+  },
+  {
+    "id": "B02-026",
+    "competitor_or_space": "Teleprompter Pro",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Voice-activated scrolling gets stuck, lags behind speech, or jumps erratically on misheard words.",
+    "user_detail": "Negative reviews highlight that voice tracking frequently misinterprets words, causing the script to leap paragraphs ahead or stall completely during natural delivery."
+  },
+  {
+    "id": "B02-027",
+    "competitor_or_space": "Teleprompter Pro",
+    "source_platform": "YouTube Reviews",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "Medium",
+    "complaint_summary": "Brief pauses to breathe or sip water cause voice-scroll recognition to time out and disconnect.",
+    "user_detail": "Speakers report that pausing for a few seconds during a take causes the speech-recognition engine to time out, forcing them to manually restart voice scrolling."
+  },
+  {
+    "id": "B02-028",
+    "competitor_or_space": "Teleprompter Pro",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "AI Features & Captions",
+    "severity": "Medium",
+    "complaint_summary": "Auto-generated captions suffer from misaligned timestamps, spelling errors, and Pro export paywalls.",
+    "user_detail": "Users expecting turnkey subtitles complain that auto-generated .srt files and burned-in captions contain frequent typos and timing drift, while clean exports are locked behind paid tiers."
+  },
+  {
+    "id": "B02-029",
+    "competitor_or_space": "Teleprompter Pro",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "External monitor and AirPlay mirror mode stutters or fails to flip text properly on glass rigs.",
+    "user_detail": "Creators outputting to HDMI monitors or AirPlay displays for beam-splitter rigs report occasional mirroring failures and frame stuttering during extended sessions."
+  },
+  {
+    "id": "B02-030",
+    "competitor_or_space": "Teleprompter Pro",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Customer Support & Trust",
+    "severity": "Medium",
+    "complaint_summary": "Users requesting refunds get stuck in a frustrating loop between the developer and Apple Support.",
+    "user_detail": "Subscribers report being bounced back and forth because developers say they have zero access to App Store billing while Apple sometimes tells users to contact the developer first."
+  },
+  {
+    "id": "B02-031",
+    "competitor_or_space": "Teleprompter Pro",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Bluetooth keyboard and remote connections drop mid-session, requiring a full app reset.",
+    "user_detail": "App Store reviewers note that paired Bluetooth keyboards and foot pedals intermittently disconnect during shoots, forcing them to restart the app to regain control."
+  },
+  {
+    "id": "B02-032",
+    "competitor_or_space": "Parrot Teleprompter",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Bluetooth remote pairs in settings but fails to control scrolling or play/pause during active use.",
+    "user_detail": "Reddit users complain that even after successfully pairing and mapping the Parrot Bluetooth remote in app settings, it frequently stops responding when actually prompting."
+  },
+  {
+    "id": "B02-033",
+    "competitor_or_space": "Parrot Teleprompter",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Mapped remote buttons change the phone's system volume instead of navigating the script.",
+    "user_detail": "Users trying to jump to the start or end of a script with the Parrot remote report that the app fails to intercept the keypresses, adjusting device volume instead."
+  },
+  {
+    "id": "B02-034",
+    "competitor_or_space": "Parrot Teleprompter",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Newer Android OS Bluetooth permissions break remote recognition inside the Parrot app.",
+    "user_detail": "Android users report confusing permission prompts and failed Bluetooth handshakes on newer Android versions where the app refuses to detect the paired remote."
+  },
+  {
+    "id": "B02-035",
+    "competitor_or_space": "Parrot Teleprompter",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Severe 'disappearing keyboard' bug locks out the iOS keyboard across apps, requiring a device reboot.",
+    "user_detail": "One of the most cited App Store complaints is that editing a script more than once or using the Bluetooth remote causes the on-screen keyboard to vanish system-wide until the phone is restarted."
+  },
+  {
+    "id": "B02-036",
+    "competitor_or_space": "Parrot Teleprompter",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Accented non-English characters (such as é and è) disappear when pressing Play.",
+    "user_detail": "French and other non-English speakers report a rendering bug where accented letters vanish as soon as playback starts, making the scrolling script unreadable."
+  },
+  {
+    "id": "B02-037",
+    "competitor_or_space": "Parrot Teleprompter",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Dropbox cloud sync is unreliable and strictly rejects .docx and .pdf files, allowing only .txt.",
+    "user_detail": "Users complain that pulling scripts from Dropbox frequently freezes or fails silently if files are not stripped down to plain .txt format inside a rigid Apps/Parrot Teleprompter folder."
+  },
+  {
+    "id": "B02-038",
+    "competitor_or_space": "Parrot Teleprompter",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "App randomly exits the prompter screen back to the script list or goes black mid-session.",
+    "user_detail": "Reviewers report that after app updates, the prompter unexpectedly goes black or kicks them back to the main script selection menu in the middle of a take."
+  },
+  {
+    "id": "B02-039",
+    "competitor_or_space": "Parrot Teleprompter",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Parrot hardware rig cannot securely mount larger tablets like iPad Pro or bulky Android phones.",
+    "user_detail": "Reviewers note that the pocket-sized Parrot hardware struggles with modern large smartphones and iPads, compromising rig stability and limiting screen readability."
+  },
+  {
+    "id": "B02-040",
+    "competitor_or_space": "Parrot Teleprompter",
+    "source_platform": "YouTube Reviews",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Budget beam-splitter glass reflection easily washes out under ambient light.",
+    "user_detail": "Critical video reviewers warn that the Parrot glass rigidity and reflection contrast lag behind competitors like Desview, making text hard to read unless heavily hooded."
+  },
+  {
+    "id": "B02-041",
+    "competitor_or_space": "Parrot Teleprompter",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Proprietary Bluetooth remote auto-powers off after 5 minutes of inactivity and lacks smooth speed control.",
+    "user_detail": "Users complain that the dedicated remote powers itself down between takes and provides imprecise, jerky pause/reverse control when trying to adjust pacing mid-speech."
+  },
+  {
+    "id": "B02-042",
+    "competitor_or_space": "Parrot Teleprompter",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "Medium",
+    "complaint_summary": "App lacks modern voice-activated scrolling and auto-plays scripts unexpectedly despite button taps.",
+    "user_detail": "Users transitioning from modern competitors complain that Parrot still lacks voice-tracking scroll and suffers from play/pause glitches where scripts start scrolling on their own."
+  },
+  {
+    "id": "B02-043",
+    "competitor_or_space": "Parrot Teleprompter",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Low",
+    "complaint_summary": "No built-in video recording suite or universal cloud sync beyond Dropbox.",
+    "user_detail": "Mobile creators complain that the Parrot app only displays text and lacks integrated camera recording or Google Drive/iCloud sync, forcing a fragmented workflow."
+  },
+  {
+    "id": "B02-044",
+    "competitor_or_space": "Prompt+",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Wi-Fi pairing between an iPhone remote and iPad prompter is finicky and takes multiple attempts.",
+    "user_detail": "App Store reviewers using a two-device setup report that establishing a local Wi-Fi remote connection frequently fails on the first try and requires repeated reconnects."
+  },
+  {
+    "id": "B02-045",
+    "competitor_or_space": "Prompt+",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Bluetooth remote and foot-pedal connections prove unreliable in field environments.",
+    "user_detail": "Users shooting on location report that Bluetooth remote control drops out unexpectedly, forcing them to set up a personal mobile hotspot over Wi-Fi just to keep a stable link."
+  },
+  {
+    "id": "B02-046",
+    "competitor_or_space": "Prompt+",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "iPad-to-iPhone remote connection drops suddenly in the middle of a recording take.",
+    "user_detail": "Multi-device creators report that even after pairing succeeds, the remote link can abruptly disconnect mid-take, leaving the talent unable to pause or adjust speed."
+  },
+  {
+    "id": "B02-047",
+    "competitor_or_space": "Prompt+",
+    "source_platform": "Web Reviews",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "Medium",
+    "complaint_summary": "Voice-activated scrolling stalls or jumps when the speaker pauses, stumbles, or speaks quickly.",
+    "user_detail": "Users note that while voice tracking works well on clean reads, natural pauses, stumbles, or rapid delivery can cause the script to freeze or leap ahead unpredictably."
+  },
+  {
+    "id": "B02-048",
+    "competitor_or_space": "Prompt+",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "Medium",
+    "complaint_summary": "Apple OS speech-recognition API limits cap continuous voice-tracking behavior.",
+    "user_detail": "Users critiquing voice-recognition limits on iOS are told by the developer that hard system-level Apple API constraints restrict how long and how reliably voice tracking can run."
+  },
+  {
+    "id": "B02-049",
+    "competitor_or_space": "Prompt+",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Heavy document editing and font/formatting adjustments cause UI freezes and crashes on Mac and iPad.",
+    "user_detail": "Reviewers report that editing long scripts or tweaking font styles inside Prompt+ can freeze the interface or crash the app entirely, requiring a full restart."
+  },
+  {
+    "id": "B02-050",
+    "competitor_or_space": "Prompt+",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "High",
+    "complaint_summary": "Importing PDF or Word (.docx) files corrupts characters into random symbols.",
+    "user_detail": "Creators working under tight deadlines complain that importing scripts from PDF or Word replaces certain letters with garbled symbols, forcing manual line-by-line cleanup."
+  },
+  {
+    "id": "B02-051",
+    "competitor_or_space": "Prompt+",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Major annual iOS/iPadOS/macOS updates temporarily break stability and syncing.",
+    "user_detail": "Long-term Apple users note that Prompt+ is sensitive to major OS releases, experiencing crashes and sync hiccups until the developer ships compatibility patches."
+  },
+  {
+    "id": "B02-052",
+    "competitor_or_space": "Prompt+",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "Medium",
+    "complaint_summary": "Offline voice recognition stumbles on heavy accents and specialized technical jargon.",
+    "user_detail": "Users with non-standard accents or industry-specific terminology report that on-device voice tracking frequently misses words and requires manual scrolling intervention."
+  },
+  {
+    "id": "B02-053",
+    "competitor_or_space": "Prompt+",
+    "source_platform": "App Store",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Low",
+    "complaint_summary": "Multitasking overlay layout behaves quirkily alongside Zoom or camera apps on older iPads.",
+    "user_detail": "Users running Prompt+ side-by-side with video conferencing apps on older iPad builds report awkward window sizing and layout glitches."
+  },
+  {
+    "id": "B02-054",
+    "competitor_or_space": "Elegant Teleprompter",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Medium",
+    "complaint_summary": "Android-centric ecosystem leaves iOS, iPad, and desktop users without cross-platform parity.",
+    "user_detail": "Creators on Reddit praise its Android simplicity but express frustration that it lacks a native desktop app, web browser version, or full iOS/iPadOS parity."
+  },
+  {
+    "id": "B02-055",
+    "competitor_or_space": "Elegant Teleprompter",
+    "source_platform": "Google Play",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "Medium",
+    "complaint_summary": "Free version shows banner and interstitial ads and blocks .docx and Markdown file imports.",
+    "user_detail": "Android users complain that the free tier restricts imports strictly to plain .txt files and displays intrusive ads unless they pay to upgrade to Pro."
+  },
+  {
+    "id": "B02-056",
+    "competitor_or_space": "Elegant Teleprompter",
+    "source_platform": "Google Play",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "No voice-activated scrolling; relies solely on fixed scroll speed or manual Bluetooth remotes.",
+    "user_detail": "Users expecting modern speech-following prompters leave lower ratings because Elegant Teleprompter keeps scrolling blindly when they pause or improvise."
+  },
+  {
+    "id": "B02-057",
+    "competitor_or_space": "Elegant Teleprompter",
+    "source_platform": "Web Reviews",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "No built-in video recording capability; functions only as a text overlay.",
+    "user_detail": "Creators looking for an all-in-one mobile teleprompter and camera recorder are disappointed to discover Elegant Teleprompter cannot record video natively."
+  },
+  {
+    "id": "B02-058",
+    "competitor_or_space": "Elegant Teleprompter",
+    "source_platform": "Google Play",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Floating window overlay stutters, loses its position, or conflicts with full-screen camera apps.",
+    "user_detail": "Users note that aggressive Android manufacturer battery management and overlay restrictions cause the floating prompter window to stutter or vanish over certain camera apps."
+  },
+  {
+    "id": "B02-059",
+    "competitor_or_space": "Elegant Teleprompter",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "Low",
+    "complaint_summary": "Custom Bluetooth remote and game controller key bindings require tedious manual setup.",
+    "user_detail": "Reddit users pairing third-party clickers, foot pedals, or gamepads note that mapping play/pause and speed keys requires finicky per-device configuration."
+  },
+  {
+    "id": "B02-060",
+    "competitor_or_space": "Elegant Teleprompter",
+    "source_platform": "Google Play",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Low",
+    "complaint_summary": "Per-script layout and mirror settings are buried in confusing 'Specific Settings' menus.",
+    "user_detail": "Users setting up mirror mode for beam-splitter glass rigs report getting confused by having to dig through separate per-script settings menus or Pro-gated options."
+  },
+  {
+    "id": "B02-061",
+    "competitor_or_space": "Elegant Teleprompter",
+    "source_platform": "Google Play",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Copy-pasting raw text or pulling files from Google Drive introduces formatting parsing bugs.",
+    "user_detail": "Reviewers report formatting quirks when importing scripts from Google Drive and note that overlay/storage permissions occasionally reset after Android OS updates."
+  },
+  {
+    "id": "B02-062",
+    "competitor_or_space": "Elegant Teleprompter",
+    "source_platform": "Web Reviews",
+    "source_url": "",
+    "category": "Team & Collaboration",
+    "severity": "Low",
+    "complaint_summary": "Cloud sync is limited to basic Google Drive file imports with no real-time multi-device sync.",
+    "user_detail": "Users working across multiple devices complain that Google Drive integration feels barebones compared to real-time cloud syncing in desktop-class teleprompters."
+  },
+  {
+    "id": "B02-063",
+    "competitor_or_space": "CapCut Teleprompter",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "High",
+    "complaint_summary": "Strict 5,000-character (~800–900 word) script limit forces long videos to be split into chunks.",
+    "user_detail": "YouTube and long-form creators on Reddit complain that CapCut's teleprompter hard-caps scripts at 5,000 characters (about 5–6 minutes), forcing them to break scripts into multiple takes and stitch them later."
+  },
+  {
+    "id": "B02-064",
+    "competitor_or_space": "CapCut Teleprompter",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Voice Tracking & Scrolling",
+    "severity": "High",
+    "complaint_summary": "Fixed manual scroll speed does not follow your voice or pause when you stumble or breathe.",
+    "user_detail": "Creators complain that CapCut's teleprompter lacks voice-activated scrolling, so if you pause, cough, or go off-script, the text keeps marching past and ruins the take."
+  },
+  {
+    "id": "B02-065",
+    "competitor_or_space": "CapCut Teleprompter",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Aggressive 'bait-and-switch' moves previously free tools like auto-captions behind CapCut Pro.",
+    "user_detail": "r/CapCut and r/VideoEditing are flooded with complaints that everyday tools—including auto-captions, basic audio adjustments, and templates—were abruptly locked behind expensive Pro subscriptions."
+  },
+  {
+    "id": "B02-066",
+    "competitor_or_space": "CapCut Teleprompter",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Pricing & Billing",
+    "severity": "High",
+    "complaint_summary": "Completed projects get 'bricked' at export when a previously free asset or effect is moved to Pro.",
+    "user_detail": "Users report finishing an entire video edit only to be blocked at the Export button because a legacy effect or caption style was quietly converted to a Pro-only feature mid-project."
+  },
+  {
+    "id": "B02-067",
+    "competitor_or_space": "CapCut Teleprompter",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Customer Support & Trust",
+    "severity": "High",
+    "complaint_summary": "Paying subscribers receive only automated loops and canned responses from customer support.",
+    "user_detail": "Reddit users report that persistent teleprompter and timeline bugs go unpatched for months while support tickets yield useless boilerplate replies."
+  },
+  {
+    "id": "B02-068",
+    "competitor_or_space": "CapCut Teleprompter",
+    "source_platform": "Web Forums",
+    "source_url": "",
+    "category": "Hardware & Multi-Device",
+    "severity": "High",
+    "complaint_summary": "Teleprompter feature is completely missing from CapCut for PC, Mac, and Web.",
+    "user_detail": "Desktop creators frequently think the teleprompter disappeared, only to discover it is restricted exclusively to the mobile iOS and Android apps."
+  },
+  {
+    "id": "B02-069",
+    "competitor_or_space": "CapCut Teleprompter",
+    "source_platform": "Web Forums",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Medium",
+    "complaint_summary": "Rotating phone to landscape mode glitches, clips, or shrinks the teleprompter text box.",
+    "user_detail": "Because CapCut defaults to vertical short-form video, creators filming horizontal 16:9 YouTube videos report that rotating to landscape breaks text alignment or traps the script in a tiny window."
+  },
+  {
+    "id": "B02-070",
+    "competitor_or_space": "CapCut Teleprompter",
+    "source_platform": "Web Forums",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "High",
+    "complaint_summary": "Bluetooth earbuds and external wireless mics fail to route audio properly during teleprompter recording.",
+    "user_detail": "Users report silent recordings, muffled audio, or routing failures when using wireless Bluetooth mics with CapCut's teleprompter, forcing them to fall back to the built-in phone mic."
+  },
+  {
+    "id": "B02-071",
+    "competitor_or_space": "CapCut Teleprompter",
+    "source_platform": "Web Forums",
+    "source_url": "",
+    "category": "Video/Audio Quality & Export",
+    "severity": "Medium",
+    "complaint_summary": "Watermark-free 4K export is locked behind the CapCut Pro paywall.",
+    "user_detail": "Creators recording high-resolution teleprompter footage on 4K phones complain that exporting clean 4K video without restrictions or upgrade prompts requires paying for CapCut Pro."
+  },
+  {
+    "id": "B02-072",
+    "competitor_or_space": "CapCut Teleprompter",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Privacy & Offline",
+    "severity": "High",
+    "complaint_summary": "Terms of Service grant ByteDance a perpetual, irrevocable, royalty-free worldwide license to user content.",
+    "user_detail": "Creators on r/CapCut warn that uploading teleprompter recordings or cloud projects gives CapCut and its partners sweeping rights to modify, distribute, and commercialize their videos."
+  },
+  {
+    "id": "B02-073",
+    "competitor_or_space": "CapCut Teleprompter",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Privacy & Offline",
+    "severity": "High",
+    "complaint_summary": "Users fear local footage, voices, and auto-captions are harvested to train AI models without consent.",
+    "user_detail": "Redditors express deep concern that faces and voices recorded via CapCut's teleprompter and AI tools are used for AI training, with ToS clauses waiving moral and publicity rights."
+  },
+  {
+    "id": "B02-074",
+    "competitor_or_space": "CapCut Teleprompter",
+    "source_platform": "Reddit",
+    "source_url": "",
+    "category": "Privacy & Offline",
+    "severity": "High",
+    "complaint_summary": "Strict indemnification clauses shift legal defense costs onto users while capping CapCut's liability.",
+    "user_detail": "Legal breakdowns shared on r/CapCut alarm professional creators by highlighting that users may be liable for CapCut's legal fees in content disputes while CapCut's liability is capped to a nominal fee."
+  },
+  {
+    "id": "B02-075",
+    "competitor_or_space": "CapCut Teleprompter",
+    "source_platform": "YouTube Reviews",
+    "source_url": "",
+    "category": "Bugs, Crashes & Performance",
+    "severity": "Medium",
+    "complaint_summary": "Teleprompter text overlay stutters and lags during long recording takes.",
+    "user_detail": "Mobile creators report that background processes and RAM pressure cause CapCut's scrolling script overlay to stutter noticeably while recording longer takes."
+  },
+  {
+    "id": "B02-076",
+    "competitor_or_space": "CapCut Teleprompter",
+    "source_platform": "Web Forums",
+    "source_url": "",
+    "category": "UI/UX & Workflow Friction",
+    "severity": "Low",
+    "complaint_summary": "Teleprompter tool is buried in 'All tools' and cannot be accessed from inside an active project.",
+    "user_detail": "Users frequently struggle to locate the teleprompter after UI updates because it is hidden on the main home menu rather than accessible inside an existing multi-clip editing project."
+  }
+]

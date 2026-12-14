@@ -47,7 +47,7 @@ export const Route = createFileRoute('/docs/')({
   component: DocsPage,
 })
 
-export function DocsPage() {
+function DocsPage() {
   return (
     <>
       <BandFrame variant="plain">

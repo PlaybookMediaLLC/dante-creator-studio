@@ -180,7 +180,7 @@ class FormalVerificationAndImpactTests(unittest.TestCase):
         # in Python-only CI jobs without tla2tools.jar, verify structural spec-map + cfg invariants.
         outcome = run_formal_verification(REPO_ROOT, require_tlc=tlc_available)
         self.assertTrue(outcome.passed, f"Formal verification failed: {outcome.errors}")
-        self.assertEqual(outcome.metrics["spec_count"], 8)
+        self.assertEqual(outcome.metrics["spec_count"], 9)
         if outcome.metrics.get("smt_proofs"):
             self.assertTrue(outcome.metrics["smt_proofs"]["passed"])
         if tlc_available or os.environ.get("CI_REQUIRE_TLC") == "1" or DEFAULT_TLA_CACHE_PATH.is_file():
