@@ -1,7 +1,7 @@
 [tool.ruff]
 target-version = "py312"
 line-length = 140
-exclude = [".git", ".pr-evidence", "web/node_modules", "Textream"]
+exclude = [".git", ".pr-evidence", "web/node_modules", "Textream", "submodules"]
 
 [tool.ruff.lint]
 select = ["E", "F", "B", "S"]
@@ -25,7 +25,7 @@ ignore = [
 [tool.mypy]
 python_version = "3.12"
 explicit_package_bases = true
-exclude = ["^tooling/pr-video-evidence/"]
+exclude = ["^tooling/pr-video-evidence/", "^submodules/"]
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = true
