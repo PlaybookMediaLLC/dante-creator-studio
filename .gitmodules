@@ -1,0 +1,8 @@
+[submodule "submodules/Snapzy"]
+	path = submodules/Snapzy
+	url = https://github.com/PlaybookMediaLLC/Snapzy.git
+	branch = master
+[submodule "submodules/palmier-pros"]
+	path = submodules/palmier-pros
+	url = https://github.com/PlaybookMediaLLC/palmier-pros.git
+	branch = main
