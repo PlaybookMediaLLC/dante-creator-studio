@@ -11,6 +11,21 @@ import { promisify } from 'node:util'
 
 import { parseCliArgs } from '../src/cliArgs.mjs'
 import { DanteSeedClient, mergeSetCookies } from '../src/client.mjs'
+import {
+  clearManagedViteProcess,
+  loadLastWorkspaceSnapshot,
+  loadManagedViteProcess,
+  redactWorkspaceReport,
+  saveLastWorkspaceSnapshot,
+  saveManagedViteProcess,
+} from '../src/devState.mjs'
+import {
+  formatDevDoctorNote,
+  openUrlInBrowser,
+  readServiceLogs,
+  runDevDoctor,
+  validateSafeLoopbackBrowserUrl,
+} from '../src/devTools.mjs'
 import { formatSeedSummaryNote, formatStackStatusNote } from '../src/prompts.mjs'
 import {
   assertAllOriginsSafe,
@@ -21,7 +36,12 @@ import {
   validateLoopbackOrigin,
 } from '../src/safety.mjs'
 import { runWorkspaceSeed } from '../src/seeder.mjs'
-import { ensureLocalWebDevVars, pickAvailablePort, waitForEndpoint } from '../src/stack.mjs'
+import {
+  ensureLocalWebDevVars,
+  pickAvailablePort,
+  stopLocalViteServer,
+  waitForEndpoint,
+} from '../src/stack.mjs'
 
 const execFileAsync = promisify(execFile)
 const BIN_PATH = resolve(fileURLToPath(new URL('../bin/dante-seed.mjs', import.meta.url)))
@@ -191,9 +211,22 @@ test('CLI arg parser enforces password policy on both --password and DANTE_SEED_
   const jsonRevealed = parseCliArgs(['--json', '--show-secrets'])
   assert.equal(jsonRevealed.showSecrets, true)
 
-  const actionParsed = parseCliArgs(['--action', 'start', '--build', '--yes'])
-  assert.equal(actionParsed.action, 'start')
+  const actionParsed = parseCliArgs([
+    '--action',
+    'express',
+    '--build',
+    '--open',
+    '--service',
+    'dante-api',
+    '--suite',
+    'seed-cli',
+    '--yes',
+  ])
+  assert.equal(actionParsed.action, 'express')
   assert.equal(actionParsed.build, true)
+  assert.equal(actionParsed.openBrowser, true)
+  assert.equal(actionParsed.service, 'dante-api')
+  assert.equal(actionParsed.suite, 'seed-cli')
 
   assert.throws(() => parseCliArgs(['--action', 'deploy-prod']), /Invalid --action/)
   assert.throws(() => parseCliArgs(['--preset', 'enterprise']), /Invalid --preset/)
@@ -939,4 +972,171 @@ test('stack helpers pick free local port, preserve unrelated web/.dev.vars keys,
   assert.ok(statusNote.includes('[READY]'))
   assert.ok(statusNote.includes('[OFFLINE]'))
   assert.ok(statusNote.includes('postgres: running (healthy)'))
+})
+
+test('devState cache, safe browser launcher, Dev Doctor & log reader work safely', async () => {
+  const tmpState = mkdtempSync(resolve(tmpdir(), 'dante-dev-state-test-'))
+  try {
+    // 1. Snapshot save/load round-trip
+    assert.equal(loadLastWorkspaceSnapshot(tmpState), null)
+    saveLastWorkspaceSnapshot({ urls: { studioApp: 'http://127.0.0.1:4173/app' } }, tmpState)
+    const loaded = loadLastWorkspaceSnapshot(tmpState)
+    assert.equal(loaded?.report?.urls?.studioApp, 'http://127.0.0.1:4173/app')
+
+    // 2. Managed Vite PID save/load/clear + Vite log tail reading
+    const viteLogPath = resolve(tmpState, 'vite.log')
+    writeFileSync(viteLogPath, 'line 1\nline 2\nline 3\n', 'utf8')
+    saveManagedViteProcess(
+      4173,
+      { pid: 424242, logPath: viteLogPath, origin: 'http://127.0.0.1:4173' },
+      tmpState,
+    )
+    const loadedVite = loadManagedViteProcess(4173, tmpState)
+    assert.equal(loadedVite?.pid, 424242)
+
+    const logs = await readServiceLogs({
+      service: 'vite',
+      webOrigin: 'http://127.0.0.1:4173',
+      tailLines: 10,
+      stateDir: tmpState,
+    })
+    assert.ok(logs.lines.includes('line 3'))
+
+    clearManagedViteProcess(4173, tmpState)
+    assert.equal(loadManagedViteProcess(4173, tmpState), null)
+
+    // 2b. pid === 1 MUST be rejected to prevent POSIX kill(-1) broadcast
+    saveManagedViteProcess(4173, { pid: 1, logPath: viteLogPath, origin: 'http://127.0.0.1:4173' }, tmpState)
+    assert.equal(loadManagedViteProcess(4173, tmpState), null)
+
+    // 2c. stopLocalViteServer MUST NOT kill an unrelated recycled Node PID
+    saveManagedViteProcess(4173, { pid: 55555, logPath: viteLogPath, origin: 'http://127.0.0.1:4173' }, tmpState)
+    let killedPids = []
+    const unrelatedRes = await stopLocalViteServer(
+      {
+        webOrigin: 'http://127.0.0.1:4173',
+        authOrigin: 'http://127.0.0.1:9899',
+        apiOrigin: 'http://127.0.0.1:9898',
+      },
+      {
+        stateDir: tmpState,
+        platform: 'darwin',
+        execFileImpl: async () => ({ stdout: 'node /tmp/unrelated-editor-lsp.js\n', stderr: '' }),
+        killImpl: (pid) => {
+          killedPids.push(pid)
+        },
+      },
+    )
+    assert.equal(unrelatedRes.stopped, false)
+    assert.deepEqual(killedPids, [])
+    assert.equal(loadManagedViteProcess(4173, tmpState), null, 'stale PID file must be cleared')
+
+    // 2d. stopLocalViteServer DOES stop a genuine Dante Vite process
+    saveManagedViteProcess(4173, { pid: 66666, logPath: viteLogPath, origin: 'http://127.0.0.1:4173' }, tmpState)
+    const viteRes = await stopLocalViteServer(
+      {
+        webOrigin: 'http://127.0.0.1:4173',
+        authOrigin: 'http://127.0.0.1:9899',
+        apiOrigin: 'http://127.0.0.1:9898',
+      },
+      {
+        stateDir: tmpState,
+        platform: 'darwin',
+        execFileImpl: async () => ({
+          stdout: 'node /repo/web/node_modules/.bin/vite dev --host 127.0.0.1 --port 4173 --strictPort\n',
+          stderr: '',
+        }),
+        killImpl: (pid) => {
+          killedPids.push(pid)
+        },
+      },
+    )
+    assert.equal(viteRes.stopped, true)
+    assert.deepEqual(killedPids, [-66666])
+
+    // 2e. redactWorkspaceReport masks password, PIN, API key, and capability URLs for --json/--redact-secrets --action links
+    const redactedSnap = redactWorkspaceReport({
+      secretsRedacted: false,
+      credentials: { devPasswordDisplay: 'DanteDevStudio!2026', users: [] },
+      reviews: [{ id: 'r1', url: 'http://127.0.0.1:4173/review/superSecretReviewToken12345' }],
+      handoff: { id: 'h1', url: 'http://127.0.0.1:4173/handoff/superSecretHandoffToken12345' },
+      director: { roomId: 'room1', pinDisplay: '654321', url: 'http://127.0.0.1:4173/director/room1' },
+      apiKey: { id: 'k1', keyDisplay: 'dante_rawsecretkey_1234567890' },
+      urls: {
+        reviews: [{ id: 'r1', url: 'http://127.0.0.1:4173/review/superSecretReviewToken12345' }],
+        handoff: 'http://127.0.0.1:4173/handoff/superSecretHandoffToken12345',
+      },
+    })
+    const serialized = JSON.stringify(redactedSnap)
+    assert.equal(redactedSnap.secretsRedacted, true)
+    assert.ok(!serialized.includes('DanteDevStudio!2026'))
+    assert.ok(!serialized.includes('654321'))
+    assert.ok(!serialized.includes('dante_rawsecretkey_1234567890'))
+    assert.ok(!serialized.includes('superSecretReviewToken12345'))
+    assert.ok(!serialized.includes('superSecretHandoffToken12345'))
+    assert.equal(redactedSnap.director.pinDisplay, '65••••')
+
+    await assert.rejects(
+      () =>
+        readServiceLogs({
+          service: /** @type {any} */ ('rm -rf /'),
+          webOrigin: 'http://127.0.0.1:4173',
+        }),
+      /Unknown log service/,
+    )
+  } finally {
+    rmSync(tmpState, { recursive: true, force: true })
+  }
+
+  // 3. Browser URL guard allows loopback only and rejects production / injection URLs
+  assert.equal(validateSafeLoopbackBrowserUrl('http://127.0.0.1:4173/app/studio').ok, true)
+  for (const badUrl of [
+    'https://creators.usedante.app/app',
+    'http://user:pass@127.0.0.1:4173/app',
+    'javascript:alert(1)',
+    'file:///etc/passwd',
+    'http://127.0.0.1:4173/app\nmalicious',
+  ]) {
+    assert.equal(validateSafeLoopbackBrowserUrl(badUrl).ok, false, `must block ${badUrl}`)
+  }
+
+  let launchedCmd = ''
+  let launchedArgs = []
+  const opened = await openUrlInBrowser('http://127.0.0.1:4173/app', {
+    platform: 'darwin',
+    execFileImpl: async (cmd, args) => {
+      launchedCmd = cmd
+      launchedArgs = args
+      return { stdout: '', stderr: '' }
+    },
+  })
+  assert.equal(opened.opened, true)
+  assert.equal(launchedCmd, 'open')
+  assert.deepEqual(launchedArgs, ['http://127.0.0.1:4173/app'])
+
+  await assert.rejects(
+    () => openUrlInBrowser('https://creators.usedante.app/app', { platform: 'darwin' }),
+    /SAFETY BLOCK/,
+  )
+
+  // 4. Dev Doctor produces structured checks & formatted note
+  const doc = await runDevDoctor({
+    origins: {
+      webOrigin: 'http://127.0.0.1:4173',
+      authOrigin: 'http://127.0.0.1:9899',
+      apiOrigin: 'http://127.0.0.1:9898',
+    },
+    execFileImpl: async (cmd) => {
+      if (cmd === 'docker') return { stdout: '', stderr: '' }
+      if (cmd === 'go') return { stdout: 'go version go1.25.0 darwin/arm64\n', stderr: '' }
+      return { stdout: '', stderr: '' }
+    },
+    portProbeImpl: async () => true,
+    fetchImpl: async () => new Response('{"status":"OK"}', { status: 200 }),
+  })
+  assert.equal(doc.ok, true)
+  assert.ok(doc.checks.length >= 7)
+  const note = formatDevDoctorNote(doc)
+  assert.ok(note.includes('Node.js runtime'))
+  assert.ok(note.includes('Docker Engine & Compose'))
 })

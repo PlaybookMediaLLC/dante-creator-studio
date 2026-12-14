@@ -18,6 +18,11 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { assertAllOriginsSafe, assertOriginResolvesToLoopback } from './safety.mjs'
+import {
+  clearManagedViteProcess,
+  loadManagedViteProcess,
+  saveManagedViteProcess,
+} from './devState.mjs'
 
 const execFileAsync = promisify(execFile)
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -33,6 +38,16 @@ function resolveNpmCommand() {
     return { cmd: process.execPath, prefixArgs: [npmExecPath] }
   }
   return { cmd: process.platform === 'win32' ? 'npm.cmd' : 'npm', prefixArgs: [] }
+}
+
+/**
+ * Resolves the effective TCP port string for an HTTP(S) origin.
+ * @param {string} origin
+ * @returns {string}
+ */
+export function resolveOriginPort(origin) {
+  const parsed = new URL(origin)
+  return parsed.port || (parsed.protocol === 'https:' ? '443' : '80')
 }
 
 /**
@@ -284,27 +299,44 @@ export async function startDockerBackendStack(opts) {
   )
 
   const env = { ...process.env }
-  if (!runningServices.has('postgres') && !env.POSTGRES_HOST_PORT) {
-    const pgPort = await pickAvailablePort([5432, 5434, 5435, 5436, 5437])
-    env.POSTGRES_HOST_PORT = String(pgPort)
+  const existingPgPort = findPublishedPort(status.services, 'postgres', 5432)
+  const existingRedisPort = findPublishedPort(status.services, 'redis', 6379)
+
+  if (!env.POSTGRES_HOST_PORT) {
+    if (existingPgPort) {
+      env.POSTGRES_HOST_PORT = existingPgPort
+    } else {
+      const pgPort = await pickAvailablePort([5432, 5434, 5435, 5436, 5437])
+      env.POSTGRES_HOST_PORT = String(pgPort)
+    }
   }
-  if (!runningServices.has('redis') && !env.REDIS_HOST_PORT) {
-    const redisPort = await pickAvailablePort([6379, 6380, 6381, 6382])
-    env.REDIS_HOST_PORT = String(redisPort)
+  if (!env.REDIS_HOST_PORT) {
+    if (existingRedisPort) {
+      env.REDIS_HOST_PORT = existingRedisPort
+    } else {
+      const redisPort = await pickAvailablePort([6379, 6380, 6381, 6382])
+      env.REDIS_HOST_PORT = String(redisPort)
+    }
   }
 
-  const resolvedPgPort =
-    env.POSTGRES_HOST_PORT || findPublishedPort(status.services, 'postgres', 5432) || '5432'
-  const resolvedRedisPort =
-    env.REDIS_HOST_PORT || findPublishedPort(status.services, 'redis', 6379) || '6379'
+  const resolvedPgPort = env.POSTGRES_HOST_PORT
+  const resolvedRedisPort = env.REDIS_HOST_PORT
 
-  const args = ['compose', 'up', '-d']
-  if (opts.build) args.push('--build')
+  const allCoreRunning =
+    runningServices.has('postgres') &&
+    runningServices.has('redis') &&
+    runningServices.has('dante-auth') &&
+    runningServices.has('dante-api')
 
-  opts.onProgress?.(
-    `Starting Docker Compose services (Postgres:${resolvedPgPort}, Redis:${resolvedRedisPort})...`,
-  )
-  await execFileAsync('docker', args, { cwd, env, timeout: 300_000 })
+  if (!allCoreRunning || opts.build) {
+    const args = ['compose', 'up', '-d']
+    if (opts.build) args.push('--build')
+
+    opts.onProgress?.(
+      `Starting Docker Compose services (Postgres:${resolvedPgPort}, Redis:${resolvedRedisPort})...`,
+    )
+    await execFileAsync('docker', args, { cwd, env, timeout: 300_000 })
+  }
 
   opts.onProgress?.('Waiting for dante-auth & dante-api /readyz...')
   await Promise.all([
@@ -341,7 +373,7 @@ export async function ensureLocalViteServer(opts) {
   const cwd = opts.repoRoot ?? REPO_ROOT
   const webUrl = new URL(safe.webOrigin)
   const host = webUrl.hostname.replace(/^\[|\]$/g, '')
-  const port = webUrl.port || (webUrl.protocol === 'https:' ? '443' : '80')
+  const port = resolveOriginPort(safe.webOrigin)
 
   ensureLocalWebDevVars(safe, cwd)
 
@@ -425,7 +457,73 @@ export async function ensureLocalViteServer(opts) {
     allowRedirect: true,
     getAbortError: () => earlyExitReason,
   })
+  if (typeof child.pid === 'number' && child.pid > 0) {
+    saveManagedViteProcess(port, { pid: child.pid, logPath, origin: safe.webOrigin })
+  }
   return { started: true, pid: child.pid, logPath }
+}
+
+/**
+ * Cleanly stops a background Vite dev server previously launched by this CLI on
+ * `origins.webOrigin`. Verifies `pid > 1`, `pid !== process.pid`, and that the
+ * recorded PID still matches a Vite/Dante dev server command line before sending
+ * `SIGTERM` so a recycled OS PID for an unrelated Node process is never signalled.
+ *
+ * @param {{ webOrigin: string, authOrigin: string, apiOrigin: string }} origins
+ * @param {{
+ *   stateDir?: string
+ *   execFileImpl?: typeof execFileAsync
+ *   killImpl?: (pid: number, signal: string) => void
+ *   platform?: string
+ * }} [opts]
+ */
+export async function stopLocalViteServer(origins, opts = {}) {
+  const safe = assertAllOriginsSafe(origins)
+  const port = resolveOriginPort(safe.webOrigin)
+  const meta = loadManagedViteProcess(port, opts.stateDir)
+  if (!meta) {
+    return { stopped: false, reason: 'no managed Vite process recorded for this port' }
+  }
+  if (!Number.isInteger(meta.pid) || meta.pid <= 1 || meta.pid === process.pid) {
+    clearManagedViteProcess(port, opts.stateDir)
+    return { stopped: false, reason: 'invalid or self PID ignored safely' }
+  }
+
+  const run = opts.execFileImpl ?? execFileAsync
+  const sendKill = opts.killImpl ?? ((pid, sig) => process.kill(pid, sig))
+  const platform = opts.platform ?? process.platform
+
+  try {
+    if (platform !== 'win32') {
+      const { stdout } = await run('ps', ['-p', String(meta.pid), '-o', 'command='], {
+        timeout: 3_000,
+      })
+      const cmdLine = String(stdout || '').toLowerCase()
+      const hasRuntime =
+        cmdLine.includes('vite') || cmdLine.includes('node') || cmdLine.includes('npm')
+      const hasViteSignature =
+        cmdLine.includes('vite') ||
+        (cmdLine.includes('--strictport') && cmdLine.includes(String(port))) ||
+        (cmdLine.includes('dante-creator-studio') && cmdLine.includes('dev'))
+      if (!cmdLine || !hasRuntime || !hasViteSignature) {
+        clearManagedViteProcess(port, opts.stateDir)
+        return { stopped: false, reason: 'recorded PID is no longer running Dante Vite' }
+      }
+      try {
+        // Send SIGTERM to the detached process group first so child vite/esbuild exits cleanly
+        sendKill(-meta.pid, 'SIGTERM')
+      } catch {
+        sendKill(meta.pid, 'SIGTERM')
+      }
+    } else {
+      sendKill(meta.pid, 'SIGTERM')
+    }
+    clearManagedViteProcess(port, opts.stateDir)
+    return { stopped: true, pid: meta.pid }
+  } catch {
+    clearManagedViteProcess(port, opts.stateDir)
+    return { stopped: false, reason: 'process already exited' }
+  }
 }
 
 /**

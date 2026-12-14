@@ -11,6 +11,20 @@ import {
 } from './cliArgs.mjs'
 import { DanteSeedClient } from './client.mjs'
 import {
+  loadLastWorkspaceSnapshot,
+  redactWorkspaceReport,
+  saveLastWorkspaceSnapshot,
+} from './devState.mjs'
+import {
+  formatDevDoctorNote,
+  LOG_SERVICES,
+  openUrlInBrowser,
+  readServiceLogs,
+  runDevDoctor,
+  runDevTestSuite,
+  TEST_SUITES,
+} from './devTools.mjs'
+import {
   assertAllOriginsSafe,
   assertOriginResolvesToLoopback,
   validateLoopbackDatabaseUrl,
@@ -22,6 +36,7 @@ import {
   inspectDockerStack,
   startDockerBackendStack,
   stopDockerBackendStack,
+  stopLocalViteServer,
 } from './stack.mjs'
 
 const MODULE_LABELS = [
@@ -174,7 +189,7 @@ export function formatSeedSummaryNote(report) {
     lines.push(
       '',
       `Tip: Vite web server is not running yet on ${report.origins.webOrigin}.`,
-      `Run \`npm run dev\` and pick "Start full local stack & seed workspace".`,
+      `Run \`npm run dev\` and pick "Express Start".`,
     )
   }
 
@@ -208,6 +223,20 @@ export function formatStackStatusNote(status) {
   }
 
   return lines.join('\n')
+}
+
+/**
+ * Formats a compact one-line live preflight banner shown at the top of `npm run dev`.
+ * @param {{ docker: any, health: any }} preflight
+ */
+function formatLiveBannerLine(preflight) {
+  const dot = (ok) => (ok ? 'READY' : 'OFF')
+  return [
+    `Docker: ${preflight.docker.dockerAvailable ? 'OK' : 'OFF'}`,
+    `Auth: ${dot(preflight.health.auth.healthy)}`,
+    `Go API: ${dot(preflight.health.api.healthy)}`,
+    `Vite: ${dot(preflight.health.web.healthy)}`,
+  ].join('  ·  ')
 }
 
 /**
@@ -258,6 +287,10 @@ async function promptSeedOptions(defaults, ctx = {}) {
       label: 'Print full clickable links, dev password, room PIN & API key in terminal',
     },
     {
+      value: 'openBrowser',
+      label: 'Open Studio Console in browser automatically when ready',
+    },
+    {
       value: 'freshReviews',
       label: 'Mint fresh clickable /review/<token> links even if reviews already exist',
     },
@@ -276,6 +309,7 @@ async function promptSeedOptions(defaults, ctx = {}) {
 
   const initialFlags = []
   if (defaults.showSecrets) initialFlags.push('showSecrets')
+  if (defaults.openBrowser) initialFlags.push('openBrowser')
   if (defaults.freshReviews) initialFlags.push('freshReviews')
   if (defaults.build && ctx.showBuildPrompt) initialFlags.push('build')
   if (defaults.dryRun) initialFlags.push('dryRun')
@@ -361,10 +395,55 @@ async function promptSeedOptions(defaults, ctx = {}) {
     databaseUrl,
     password,
     showSecrets: flagSet.has('showSecrets'),
+    openBrowser: flagSet.has('openBrowser'),
     freshReviews: flagSet.has('freshReviews'),
     build: flagSet.has('build'),
     dryRun: flagSet.has('dryRun'),
   }
+}
+
+/**
+ * Interactive browser destination picker using live origins + last saved seeded links.
+ * @param {{ webOrigin: string }} origins
+ */
+async function promptOpenDestination(origins) {
+  const snapshot = loadLastWorkspaceSnapshot()
+  const options = [
+    { value: `${origins.webOrigin}/app`, label: 'Studio Console Overview (/app)' },
+    { value: `${origins.webOrigin}/app/studio`, label: 'Scripts Studio (/app/studio)' },
+    { value: `${origins.webOrigin}/app/org`, label: 'Organization & Teams (/app/org)' },
+    { value: `${origins.webOrigin}/app/security`, label: 'Security & Enterprise NDA (/app/security)' },
+    { value: `${origins.webOrigin}/app/billing`, label: 'Trust Billing (/app/billing)' },
+  ]
+  if (snapshot?.report?.urls?.reviews?.length > 0) {
+    for (const r of snapshot.report.urls.reviews) {
+      if (r.url && !r.url.includes('…')) {
+        options.push({
+          value: r.url,
+          label: `Client Review [${r.locked ? 'SHA-256 LOCKED' : 'OPEN'}]: ${r.title}`,
+        })
+      }
+    }
+  }
+  if (snapshot?.report?.handoff?.url && !snapshot.report.handoff.url.includes('…')) {
+    options.push({
+      value: snapshot.report.handoff.url,
+      label: 'Zero-Drift 23.976fps Editor Handoff Pack',
+    })
+  }
+  if (snapshot?.report?.director?.url) {
+    options.push({
+      value: snapshot.report.director.url,
+      label: `Live Remote Director Room (PIN: ${snapshot.report.director.pinDisplay})`,
+    })
+  }
+
+  const chosen = await p.select({
+    message: 'Which local URL would you like to open in your browser?',
+    options,
+  })
+  if (p.isCancel(chosen)) return null
+  return String(chosen)
 }
 
 /**
@@ -400,240 +479,481 @@ export async function runCli(argv = process.argv.slice(2)) {
     }
 
     const interactive = !opts.yes && Boolean(process.stdin.isTTY && process.stdout.isTTY)
-
-    /** @type {import('./cliArgs.mjs').CliAction} */
-    let action = opts.action ?? 'seed'
-    let seedConfig = {
-      preset: opts.preset,
-      modules: opts.modules,
-      webOrigin: opts.webOrigin,
-      authOrigin: opts.authOrigin,
-      apiOrigin: opts.apiOrigin,
-      databaseUrl: opts.databaseUrl,
-      password: opts.password,
-      showSecrets: opts.showSecrets,
-      freshReviews: opts.freshReviews,
-      build: opts.build,
-      dryRun: opts.dryRun,
-    }
+    spinner = !opts.json ? p.spinner() : null
 
     if (interactive) {
       p.intro('Dante Cloud — Local Dev Control Center')
+    } else if (!opts.json) {
+      p.intro(`Dante Cloud — Local Dev CLI (${opts.action ?? 'seed'})`)
+    }
 
-      if (!opts.action) {
-        const pickedAction = await p.select({
-          message: 'What would you like to do?',
-          initialValue: 'start',
-          options: [
-            {
-              value: 'start',
-              label: 'Start full local stack & seed workspace (Recommended)',
-              hint: 'Starts Postgres, Redis, dante-auth, dante-api & Vite, then seeds & prints all links',
-            },
-            {
-              value: 'seed',
-              label: 'Seed workspace (stack already running)',
-              hint: 'Choose preset/modules, seed local stack & print full clickable reference',
-            },
-            {
-              value: 'fresh-links',
-              label: 'Mint fresh clickable Review, Handoff & Director links',
-              hint: 'Quickly generates fresh /review, /handoff & /director URLs + PIN',
-            },
-            {
-              value: 'status',
-              label: 'Check local stack status & health',
-              hint: 'Inspect Docker containers, /readyz probes & Vite status',
-            },
-            {
-              value: 'reset',
-              label: 'Reset & wipe local dev database, then re-seed clean slate',
-              hint: 'Runs docker compose down -v, restarts stack & seeds fresh accounts/keys',
-            },
-            {
-              value: 'stop',
-              label: 'Stop local Docker Compose stack',
-              hint: 'Runs docker compose down (keeps DB volumes intact)',
-            },
-          ],
-        })
-        if (p.isCancel(pickedAction)) {
-          p.cancel('Cancelled.')
-          return 0
-        }
-        action = /** @type {import('./cliArgs.mjs').CliAction} */ (pickedAction)
+    // Main loop allows interactive developers to stay in the Control Center across actions
+    let keepLooping = true
+    let firstPass = true
+
+    while (keepLooping) {
+      keepLooping = false
+
+      /** @type {import('./cliArgs.mjs').CliAction} */
+      let action = opts.action ?? 'seed'
+      let seedConfig = {
+        preset: opts.preset,
+        modules: opts.modules,
+        webOrigin: opts.webOrigin,
+        authOrigin: opts.authOrigin,
+        apiOrigin: opts.apiOrigin,
+        databaseUrl: opts.databaseUrl,
+        password: opts.password,
+        showSecrets: opts.showSecrets,
+        openBrowser: opts.openBrowser,
+        freshReviews: opts.freshReviews,
+        build: opts.build,
+        dryRun: opts.dryRun,
       }
+      let chosenLogService = opts.service
+      let chosenTestSuite = opts.suite
+      let chosenOpenUrl = null
 
-      if (action === 'start' || action === 'seed') {
-        const chosen = await promptSeedOptions(opts, { showBuildPrompt: action === 'start' })
-        if (!chosen) {
-          p.cancel('Cancelled.')
-          return 0
+      if (interactive) {
+        if (!opts.action || !firstPass) {
+          // Fast live preflight banner so developer immediately sees what is running
+          const defaultSafe = assertAllOriginsSafe({
+            webOrigin: opts.webOrigin,
+            authOrigin: opts.authOrigin,
+            apiOrigin: opts.apiOrigin,
+          })
+          startSpinner('Checking local stack status...')
+          const preflightClient = new DanteSeedClient(defaultSafe)
+          const [dockerStatus, healthStatus] = await Promise.all([
+            inspectDockerStack(),
+            preflightClient.checkHealth(),
+          ])
+          stopSpinner(formatLiveBannerLine({ docker: dockerStatus, health: healthStatus }))
+
+          const allUp =
+            healthStatus.auth.healthy && healthStatus.api.healthy && healthStatus.web.healthy
+          const cachedSnapshot = loadLastWorkspaceSnapshot()
+
+          const pickedAction = await p.select({
+            message: 'What would you like to do?',
+            initialValue: allUp && cachedSnapshot ? 'open' : 'express',
+            options: [
+              {
+                value: 'express',
+                label: 'Express Start — Start Stack + Seed Full Studio (1-Click)',
+                hint: 'Zero extra prompts: starts Docker & Vite, seeds all accounts/orgs/links & prints reference',
+              },
+              {
+                value: 'start',
+                label: 'Custom Start & Seed (Choose Preset, Modules & Endpoints)',
+                hint: 'Customize preset, modules, Docker --build, dry-run, or loopback ports',
+              },
+              ...(cachedSnapshot
+                ? [
+                    {
+                      value: 'links',
+                      label: 'Show Last Seeded Links & Credentials (Instant)',
+                      hint: `Saved ${new Date(cachedSnapshot.savedAt).toLocaleTimeString()}`,
+                    },
+                  ]
+                : []),
+              {
+                value: 'open',
+                label: 'Open Studio / Seeded Links in Browser',
+                hint: 'Jump straight to /app, /app/studio, /review, /handoff, or /director',
+              },
+              {
+                value: 'fresh-links',
+                label: 'Mint Fresh Clickable Review, Handoff & Director Links',
+                hint: 'Generates brand-new /review, /handoff & /director URLs + 6-digit PIN',
+              },
+              {
+                value: 'doctor',
+                label: 'Dev Doctor (Check Node, Docker, Go, Ports & Readiness)',
+                hint: 'Diagnose local setup issues with exact 1-line fix commands',
+              },
+              {
+                value: 'logs',
+                label: 'View Service Logs (dante-auth, dante-api, postgres, redis, vite)',
+                hint: 'Inspect last 60 log lines without leaving this terminal',
+              },
+              {
+                value: 'test',
+                label: 'Run Local Test Suite (CLI, Web Vitest, Go -race, Guardrails)',
+                hint: 'Execute fast local checks directly from the Control Center',
+              },
+              {
+                value: 'status',
+                label: 'Check Local Stack Status & Health',
+                hint: 'Docker containers + /readyz probes',
+              },
+              {
+                value: 'reset',
+                label: 'Reset & Wipe Local Dev DB, Then Re-Seed Clean Slate',
+                hint: 'Confirmed `docker compose down -v`, restart & fresh seed',
+              },
+              {
+                value: 'stop',
+                label: 'Stop Full Local Stack (Docker + Managed Vite)',
+                hint: 'Stops Docker Compose & background Vite server cleanly',
+              },
+              {
+                value: 'exit',
+                label: 'Exit',
+              },
+            ],
+          })
+
+          if (p.isCancel(pickedAction) || pickedAction === 'exit') {
+            p.outro('Happy coding!')
+            return 0
+          }
+          action = /** @type {import('./cliArgs.mjs').CliAction} */ (pickedAction)
         }
-        seedConfig = chosen
+
+        if (action === 'express') {
+          seedConfig = {
+            ...seedConfig,
+            preset: 'full',
+            modules: modulesForPreset('full'),
+            showSecrets: opts.showSecrets,
+            dryRun: false,
+          }
+        } else if (action === 'start' || action === 'seed') {
+          const chosen = await promptSeedOptions(opts, { showBuildPrompt: action === 'start' })
+          if (!chosen) {
+            p.cancel('Cancelled.')
+            return 0
+          }
+          seedConfig = chosen
+        } else if (action === 'fresh-links') {
+          seedConfig = {
+            ...seedConfig,
+            modules: ['users', 'orgs', 'reviews', 'handoff', 'director'],
+            freshReviews: true,
+          }
+        } else if (action === 'open') {
+          chosenOpenUrl = await promptOpenDestination({ webOrigin: seedConfig.webOrigin })
+          if (!chosenOpenUrl) {
+            firstPass = false
+            keepLooping = true
+            continue
+          }
+        } else if (action === 'logs') {
+          const svcAns = await p.select({
+            message: 'Which service logs would you like to view?',
+            options: LOG_SERVICES.map((s) => ({ value: s, label: s })),
+          })
+          if (p.isCancel(svcAns)) {
+            firstPass = false
+            keepLooping = true
+            continue
+          }
+          chosenLogService = String(svcAns)
+        } else if (action === 'test') {
+          const suiteAns = await p.select({
+            message: 'Which local test suite would you like to run?',
+            options: TEST_SUITES.map((s) => ({ value: s.key, label: s.label, hint: s.hint })),
+          })
+          if (p.isCancel(suiteAns)) {
+            firstPass = false
+            keepLooping = true
+            continue
+          }
+          chosenTestSuite = String(suiteAns)
+        } else if (action === 'reset') {
+          const confirmReset = await p.confirm({
+            message:
+              'Wipe local Docker Postgres & Redis volumes (`docker compose down -v`) and re-seed fresh data?',
+            initialValue: false,
+          })
+          if (p.isCancel(confirmReset) || !confirmReset) {
+            p.log.info('Reset cancelled — local data untouched.')
+            firstPass = false
+            keepLooping = true
+            continue
+          }
+          const chosen = await promptSeedOptions(opts, { showBuildPrompt: true })
+          if (!chosen) {
+            p.cancel('Cancelled.')
+            return 0
+          }
+          seedConfig = { ...chosen, freshReviews: true }
+        } else if (action === 'stop') {
+          const confirmStop = await p.confirm({
+            message: 'Stop local Docker Compose containers & managed background Vite server?',
+            initialValue: true,
+          })
+          if (p.isCancel(confirmStop) || !confirmStop) {
+            firstPass = false
+            keepLooping = true
+            continue
+          }
+        }
       } else if (action === 'fresh-links') {
         seedConfig = {
           ...seedConfig,
           modules: ['users', 'orgs', 'reviews', 'handoff', 'director'],
           freshReviews: true,
         }
-      } else if (action === 'reset') {
-        const confirmReset = await p.confirm({
-          message:
-            'Wipe local Docker Postgres & Redis volumes (`docker compose down -v`) and re-seed fresh data?',
-          initialValue: false,
+      }
+
+      // Always enforce loopback syntax & DNS safety before ANY action
+      const safeOrigins = assertAllOriginsSafe({
+        webOrigin: seedConfig.webOrigin,
+        authOrigin: seedConfig.authOrigin,
+        apiOrigin: seedConfig.apiOrigin,
+      })
+      if (
+        !seedConfig.dryRun &&
+        action !== 'stop' &&
+        action !== 'links' &&
+        action !== 'logs' &&
+        action !== 'test'
+      ) {
+        await Promise.all([
+          assertOriginResolvesToLoopback(safeOrigins.webOrigin),
+          assertOriginResolvesToLoopback(safeOrigins.authOrigin),
+          assertOriginResolvesToLoopback(safeOrigins.apiOrigin),
+        ])
+      }
+
+      // --- Action: links (instant cached reference; respects showSecrets / --redact-secrets / --json) ---
+      if (action === 'links') {
+        const snapshot = loadLastWorkspaceSnapshot()
+        if (!snapshot) {
+          const msg =
+            'No saved local seed snapshot yet. Run Express Start or Seed Workspace first.'
+          if (opts.json) {
+            console.error(JSON.stringify({ ok: false, error: msg }))
+            return 1
+          }
+          p.log.warn(msg)
+        } else {
+          const effectiveReport = seedConfig.showSecrets
+            ? snapshot.report
+            : redactWorkspaceReport(snapshot.report)
+          if (opts.json) {
+            console.log(
+              JSON.stringify(
+                { savedAt: snapshot.savedAt, report: effectiveReport },
+                null,
+                2,
+              ),
+            )
+            return 0
+          }
+          p.note(
+            formatSeedSummaryNote(effectiveReport),
+            `Last Seeded Local Workspace (${snapshot.savedAt})`,
+          )
+        }
+      }
+
+      // --- Action: open (open local loopback URL in browser) ---
+      else if (action === 'open') {
+        const targetUrl = chosenOpenUrl || `${safeOrigins.webOrigin}/app`
+        const res = await openUrlInBrowser(targetUrl)
+        if (opts.json) {
+          console.log(JSON.stringify(res, null, 2))
+          return 0
+        }
+        if (res.opened) {
+          p.log.success(`Opened ${res.url} in your browser.`)
+        } else {
+          p.log.info(res.reason || `Open manually: ${res.url}`)
+        }
+      }
+
+      // --- Action: doctor ---
+      else if (action === 'doctor') {
+        startSpinner('Running local Dev Doctor diagnostics...')
+        const doc = await runDevDoctor({ origins: safeOrigins })
+        stopSpinner(doc.ok ? 'Dev Doctor passed' : 'Dev Doctor found issues to fix')
+        if (opts.json) {
+          console.log(JSON.stringify(doc, null, 2))
+          return doc.ok ? 0 : 1
+        }
+        p.note(formatDevDoctorNote(doc), 'Dante Cloud — Dev Doctor')
+      }
+
+      // --- Action: logs ---
+      else if (action === 'logs') {
+        const svc = /** @type {typeof LOG_SERVICES[number]} */ (chosenLogService || 'dante-api')
+        startSpinner(`Reading last 60 log lines for ${svc}...`)
+        const logRes = await readServiceLogs({
+          service: svc,
+          webOrigin: safeOrigins.webOrigin,
+          tailLines: 60,
         })
-        if (p.isCancel(confirmReset) || !confirmReset) {
-          p.cancel('Reset cancelled — local data untouched.')
+        stopSpinner(`Loaded logs from ${logRes.source}`)
+        if (opts.json) {
+          console.log(JSON.stringify(logRes, null, 2))
           return 0
         }
-        const chosen = await promptSeedOptions(opts, { showBuildPrompt: true })
-        if (!chosen) {
-          p.cancel('Cancelled.')
-          return 0
-        }
-        seedConfig = { ...chosen, freshReviews: true }
-      } else if (action === 'stop') {
-        const confirmStop = await p.confirm({
-          message: 'Stop local Docker Compose containers (`docker compose down`)?',
-          initialValue: true,
-        })
-        if (p.isCancel(confirmStop) || !confirmStop) {
-          p.cancel('Cancelled.')
-          return 0
-        }
+        p.note(logRes.lines.join('\n'), `Service Logs — ${svc}`)
       }
-    } else {
-      if (!opts.json) {
-        p.intro(`Dante Cloud — Local Dev CLI (${action})`)
-      }
-      if (action === 'fresh-links') {
-        seedConfig = {
-          ...seedConfig,
-          modules: ['users', 'orgs', 'reviews', 'handoff', 'director'],
-          freshReviews: true,
-        }
-      }
-    }
 
-    spinner = !opts.json ? p.spinner() : null
-
-    // Always enforce loopback syntax & DNS safety before ANY action (start/status/seed/reset)
-    const safeOrigins = assertAllOriginsSafe({
-      webOrigin: seedConfig.webOrigin,
-      authOrigin: seedConfig.authOrigin,
-      apiOrigin: seedConfig.apiOrigin,
-    })
-    if (!seedConfig.dryRun && action !== 'stop') {
-      await Promise.all([
-        assertOriginResolvesToLoopback(safeOrigins.webOrigin),
-        assertOriginResolvesToLoopback(safeOrigins.authOrigin),
-        assertOriginResolvesToLoopback(safeOrigins.apiOrigin),
-      ])
-    }
-
-    // --- Action: status ---
-    if (action === 'status') {
-      startSpinner('Inspecting local Docker services and readiness endpoints...')
-      const client = new DanteSeedClient(safeOrigins)
-      const [docker, health] = await Promise.all([inspectDockerStack(), client.checkHealth()])
-      stopSpinner('Local stack status collected')
-
-      const payload = { action: 'status', origins: safeOrigins, docker, health }
-      if (opts.json) {
-        console.log(JSON.stringify(payload, null, 2))
-        return 0
-      }
-      p.note(formatStackStatusNote(payload), 'Dante Cloud Local Stack Status')
-      p.outro('Done.')
-      return 0
-    }
-
-    // --- Action: stop ---
-    if (action === 'stop') {
-      startSpinner('Stopping local Docker Compose stack...')
-      await stopDockerBackendStack({ volumes: false })
-      stopSpinner('Docker Compose services stopped (volumes preserved)')
-
-      if (opts.json) {
-        console.log(JSON.stringify({ ok: true, action: 'stop' }, null, 2))
-        return 0
-      }
-      p.outro('Local Docker Compose stack stopped cleanly (any background Vite server stays running).')
-      return 0
-    }
-
-    // --- Action: reset (wipe volumes + start fresh) ---
-    if (action === 'reset') {
-      if (seedConfig.dryRun) {
-        const preview = { action: 'reset', dryRun: true, origins: safeOrigins }
-        if (opts.json) console.log(JSON.stringify(preview, null, 2))
-        else p.outro('Dry-run: would run `docker compose down -v`, restart stack, and re-seed.')
-        return 0
-      }
-      if (!interactive && !opts.confirmReset) {
-        throw new Error(
-          'SAFETY BLOCK: non-interactive `--action reset` wipes local Docker Postgres & Redis volumes. Pass `--confirm-reset` explicitly to proceed.',
+      // --- Action: test ---
+      else if (action === 'test') {
+        const suite = /** @type {'seed-cli' | 'web-unit' | 'go-backend' | 'guardrails-fast'} */ (
+          chosenTestSuite || 'seed-cli'
         )
+        p.log.step(`Running test suite: ${suite}`)
+        const testRes = await runDevTestSuite(suite)
+        if (testRes.exitCode === 0) {
+          p.log.success(`Suite "${suite}" passed!`)
+        } else {
+          p.log.error(`Suite "${suite}" failed with exit code ${testRes.exitCode}.`)
+          if (!interactive) return testRes.exitCode
+        }
       }
-      startSpinner('Wiping local Docker Postgres & Redis volumes (`docker compose down -v`)...')
-      await stopDockerBackendStack({ volumes: true })
-      stopSpinner('Local dev volumes wiped')
-    }
 
-    // --- Actions that start Docker + Vite before seeding ---
-    if ((action === 'start' || action === 'reset') && !seedConfig.dryRun) {
-      startSpinner('Starting local Docker Compose backend stack...')
-      const stackPorts = await startDockerBackendStack({
-        origins: safeOrigins,
-        build: seedConfig.build,
-        onProgress: (msg) => startSpinner(msg),
+      // --- Action: status ---
+      else if (action === 'status') {
+        startSpinner('Inspecting local Docker services and readiness endpoints...')
+        const client = new DanteSeedClient(safeOrigins)
+        const [docker, health] = await Promise.all([inspectDockerStack(), client.checkHealth()])
+        stopSpinner('Local stack status collected')
+
+        const payload = { action: 'status', origins: safeOrigins, docker, health }
+        if (opts.json) {
+          console.log(JSON.stringify(payload, null, 2))
+          return 0
+        }
+        p.note(formatStackStatusNote(payload), 'Dante Cloud Local Stack Status')
+      }
+
+      // --- Action: stop ---
+      else if (action === 'stop') {
+        startSpinner('Stopping local Docker Compose stack & managed Vite server...')
+        const viteStop = await stopLocalViteServer(safeOrigins)
+        await stopDockerBackendStack({ volumes: false })
+        stopSpinner(
+          viteStop.stopped
+            ? `Stopped Docker Compose & managed Vite (PID ${viteStop.pid})`
+            : 'Stopped Docker Compose services (volumes preserved)',
+        )
+
+        if (opts.json) {
+          console.log(JSON.stringify({ ok: true, action: 'stop', vite: viteStop }, null, 2))
+          return 0
+        }
+        p.outro('Local stack stopped cleanly.')
+        return 0
+      }
+
+      // --- Actions that start/reset + seed workspace (express / start / seed / fresh-links / reset) ---
+      else {
+        if (action === 'reset') {
+          if (seedConfig.dryRun) {
+            const preview = { action: 'reset', dryRun: true, origins: safeOrigins }
+            if (opts.json) console.log(JSON.stringify(preview, null, 2))
+            else p.outro('Dry-run: would run `docker compose down -v`, restart stack, and re-seed.')
+            return 0
+          }
+          if (!interactive && !opts.confirmReset) {
+            throw new Error(
+              'SAFETY BLOCK: non-interactive `--action reset` wipes local Docker Postgres & Redis volumes. Pass `--confirm-reset` explicitly to proceed.',
+            )
+          }
+          startSpinner('Wiping local Docker Postgres & Redis volumes (`docker compose down -v`)...')
+          await stopDockerBackendStack({ volumes: true })
+          stopSpinner('Local dev volumes wiped')
+        }
+
+        if ((action === 'express' || action === 'start' || action === 'reset') && !seedConfig.dryRun) {
+          startSpinner('Starting local Docker Compose backend stack...')
+          const stackPorts = await startDockerBackendStack({
+            origins: safeOrigins,
+            build: seedConfig.build,
+            onProgress: (msg) => startSpinner(msg),
+          })
+          stopSpinner(
+            `Backend ready (Postgres:${stackPorts.postgresPort}, Redis:${stackPorts.redisPort}, Auth & Go API OK)`,
+          )
+
+          startSpinner(`Ensuring local Vite web server on ${safeOrigins.webOrigin}...`)
+          const viteInfo = await ensureLocalViteServer({
+            origins: safeOrigins,
+            onProgress: (msg) => startSpinner(msg),
+          })
+          stopSpinner(
+            viteInfo.started
+              ? `Vite web server started on ${safeOrigins.webOrigin} (log: ${viteInfo.logPath})`
+              : `Vite web server already running on ${safeOrigins.webOrigin}`,
+          )
+        }
+
+        const report = await runWorkspaceSeed({
+          preset: seedConfig.preset,
+          modules: seedConfig.modules,
+          webOrigin: safeOrigins.webOrigin,
+          authOrigin: safeOrigins.authOrigin,
+          apiOrigin: safeOrigins.apiOrigin,
+          databaseUrl: seedConfig.databaseUrl,
+          password: seedConfig.password,
+          dryRun: seedConfig.dryRun,
+          showSecrets: seedConfig.showSecrets,
+          freshReviews: seedConfig.freshReviews,
+          onStageStart: (_stage, msg) => startSpinner(msg),
+          onStageDone: (_stage, msg) => stopSpinner(msg),
+        })
+
+        if (!report.dryRun && seedConfig.showSecrets) {
+          // Cache snapshot for instant `Show Last Seeded Links` in user-private 0o700 dir
+          saveLastWorkspaceSnapshot(report)
+        }
+
+        if (opts.json) {
+          console.log(JSON.stringify(report, null, 2))
+          return 0
+        }
+
+        if (report.dryRun) {
+          p.note(JSON.stringify(report.planned, null, 2), 'Dry-Run Seed Plan (No Writes Performed)')
+          p.outro('Dry-run complete. Re-run without dry-run to seed your local workspace.')
+          return 0
+        }
+
+        p.note(formatSeedSummaryNote(report), 'Seeded Local Workspace — Full Reference')
+
+        if (seedConfig.openBrowser) {
+          const opened = await openUrlInBrowser(report.urls.studioApp)
+          if (opened.opened) p.log.success(`Opened ${opened.url} in your browser.`)
+        } else if (interactive && action === 'express') {
+          const openNow = await p.confirm({
+            message: `Open ${report.urls.studioApp} in your browser now?`,
+            initialValue: true,
+          })
+          if (!p.isCancel(openNow) && openNow) {
+            const opened = await openUrlInBrowser(report.urls.studioApp)
+            if (opened.opened) p.log.success(`Opened ${opened.url} in your browser.`)
+          }
+        }
+      }
+
+      // If non-interactive or explicit `--action` was given, exit immediately after one action
+      if (!interactive || opts.action) {
+        if (!opts.json) {
+          p.outro('Done.')
+        }
+        return 0
+      }
+
+      // In interactive Control Center mode, let the user stay in the menu or exit cleanly
+      firstPass = false
+      const again = await p.confirm({
+        message: 'Return to Dante Dev Control Center menu?',
+        initialValue: true,
       })
-      stopSpinner(
-        `Backend ready (Postgres:${stackPorts.postgresPort}, Redis:${stackPorts.redisPort}, Auth & Go API OK)`,
-      )
-
-      startSpinner(`Ensuring local Vite web server on ${safeOrigins.webOrigin}...`)
-      const viteInfo = await ensureLocalViteServer({
-        origins: safeOrigins,
-        onProgress: (msg) => startSpinner(msg),
-      })
-      stopSpinner(
-        viteInfo.started
-          ? `Vite web server started on ${safeOrigins.webOrigin} (log: ${viteInfo.logPath})`
-          : `Vite web server already running on ${safeOrigins.webOrigin}`,
-      )
+      if (p.isCancel(again) || !again) {
+        p.outro(`Happy coding! Studio Console: ${safeOrigins.webOrigin}/app`)
+        return 0
+      }
+      keepLooping = true
     }
 
-    // --- Seed workspace (start / seed / fresh-links / reset) ---
-    const report = await runWorkspaceSeed({
-      preset: seedConfig.preset,
-      modules: seedConfig.modules,
-      webOrigin: safeOrigins.webOrigin,
-      authOrigin: safeOrigins.authOrigin,
-      apiOrigin: safeOrigins.apiOrigin,
-      databaseUrl: seedConfig.databaseUrl,
-      password: seedConfig.password,
-      dryRun: seedConfig.dryRun,
-      showSecrets: seedConfig.showSecrets,
-      freshReviews: seedConfig.freshReviews,
-      onStageStart: (_stage, msg) => startSpinner(msg),
-      onStageDone: (_stage, msg) => stopSpinner(msg),
-    })
-
-    if (opts.json) {
-      console.log(JSON.stringify(report, null, 2))
-      return 0
-    }
-
-    if (report.dryRun) {
-      p.note(JSON.stringify(report.planned, null, 2), 'Dry-Run Seed Plan (No Writes Performed)')
-      p.outro('Dry-run complete. Re-run without dry-run to seed your local workspace.')
-      return 0
-    }
-
-    p.note(formatSeedSummaryNote(report), 'Seeded Local Workspace — Full Reference')
-    p.outro(`Open ${report.urls.studioApp} in your browser to start developing!`)
     return 0
   } catch (err) {
     stopSpinner('Failed')

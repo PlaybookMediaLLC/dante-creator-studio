@@ -9,10 +9,16 @@ export const DEFAULT_DEV_PASSWORD = 'DanteDevStudio!2026'
 export const VALID_PRESETS = /** @type {const} */ (['full', 'agency', 'solo'])
 
 export const VALID_ACTIONS = /** @type {const} */ ([
+  'express',
   'start',
   'seed',
-  'status',
+  'links',
+  'open',
   'fresh-links',
+  'status',
+  'doctor',
+  'logs',
+  'test',
   'reset',
   'stop',
 ])
@@ -37,7 +43,10 @@ export const ALL_MODULES = /** @type {const} */ ([
  *   action: CliAction | null
  *   yes: boolean
  *   build: boolean
+ *   openBrowser: boolean
  *   confirmReset: boolean
+ *   service: string | null
+ *   suite: string | null
  *   preset: SeedPreset
  *   modules: SeedModule[]
  *   webOrigin: string
@@ -86,7 +95,10 @@ export function parseCliArgs(argv, env = process.env) {
     action: null,
     yes: false,
     build: false,
+    openBrowser: false,
     confirmReset: false,
+    service: null,
+    suite: null,
     preset: 'full',
     modules: [...ALL_MODULES],
     webOrigin: env.DANTE_SEED_WEB_ORIGIN || DEFAULT_WEB_ORIGIN,
@@ -128,6 +140,8 @@ export function parseCliArgs(argv, env = process.env) {
       opts.yes = true
     } else if (arg === '--build') {
       opts.build = true
+    } else if (arg === '--open') {
+      opts.openBrowser = true
     } else if (arg === '--confirm-reset') {
       opts.confirmReset = true
     } else if (arg === '--dry-run') {
@@ -150,6 +164,14 @@ export function parseCliArgs(argv, env = process.env) {
         throw new Error(`Invalid --action "${val}". Expected one of: ${VALID_ACTIONS.join(', ')}.`)
       }
       opts.action = /** @type {CliAction} */ (val)
+    } else if (arg === '--service' || arg.startsWith('--service=')) {
+      const val = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : requireValue(i, '--service')
+      if (!arg.includes('=')) i += 1
+      opts.service = val
+    } else if (arg === '--suite' || arg.startsWith('--suite=')) {
+      const val = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : requireValue(i, '--suite')
+      if (!arg.includes('=')) i += 1
+      opts.suite = val
     } else if (arg === '--preset' || arg.startsWith('--preset=')) {
       const val = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : requireValue(i, '--preset')
       if (!arg.includes('=')) i += 1
@@ -237,18 +259,21 @@ export function parseCliArgs(argv, env = process.env) {
 
 export function formatHelpText() {
   return `
-Dante Cloud — Unified Local Dev CLI (@dante/dev-seed-cli)
+Dante Cloud — Unified Local Dev Control Center (@dante/dev-seed-cli)
 
 Single Command Quickstart:
-  npm run dev                              # Interactive Clack menu (start stack, seed, status, reset, stop)
-  npm run dev -- --yes                     # Non-interactive seed against running stack
-  npm run dev -- --yes --action start      # Start Docker + Vite + seed full workspace
-  npm -s run dev -- --json --dry-run       # Machine-readable JSON output (no npm banner)
+  npm run dev                              # Interactive Clack Control Center (1-click Express Start & all tools)
+  npm run dev -- --yes --action express    # 1-command non-interactive: start Docker + Vite + seed Full Studio
+  npm run dev -- --yes --action doctor     # Check Node, Docker, Go, ports, dependencies & /readyz
+  npm -s run dev -- --json --action status # Pure machine-readable JSON output (no npm banner)
 
 Options:
   --action <name>           One of: ${VALID_ACTIONS.join(', ')} (interactive menu when omitted)
+  --open                    Open Studio Console in default browser after starting/seeding
   --build                   Rebuild Docker images when starting/resetting stack
   --confirm-reset           Required for non-interactive \`--action reset\` (wipes Docker volumes)
+  --service <name>          Service for \`--action logs\`: dante-auth, dante-api, postgres, redis, vite, all
+  --suite <name>            Suite for \`--action test\`: seed-cli, web-unit, go-backend, guardrails-fast
   -y, --yes                 Run non-interactively using defaults or provided flags
   --preset <name>           Seed profile: full (default), agency, or solo
   --modules <csv>           Comma-separated modules: ${ALL_MODULES.join(',')}
