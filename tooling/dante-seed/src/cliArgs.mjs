@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: Apache-2.0
+// Deterministic CLI argument parser for @dante/dev-seed-cli.
+
+export const DEFAULT_WEB_ORIGIN = 'http://127.0.0.1:4173'
+export const DEFAULT_AUTH_ORIGIN = 'http://127.0.0.1:9899'
+export const DEFAULT_API_ORIGIN = 'http://127.0.0.1:9898'
+export const DEFAULT_DEV_PASSWORD = 'DanteDevStudio!2026'
+
+export const VALID_PRESETS = /** @type {const} */ (['full', 'agency', 'solo'])
+
+export const ALL_MODULES = /** @type {const} */ ([
+  'users',
+  'orgs',
+  'teams',
+  'brandKits',
+  'scripts',
+  'reviews',
+  'handoff',
+  'apiKey',
+  'director',
+])
+
+/**
+ * @typedef {'full' | 'agency' | 'solo'} SeedPreset
+ * @typedef {typeof ALL_MODULES[number]} SeedModule
+ * @typedef {{
+ *   yes: boolean
+ *   preset: SeedPreset
+ *   modules: SeedModule[]
+ *   webOrigin: string
+ *   authOrigin: string
+ *   apiOrigin: string
+ *   databaseUrl: string | null
+ *   password: string
+ *   dryRun: boolean
+ *   json: boolean
+ *   help: boolean
+ *   showSecrets: boolean
+ * }} CliOptions
+ */
+
+/**
+ * Returns the default module list enabled for a given preset.
+ * @param {SeedPreset} preset
+ * @returns {SeedModule[]}
+ */
+export function modulesForPreset(preset) {
+  switch (preset) {
+    case 'solo':
+      return ['users', 'orgs', 'brandKits', 'scripts', 'reviews', 'handoff']
+    case 'agency':
+      return ['users', 'orgs', 'teams', 'brandKits', 'scripts', 'reviews', 'handoff', 'director']
+    case 'full':
+    default:
+      return [...ALL_MODULES]
+  }
+}
+
+/**
+ * Parses argv (without node & script path) into validated CliOptions.
+ * @param {string[]} argv
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {CliOptions}
+ */
+export function parseCliArgs(argv, env = process.env) {
+  /** @type {CliOptions} */
+  const opts = {
+    yes: false,
+    preset: 'full',
+    modules: [...ALL_MODULES],
+    webOrigin: env.DANTE_SEED_WEB_ORIGIN || DEFAULT_WEB_ORIGIN,
+    authOrigin: env.DANTE_SEED_AUTH_ORIGIN || DEFAULT_AUTH_ORIGIN,
+    apiOrigin: env.DANTE_SEED_API_ORIGIN || DEFAULT_API_ORIGIN,
+    databaseUrl: env.DANTE_SEED_DATABASE_URL || null,
+    password: env.DANTE_SEED_PASSWORD ?? DEFAULT_DEV_PASSWORD,
+    dryRun: false,
+    json: false,
+    help: false,
+    showSecrets: false,
+  }
+
+  let explicitModules = false
+
+  /**
+   * @param {number} i
+   * @param {string} flag
+   * @param {{ allowLeadingDash?: boolean }} [cfg]
+   * @returns {string}
+   */
+  const requireValue = (i, flag, cfg = {}) => {
+    const val = argv[i + 1]
+    if (val === undefined || (!cfg.allowLeadingDash && val.startsWith('-'))) {
+      throw new Error(`Flag ${flag} requires a value.`)
+    }
+    return val
+  }
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (arg === '--') continue
+    if (arg === '-h' || arg === '--help') {
+      opts.help = true
+    } else if (arg === '-y' || arg === '--yes' || arg === '--non-interactive') {
+      opts.yes = true
+    } else if (arg === '--dry-run') {
+      opts.dryRun = true
+    } else if (arg === '--json') {
+      opts.json = true
+      opts.yes = true
+    } else if (arg === '--show-secrets') {
+      opts.showSecrets = true
+    } else if (arg === '--preset' || arg.startsWith('--preset=')) {
+      const val = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : requireValue(i, '--preset')
+      if (!arg.includes('=')) i += 1
+      if (!VALID_PRESETS.includes(/** @type {SeedPreset} */ (val))) {
+        throw new Error(`Invalid --preset "${val}". Expected one of: ${VALID_PRESETS.join(', ')}.`)
+      }
+      opts.preset = /** @type {SeedPreset} */ (val)
+      if (!explicitModules) {
+        opts.modules = modulesForPreset(opts.preset)
+      }
+    } else if (arg === '--modules' || arg.startsWith('--modules=')) {
+      const val = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : requireValue(i, '--modules')
+      if (!arg.includes('=')) i += 1
+      const requested = val
+        .split(',')
+        .map((m) => m.trim())
+        .filter(Boolean)
+      if (requested.length === 0) {
+        throw new Error('--modules must specify at least one module.')
+      }
+      for (const mod of requested) {
+        if (!ALL_MODULES.includes(/** @type {SeedModule} */ (mod))) {
+          throw new Error(`Unknown module "${mod}". Valid modules: ${ALL_MODULES.join(', ')}.`)
+        }
+      }
+      // Users + orgs are foundational whenever any org-scoped resource is selected
+      const merged = new Set(requested)
+      merged.add('users')
+      merged.add('orgs')
+      opts.modules = ALL_MODULES.filter((m) => merged.has(m))
+      explicitModules = true
+    } else if (arg === '--web-origin' || arg.startsWith('--web-origin=')) {
+      const val = arg.includes('=')
+        ? arg.slice(arg.indexOf('=') + 1)
+        : requireValue(i, '--web-origin')
+      if (!arg.includes('=')) i += 1
+      opts.webOrigin = val
+    } else if (arg === '--auth-origin' || arg.startsWith('--auth-origin=')) {
+      const val = arg.includes('=')
+        ? arg.slice(arg.indexOf('=') + 1)
+        : requireValue(i, '--auth-origin')
+      if (!arg.includes('=')) i += 1
+      opts.authOrigin = val
+    } else if (arg === '--api-origin' || arg.startsWith('--api-origin=')) {
+      const val = arg.includes('=')
+        ? arg.slice(arg.indexOf('=') + 1)
+        : requireValue(i, '--api-origin')
+      if (!arg.includes('=')) i += 1
+      opts.apiOrigin = val
+    } else if (arg === '--database-url' || arg.startsWith('--database-url=')) {
+      const val = arg.includes('=')
+        ? arg.slice(arg.indexOf('=') + 1)
+        : requireValue(i, '--database-url')
+      if (!arg.includes('=')) i += 1
+      opts.databaseUrl = val
+    } else if (arg === '--password' || arg.startsWith('--password=')) {
+      const val = arg.includes('=')
+        ? arg.slice(arg.indexOf('=') + 1)
+        : requireValue(i, '--password', { allowLeadingDash: true })
+      if (!arg.includes('=')) i += 1
+      opts.password = val
+    } else {
+      throw new Error(`Unknown flag "${arg}". Run with --help for usage.`)
+    }
+  }
+
+  if (!opts.help && opts.password.length < 12) {
+    throw new Error(
+      'Dev password (--password or DANTE_SEED_PASSWORD) must be at least 12 characters to satisfy Better Auth policy.',
+    )
+  }
+
+  return opts
+}
+
+export function formatHelpText() {
+  return `
+Dante Cloud Local Workspace Seeder (@dante/dev-seed-cli)
+
+Usage:
+  npm run dev:seed -- [options]
+  npm -s run dev:seed -- --json            # Pure JSON stdout (no npm banner)
+
+Options:
+  -y, --yes                 Run non-interactively using defaults or provided flags
+  --preset <name>           Seed profile: full (default), agency, or solo
+  --modules <csv>           Comma-separated modules: ${ALL_MODULES.join(',')}
+  --web-origin <url>        Local Vite app origin (default: ${DEFAULT_WEB_ORIGIN})
+  --auth-origin <url>       Local dante-auth origin (default: ${DEFAULT_AUTH_ORIGIN})
+  --api-origin <url>        Local Go dante-api origin (default: ${DEFAULT_API_ORIGIN})
+  --database-url <url>      Optional loopback Postgres URL for @studio.local email verification
+  --password <str>          Local dev password (min 12 chars; prefer DANTE_SEED_PASSWORD env var)
+  --dry-run                 Validate safety + show planned seed actions without writing
+  --json                    Output machine-readable JSON report (implies --yes)
+  --show-secrets            Include full dev password, API key, room PIN & capability URLs
+  -h, --help                Show this help message
+
+Environment Variables:
+  DANTE_SEED_PASSWORD       Preferred way to override the local dev user password
+  DANTE_SEED_WEB_ORIGIN     Default --web-origin
+  DANTE_SEED_AUTH_ORIGIN    Default --auth-origin
+  DANTE_SEED_API_ORIGIN     Default --api-origin
+  DANTE_SEED_DATABASE_URL   Optional loopback Postgres URL
+
+Safety:
+  Refuses to execute against any non-loopback host or DNS target (never touches *.usedante.app).
+`.trim()
+}

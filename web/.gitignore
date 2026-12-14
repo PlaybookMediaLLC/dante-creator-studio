@@ -3,4 +3,5 @@ dist/
 .wrangler/
 .tanstack/
 .output/
+.dev.vars
 *.tsbuildinfo

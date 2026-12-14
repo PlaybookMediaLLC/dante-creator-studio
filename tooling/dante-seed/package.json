@@ -1,0 +1,20 @@
+{
+  "name": "@dante/dev-seed-cli",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Interactive Clack CLI for seeding a local Dante Cloud SaaS development workspace",
+  "bin": {
+    "dante-seed": "./bin/dante-seed.mjs"
+  },
+  "scripts": {
+    "seed": "node ./bin/dante-seed.mjs",
+    "test": "node --test ./tests/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "@clack/prompts": "^0.10.1"
+  }
+}
