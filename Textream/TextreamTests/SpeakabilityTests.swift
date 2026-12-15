@@ -718,8 +718,10 @@ final class SpeakabilityTests: XCTestCase {
             let tailFont = textView.textStorage?.attribute(.font, at: tailLoc, effectiveRange: nil) as? NSFont
             XCTAssertNotNil(headingFont)
             XCTAssertNotNil(tailFont)
-            XCTAssertGreaterThan(headingFont?.pointSize ?? 0, 15.5, "Heading must keep scaled heading font")
-            XCTAssertEqual(tailFont?.pointSize ?? 0, 15.0, accuracy: 0.1, "Tail paragraph must not inherit heading font after format")
+            let bodyPointSize = coordinator.parent.font.pointSize
+            XCTAssertEqual(bodyPointSize, 16.0, accuracy: 0.1, "Default editor body font must be 16pt")
+            XCTAssertGreaterThan(headingFont?.pointSize ?? 0, bodyPointSize + 0.5, "Heading must keep scaled heading font")
+            XCTAssertEqual(tailFont?.pointSize ?? 0, bodyPointSize, accuracy: 0.1, "Tail paragraph must not inherit heading font after format")
 
             // Undo must restore exact text and keep tail paragraph cleanly styled as body text.
             XCTAssertTrue(coordinator.editorUndoManager.canUndo)
@@ -727,7 +729,7 @@ final class SpeakabilityTests: XCTestCase {
             XCTAssertEqual(textView.string, largeScript)
             let restoredTailLoc = (textView.string as NSString).range(of: tailMarker).location
             let restoredTailFont = textView.textStorage?.attribute(.font, at: restoredTailLoc, effectiveRange: nil) as? NSFont
-            XCTAssertEqual(restoredTailFont?.pointSize ?? 0, 15.0, accuracy: 0.1, "Tail paragraph must keep body font after Undo")
+            XCTAssertEqual(restoredTailFont?.pointSize ?? 0, bodyPointSize, accuracy: 0.1, "Tail paragraph must keep body font after Undo")
         }
     }
 
