@@ -157,6 +157,7 @@ struct StudioInspectorView: View {
                                 icon: activePreset?.systemImage ?? "sparkles",
                                 accentText: true,
                                 isDisabled: isExternalFile,
+                                maxLabelWidth: 126,
                                 options: presetOptions,
                                 palette: palette
                             ) { selectedID in
@@ -174,7 +175,7 @@ struct StudioInspectorView: View {
                                 DanteStudioIconButton(
                                     systemImage: "minus",
                                     isDisabled: isExternalFile || targetWPM <= ScriptMetrics.minWPM,
-                                    size: 22,
+                                    size: 24,
                                     palette: palette
                                 ) {
                                     onUpdateTargetWPM(max(ScriptMetrics.minWPM, targetWPM - 5))
@@ -189,7 +190,7 @@ struct StudioInspectorView: View {
                                 DanteStudioIconButton(
                                     systemImage: "plus",
                                     isDisabled: isExternalFile || targetWPM >= ScriptMetrics.maxWPM,
-                                    size: 22,
+                                    size: 24,
                                     palette: palette
                                 ) {
                                     onUpdateTargetWPM(min(ScriptMetrics.maxWPM, targetWPM + 5))
@@ -233,6 +234,7 @@ struct StudioInspectorView: View {
                             StudioInspectorRow(label: "Project", palette: palette) {
                                 StudioPopoverDropdownPill(
                                     title: currentFolder?.name ?? "Unfiled",
+                                    maxLabelWidth: 132,
                                     options: projectOptions,
                                     palette: palette
                                 ) { selectedID in

@@ -106,11 +106,15 @@ struct StudioSidebarSectionHeader<Trailing: View>: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(title)
+                .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+                .accessibilityAddTraits(.isHeader)
             } else {
                 Text(title.uppercased())
                     .font(DanteTypography.sectionLabel)
                     .tracking(0.4)
                     .foregroundStyle(palette.textTertiary)
+                    .accessibilityAddTraits(.isHeader)
             }
 
             Spacer(minLength: DanteSpacing.spaceXS)
@@ -147,6 +151,7 @@ struct StudioSidebarNavRow<Trailing: View>: View {
     @ViewBuilder let trailing: () -> Trailing
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var isHovered = false
 
     init(
@@ -205,11 +210,17 @@ struct StudioSidebarNavRow<Trailing: View>: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: DanteRadius.sidebarSelection, style: .continuous)
-                    .strokeBorder(isDropTargeted ? palette.accent : Color.clear, lineWidth: 1.5)
+                    .strokeBorder(
+                        isDropTargeted
+                            ? palette.accent
+                            : (isSelected && colorSchemeContrast == .increased ? palette.borderStrong : Color.clear),
+                        lineWidth: 1.5
+                    )
             )
             .contentShape(RoundedRectangle(cornerRadius: DanteRadius.sidebarSelection, style: .continuous))
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .padding(.horizontal, DanteSpacing.spaceSM)
         .onHover { hovering in
             withAnimation(DanteMotion.easeInOut(DanteMotion.hover, reduceMotion: reduceMotion)) {
@@ -325,6 +336,9 @@ struct StudioSidebarPresetCard: View {
         .accessibilityLabel("Active preset: \(currentPreset.name)")
         .accessibilityValue("\(effectiveWPM) words per minute, \(listeningModeLabel)")
         .help("Switch Creator Format Preset")
+        .onChange(of: isPresented) { _, open in
+            if !open { hoveredPresetID = nil }
+        }
         .popover(isPresented: $isPresented, arrowEdge: .trailing) {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(CreatorPreset.all) { preset in
@@ -339,6 +353,7 @@ struct StudioSidebarPresetCard: View {
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(isSelected ? palette.accentText : palette.textSecondary)
                                 .frame(width: 16)
+                                .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(preset.name)
                                     .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
@@ -352,6 +367,7 @@ struct StudioSidebarPresetCard: View {
                                 Image(systemName: "checkmark")
                                     .font(.system(size: 10.5, weight: .semibold))
                                     .foregroundStyle(palette.accentText)
+                                    .accessibilityHidden(true)
                             }
                         }
                         .padding(.horizontal, 10)
@@ -364,6 +380,7 @@ struct StudioSidebarPresetCard: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                     .onHover { hovering in
                         hoveredPresetID = hovering ? preset.id : (hoveredPresetID == preset.id ? nil : hoveredPresetID)
                     }
@@ -372,6 +389,7 @@ struct StudioSidebarPresetCard: View {
             .padding(6)
             .frame(width: 236)
             .background(palette.elevatedSurface)
+            .preferredColorScheme(palette.isDark ? .dark : .light)
         }
     }
 }
@@ -433,6 +451,7 @@ struct StudioSidebarFooter: View {
                 }
                 .buttonStyle(.plain)
                 .layoutPriority(1)
+                .accessibilityLabel("About Dante for Creators")
                 .help("About Dante for Creators")
 
                 Spacer(minLength: 2)

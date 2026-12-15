@@ -107,9 +107,23 @@ struct StudioRehearseStageView: View {
 
                                     VStack(alignment: .leading, spacing: DanteSpacing.spaceSM) {
                                         speakabilityHeaderSummary
-                                        HStack(spacing: DanteSpacing.spaceSM) {
-                                            speakabilityActionButtons
-                                            Spacer(minLength: 0)
+                                        ViewThatFits(in: .horizontal) {
+                                            HStack(spacing: DanteSpacing.spaceSM) {
+                                                speakabilityActionButtons
+                                                Spacer(minLength: 0)
+                                            }
+                                            VStack(alignment: .leading, spacing: DanteSpacing.spaceSM) {
+                                                if onRewriteHardLinesWithAI != nil || onExtractPronunciationsWithAI != nil {
+                                                    HStack(spacing: DanteSpacing.spaceSM) {
+                                                        speakabilityPrimaryAIButtons
+                                                        Spacer(minLength: 0)
+                                                    }
+                                                }
+                                                HStack(spacing: DanteSpacing.spaceSM) {
+                                                    speakabilitySecondaryButtons
+                                                    Spacer(minLength: 0)
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -303,7 +317,7 @@ struct StudioRehearseStageView: View {
     }
 
     @ViewBuilder
-    private var speakabilityActionButtons: some View {
+    private var speakabilityPrimaryAIButtons: some View {
         if let onRewriteHardLinesWithAI {
             DanteStudioButton(
                 "Rewrite Hard Lines",
@@ -332,6 +346,10 @@ struct StudioRehearseStageView: View {
             .accessibilityIdentifier("macRehearseAIExtractPronunciationsButton")
             .help("Extract tricky brand names and jargon into your Pronunciation Dictionary")
         }
+    }
+
+    @ViewBuilder
+    private var speakabilitySecondaryButtons: some View {
         if let onCritiquePacingWithAI {
             DanteStudioButton(
                 "Pacing Critique",
@@ -356,5 +374,11 @@ struct StudioRehearseStageView: View {
             onFormatForTeleprompter()
         }
         .help("Format for Teleprompter (⇧⌘F)")
+    }
+
+    @ViewBuilder
+    private var speakabilityActionButtons: some View {
+        speakabilityPrimaryAIButtons
+        speakabilitySecondaryButtons
     }
 }

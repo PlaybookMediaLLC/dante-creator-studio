@@ -154,9 +154,10 @@ struct StudioFilmStageView: View {
                         ) {
                             HStack(spacing: DanteSpacing.spaceSM) {
                                 if isPrompterActive {
-                                    DanteStudioStatusPill(
+                                    SettingsStatusPill(
                                         label: "Prompter Live",
-                                        color: palette.recordActionFill
+                                        color: palette.statusDanger,
+                                        palette: palette
                                     )
                                 }
                                 SettingsStatusPill(
@@ -259,52 +260,16 @@ struct StudioFilmStageView: View {
                                     .disabled(isPrompterActive)
                                 }
 
-                                HStack(spacing: 10) {
-                                    DanteStudioButton(
-                                        audioMeter.isRunning ? "Stop Mic Test" : "Test Mic",
-                                        icon: audioMeter.isRunning ? "stop.fill" : "mic.fill",
-                                        style: audioMeter.isRunning ? .danger : .secondary,
-                                        compact: true,
-                                        isDisabled: !canTestMic && !audioMeter.isRunning,
-                                        palette: palette
-                                    ) {
-                                        if audioMeter.isRunning {
-                                            audioMeter.stop()
-                                        } else {
-                                            audioMeter.start(listeningMode: settings.listeningMode)
-                                        }
-                                    }
-                                    .accessibilityIdentifier("macFilmTestMicButton")
-
-                                    if audioMeter.isRunning {
-                                        DanteStudioThinProgressBar(
-                                            progress: Double(audioMeter.level),
-                                            tint: palette.statusSuccess,
-                                            palette: palette,
-                                            height: 6
-                                        )
-                                        .frame(maxWidth: 220)
-                                        .accessibilityLabel("Live microphone input level")
-                                    }
-
-                                    Spacer(minLength: 8)
-
-                                    DanteStudioButton(
-                                        "Voice Settings…",
-                                        style: .ghost,
-                                        compact: true,
-                                        palette: palette
-                                    ) {
+                                FilmStageMicTestRow(
+                                    audioMeter: audioMeter,
+                                    listeningMode: settings.listeningMode,
+                                    canTestMic: canTestMic,
+                                    palette: palette,
+                                    onOpenVoiceSettings: {
                                         audioMeter.stop()
                                         onOpenSettingsTab(.guidance)
                                     }
-                                }
-
-                                if let status = audioMeter.statusMessage {
-                                    Text(status)
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(palette.textSecondary)
-                                }
+                                )
                             }
                             .padding(.horizontal, DanteSpacing.spaceLG)
                             .padding(.vertical, 13)
@@ -540,5 +505,64 @@ struct StudioFilmStageView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Isolated leaf view so 15 Hz `audioMeter.level` mutations never invalidate
+/// `StudioFilmStageView.body` or the live `MacCameraPreviewSurfaceView`.
+private struct FilmStageMicTestRow: View {
+    let audioMeter: MacAudioMeterMonitor
+    let listeningMode: ListeningMode
+    let canTestMic: Bool
+    let palette: DantePalette
+    let onOpenVoiceSettings: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                DanteStudioButton(
+                    audioMeter.isRunning ? "Stop Mic Test" : "Test Mic",
+                    icon: audioMeter.isRunning ? "stop.fill" : "mic.fill",
+                    style: audioMeter.isRunning ? .danger : .secondary,
+                    compact: true,
+                    isDisabled: !canTestMic && !audioMeter.isRunning,
+                    palette: palette
+                ) {
+                    if audioMeter.isRunning {
+                        audioMeter.stop()
+                    } else {
+                        audioMeter.start(listeningMode: listeningMode)
+                    }
+                }
+                .accessibilityIdentifier("macFilmTestMicButton")
+
+                if audioMeter.isRunning {
+                    DanteStudioThinProgressBar(
+                        progress: Double(audioMeter.level),
+                        tint: palette.statusSuccess,
+                        palette: palette,
+                        height: 6
+                    )
+                    .frame(maxWidth: 220)
+                    .accessibilityLabel("Live microphone input level")
+                }
+
+                Spacer(minLength: 8)
+
+                DanteStudioButton(
+                    "Voice Settings…",
+                    style: .ghost,
+                    compact: true,
+                    palette: palette,
+                    action: onOpenVoiceSettings
+                )
+            }
+
+            if let status = audioMeter.statusMessage {
+                Text(status)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.textSecondary)
+            }
+        }
     }
 }

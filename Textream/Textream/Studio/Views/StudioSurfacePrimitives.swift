@@ -49,41 +49,6 @@ struct StudioDocumentSurface<Content: View>: View {
     }
 }
 
-// MARK: - Media & Rehearsal Elevated Surface (Rehearse / Film / Review)
-
-struct StudioMediaSurface<Content: View>: View {
-    let palette: DantePalette
-    var padding: CGFloat = DanteSpacing.spaceLG
-    @ViewBuilder let content: () -> Content
-
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            content()
-        }
-        .padding(padding)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            palette.settingsCardBackground,
-            in: RoundedRectangle(cornerRadius: DanteRadius.mediaSurface, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: DanteRadius.mediaSurface, style: .continuous)
-                .strokeBorder(
-                    colorSchemeContrast == .increased ? palette.borderStrong : palette.borderSubtle,
-                    lineWidth: colorSchemeContrast == .increased ? 1.5 : 1
-                )
-        )
-        .shadow(
-            color: palette.isDark ? .clear : Color.black.opacity(0.04),
-            radius: 8,
-            x: 0,
-            y: 2
-        )
-    }
-}
-
 // MARK: - Aligned Bottom Action Dock (All Stages)
 
 struct StudioActionDock<Content: View>: View {
@@ -165,6 +130,7 @@ struct StudioStageHeader<Trailing: View>: View {
                 .font(DanteTypography.pageTitle)
                 .tracking(-0.3)
                 .foregroundStyle(palette.textPrimary)
+                .accessibilityAddTraits(.isHeader)
             if let subtitle, !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.system(size: 13))
@@ -277,6 +243,8 @@ struct DanteInlineNotice<Trailing: View>: View {
         self.trailing = trailing
     }
 
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
     var body: some View {
         HStack(spacing: DanteSpacing.spaceSM + 2) {
             Image(systemName: icon)
@@ -298,7 +266,10 @@ struct DanteInlineNotice<Trailing: View>: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: DanteRadius.card, style: .continuous)
-                .strokeBorder(borderColor, lineWidth: 1)
+                .strokeBorder(
+                    colorSchemeContrast == .increased ? palette.borderStrong : borderColor,
+                    lineWidth: colorSchemeContrast == .increased ? 1.5 : 1
+                )
         )
     }
 
@@ -362,6 +333,7 @@ struct StudioPopoverActionOption: Identifiable, Hashable {
     let systemImage: String?
     let isSelected: Bool
     let isDividerAbove: Bool
+    let isDisabled: Bool
 
     init(
         id: String,
@@ -369,7 +341,8 @@ struct StudioPopoverActionOption: Identifiable, Hashable {
         subtitle: String? = nil,
         systemImage: String? = nil,
         isSelected: Bool = false,
-        isDividerAbove: Bool = false
+        isDividerAbove: Bool = false,
+        isDisabled: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -377,6 +350,7 @@ struct StudioPopoverActionOption: Identifiable, Hashable {
         self.systemImage = systemImage
         self.isSelected = isSelected
         self.isDividerAbove = isDividerAbove
+        self.isDisabled = isDisabled
     }
 }
 
@@ -386,6 +360,7 @@ struct StudioPopoverDropdownPill: View {
     let iconColor: Color?
     let accentText: Bool
     let isDisabled: Bool
+    let maxLabelWidth: CGFloat?
     let options: [StudioPopoverActionOption]
     let palette: DantePalette
     let onSelect: (String) -> Void
@@ -402,6 +377,7 @@ struct StudioPopoverDropdownPill: View {
         iconColor: Color? = nil,
         accentText: Bool = false,
         isDisabled: Bool = false,
+        maxLabelWidth: CGFloat? = nil,
         options: [StudioPopoverActionOption],
         palette: DantePalette,
         onSelect: @escaping (String) -> Void
@@ -411,6 +387,7 @@ struct StudioPopoverDropdownPill: View {
         self.iconColor = iconColor
         self.accentText = accentText
         self.isDisabled = isDisabled
+        self.maxLabelWidth = maxLabelWidth
         self.options = options
         self.palette = palette
         self.onSelect = onSelect
@@ -432,6 +409,7 @@ struct StudioPopoverDropdownPill: View {
                     .foregroundStyle(accentText ? palette.accentText : palette.textPrimary)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .frame(maxWidth: maxLabelWidth, alignment: .leading)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8.5, weight: .semibold))
                     .foregroundStyle(palette.textTertiary)
@@ -457,73 +435,91 @@ struct StudioPopoverDropdownPill: View {
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)
-        .fixedSize()
-        .accessibilityValue(title)
+        .fixedSize(horizontal: maxLabelWidth == nil, vertical: true)
         .onHover { hovering in
             withAnimation(DanteMotion.easeInOut(DanteMotion.hover, reduceMotion: reduceMotion)) {
                 isHovered = hovering
             }
         }
+        .onChange(of: isPresented) { _, open in
+            if !open { hoveredID = nil }
+        }
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
-            ScrollView(.vertical, showsIndicators: options.count > 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(options) { option in
-                        if option.isDividerAbove {
-                            SettingsRowDivider(palette: palette)
-                                .padding(.vertical, 4)
-                                .padding(.horizontal, 6)
-                        }
-                        let rowHovered = hoveredID == option.id
-                        Button {
-                            isPresented = false
-                            onSelect(option.id)
-                        } label: {
-                            HStack(spacing: 8) {
-                                if let systemImage = option.systemImage {
-                                    Image(systemName: systemImage)
-                                        .font(.system(size: 11.5, weight: .medium))
-                                        .foregroundStyle(option.isSelected ? palette.accentText : palette.textSecondary)
-                                        .frame(width: 15)
-                                }
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(option.title)
-                                        .font(.system(size: 12.5, weight: option.isSelected ? .semibold : .regular))
-                                        .foregroundStyle(palette.textPrimary)
-                                        .lineLimit(1)
-                                    if let subtitle = option.subtitle {
-                                        Text(subtitle)
-                                            .font(.system(size: 10.5))
-                                            .foregroundStyle(palette.textTertiary)
-                                            .lineLimit(1)
-                                    }
-                                }
-                                Spacer(minLength: 10)
-                                if option.isSelected {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundStyle(palette.accentText)
-                                }
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                RoundedRectangle(cornerRadius: DanteRadius.controlSmall, style: .continuous)
-                                    .fill(rowHovered ? palette.surfaceHover : (option.isSelected ? palette.accentSubtle.opacity(0.7) : Color.clear))
-                            )
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .onHover { hovering in
-                            hoveredID = hovering ? option.id : (hoveredID == option.id ? nil : hoveredID)
-                        }
+            Group {
+                if options.count > 10 {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        optionsListContent
                     }
+                    .frame(maxHeight: 300)
+                } else {
+                    optionsListContent
                 }
-                .padding(6)
             }
             .frame(minWidth: 196, maxWidth: 280)
-            .frame(maxHeight: 300)
             .background(palette.elevatedSurface)
+            .preferredColorScheme(palette.isDark ? .dark : .light)
         }
+    }
+
+    private var optionsListContent: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(options) { option in
+                if option.isDividerAbove {
+                    SettingsRowDivider(palette: palette)
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 6)
+                }
+                let rowHovered = hoveredID == option.id && !option.isDisabled
+                Button {
+                    isPresented = false
+                    onSelect(option.id)
+                } label: {
+                    HStack(spacing: 8) {
+                        if let systemImage = option.systemImage {
+                            Image(systemName: systemImage)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(option.isSelected ? palette.accentText : palette.textSecondary)
+                                .frame(width: 15)
+                                .accessibilityHidden(true)
+                        }
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(option.title)
+                                .font(.system(size: 12.5, weight: option.isSelected ? .semibold : .regular))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(1)
+                            if let subtitle = option.subtitle {
+                                Text(subtitle)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(palette.textTertiary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 10)
+                        if option.isSelected {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(palette.accentText)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: DanteRadius.controlSmall, style: .continuous)
+                            .fill(rowHovered ? palette.surfaceHover : (option.isSelected ? palette.accentSubtle.opacity(0.7) : Color.clear))
+                    )
+                    .opacity(option.isDisabled ? 0.42 : 1)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(option.isDisabled)
+                .accessibilityAddTraits(option.isSelected ? .isSelected : [])
+                .onHover { hovering in
+                    hoveredID = hovering ? option.id : (hoveredID == option.id ? nil : hoveredID)
+                }
+            }
+        }
+        .padding(6)
     }
 }

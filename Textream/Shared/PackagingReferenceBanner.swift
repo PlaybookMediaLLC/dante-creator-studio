@@ -409,18 +409,28 @@ struct PackagingThumbnailLightboxView: View {
                     .font(.headline)
                     .foregroundStyle(palette.textPrimary)
                 Spacer()
+                #if os(iOS)
                 Button("Done") {
                     onClose()
                 }
                 .buttonStyle(.borderedProminent)
-                #if os(iOS)
                 .controlSize(.regular)
                 .frame(minWidth: 44, minHeight: 44)
-                #else
-                .controlSize(.small)
-                #endif
                 .keyboardShortcut(.cancelAction)
                 .accessibilityLabel("Close thumbnail preview")
+                #else
+                Button(action: onClose) {
+                    Text("Done")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5.5)
+                        .background(palette.accent, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+                .accessibilityLabel("Close thumbnail preview")
+                #endif
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)

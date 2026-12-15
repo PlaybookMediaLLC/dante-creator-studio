@@ -125,55 +125,118 @@ struct StudioReviewStageView: View {
             HStack {
                 Spacer(minLength: 0)
                 StudioActionDock(palette: palette, maxWidth: DanteLayout.stageContentMaxWidth) {
-                    Text(scriptTakeCount == 1 ? "1 Take saved" : "\(scriptTakeCount) Takes saved")
-                        .font(DanteTypography.metadataMono)
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: DanteSpacing.spaceSM) {
+                            Text(scriptTakeCount == 1 ? "1 Take saved" : "\(scriptTakeCount) Takes saved")
+                                .font(DanteTypography.metadataMono)
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
 
-                    Spacer(minLength: DanteSpacing.spaceSM)
+                            Spacer(minLength: DanteSpacing.spaceSM)
 
-                    if let onOpenPublishPack {
-                        DanteStudioButton(
-                            "AI Publish Pack",
-                            icon: "sparkles.rectangle.stack",
-                            style: .secondary,
-                            compact: true,
-                            palette: palette,
-                            action: onOpenPublishPack
-                        )
-                        .accessibilityIdentifier("macReviewOpenPublishPackButton")
+                            if let onOpenPublishPack {
+                                DanteStudioButton(
+                                    "AI Publish Pack",
+                                    icon: "sparkles.rectangle.stack",
+                                    style: .secondary,
+                                    compact: true,
+                                    palette: palette,
+                                    action: onOpenPublishPack
+                                )
+                                .accessibilityIdentifier("macReviewOpenPublishPackButton")
+                            }
+
+                            if let onOpenFormatsAndAudits {
+                                DanteStudioButton(
+                                    "Formats & Audits",
+                                    icon: "slider.horizontal.below.rectangle",
+                                    style: .secondary,
+                                    compact: true,
+                                    palette: palette,
+                                    action: onOpenFormatsAndAudits
+                                )
+                                .accessibilityIdentifier("macReviewOpenFormatsAndAuditsButton")
+                            }
+
+                            DanteStudioButton(
+                                "Edit Script",
+                                icon: "pencil.line",
+                                style: .secondary,
+                                compact: true,
+                                palette: palette,
+                                action: onEditScript
+                            )
+
+                            DanteStudioButton(
+                                "Film Another Take",
+                                icon: "play.fill",
+                                style: .primary,
+                                compact: true,
+                                palette: palette,
+                                action: onFilmAnotherTake
+                            )
+                            .accessibilityIdentifier("macReviewFilmAnotherTakeButton")
+                        }
+
+                        HStack(spacing: DanteSpacing.spaceSM) {
+                            Text("\(scriptTakeCount) \(scriptTakeCount == 1 ? "Take" : "Takes")")
+                                .font(DanteTypography.metadataMono)
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+
+                            Spacer(minLength: DanteSpacing.spaceXS)
+
+                            let toolOptions: [StudioPopoverActionOption] = [
+                                onOpenPublishPack.map { _ in
+                                    StudioPopoverActionOption(
+                                        id: "publishPack",
+                                        title: "AI Publish Pack",
+                                        systemImage: "sparkles.rectangle.stack"
+                                    )
+                                },
+                                onOpenFormatsAndAudits.map { _ in
+                                    StudioPopoverActionOption(
+                                        id: "formatsAndAudits",
+                                        title: "Formats & Audits",
+                                        systemImage: "slider.horizontal.below.rectangle"
+                                    )
+                                },
+                                StudioPopoverActionOption(
+                                    id: "editScript",
+                                    title: "Edit Script",
+                                    systemImage: "pencil.line",
+                                    isDividerAbove: onOpenPublishPack != nil || onOpenFormatsAndAudits != nil
+                                )
+                            ].compactMap { $0 }
+
+                            StudioPopoverDropdownPill(
+                                title: "Tools",
+                                icon: "ellipsis.circle",
+                                options: toolOptions,
+                                palette: palette
+                            ) { id in
+                                switch id {
+                                case "publishPack": onOpenPublishPack?()
+                                case "formatsAndAudits": onOpenFormatsAndAudits?()
+                                case "editScript": onEditScript()
+                                default: break
+                                }
+                            }
+                            .accessibilityLabel("Review tools")
+
+                            DanteStudioButton(
+                                "Film Another Take",
+                                icon: "play.fill",
+                                style: .primary,
+                                compact: true,
+                                palette: palette,
+                                action: onFilmAnotherTake
+                            )
+                            .accessibilityIdentifier("macReviewFilmAnotherTakeButton")
+                        }
                     }
-
-                    if let onOpenFormatsAndAudits {
-                        DanteStudioButton(
-                            "Formats & Audits",
-                            icon: "slider.horizontal.below.rectangle",
-                            style: .secondary,
-                            compact: true,
-                            palette: palette,
-                            action: onOpenFormatsAndAudits
-                        )
-                        .accessibilityIdentifier("macReviewOpenFormatsAndAuditsButton")
-                    }
-
-                    DanteStudioButton(
-                        "Edit Script",
-                        icon: "pencil.line",
-                        style: .secondary,
-                        compact: true,
-                        palette: palette,
-                        action: onEditScript
-                    )
-
-                    DanteStudioButton(
-                        "Film Another Take",
-                        icon: "play.fill",
-                        style: .primary,
-                        compact: true,
-                        palette: palette,
-                        action: onFilmAnotherTake
-                    )
-                    .accessibilityIdentifier("macReviewFilmAnotherTakeButton")
                 }
                 Spacer(minLength: 0)
             }

@@ -131,15 +131,24 @@ final class DanteStudioControlsTests: XCTestCase {
 
         let lightAttrs = storage.attributes(at: pauseRange.location, effectiveRange: nil)
         let lightCueColor = (lightAttrs[.foregroundColor] as? NSColor)?.usingColorSpace(.sRGB)
+        let expectedLight = DantePalette.stageCueTokens(isDark: false, increasedContrast: false).foreground
         XCTAssertNotNil(lightCueColor)
+        XCTAssertEqual(Double(lightCueColor?.redComponent ?? -1), expectedLight.red, accuracy: 0.01)
+        XCTAssertEqual(Double(lightCueColor?.greenComponent ?? -1), expectedLight.green, accuracy: 0.01)
+        XCTAssertEqual(Double(lightCueColor?.blueComponent ?? -1), expectedLight.blue, accuracy: 0.01)
         XCTAssertTrue(lightAttrs[.danteStageCuePillBackground] is NSColor)
         let paragraphStyle = lightAttrs[.paragraphStyle] as? NSParagraphStyle
         XCTAssertEqual(paragraphStyle?.paragraphSpacing, 12)
         XCTAssertGreaterThanOrEqual(paragraphStyle?.lineSpacing ?? 0, 5)
 
+        // Push a genuine undoable edit so undo preservation is non-vacuously verified across appearance switches
+        textView.insertText("Lead-in. ", replacementRange: NSRange(location: 0, length: 0))
+        let updatedPauseRange = (storage.string as NSString).range(of: "[Pause]")
+        XCTAssertNotEqual(updatedPauseRange.location, NSNotFound)
         let savedSelection = NSRange(location: 4, length: 5)
         textView.setSelectedRange(savedSelection)
         let canUndoBefore = textView.speakabilityCoordinator?.editorUndoManager.canUndo ?? false
+        XCTAssertTrue(canUndoBefore, "Real user edit must register an undoable action before appearance change")
         let originalText = storage.string
 
         // Light -> Dark transition must restyle stage cues while preserving content, selection, and undo stack
@@ -151,20 +160,29 @@ final class DanteStudioControlsTests: XCTestCase {
 
         XCTAssertEqual(storage.string, originalText)
         XCTAssertEqual(textView.selectedRange(), savedSelection)
-        XCTAssertEqual(textView.speakabilityCoordinator?.editorUndoManager.canUndo ?? false, canUndoBefore)
-        let darkAttrs = storage.attributes(at: pauseRange.location, effectiveRange: nil)
+        XCTAssertTrue(textView.speakabilityCoordinator?.editorUndoManager.canUndo ?? false)
+        let darkAttrs = storage.attributes(at: updatedPauseRange.location, effectiveRange: nil)
         let darkCueColor = (darkAttrs[.foregroundColor] as? NSColor)?.usingColorSpace(.sRGB)
-        XCTAssertNotEqual(darkCueColor, lightCueColor)
+        let expectedDark = DantePalette.stageCueTokens(isDark: true, increasedContrast: false).foreground
+        XCTAssertEqual(Double(darkCueColor?.redComponent ?? -1), expectedDark.red, accuracy: 0.01)
+        XCTAssertEqual(Double(darkCueColor?.greenComponent ?? -1), expectedDark.green, accuracy: 0.01)
+        XCTAssertEqual(Double(darkCueColor?.blueComponent ?? -1), expectedDark.blue, accuracy: 0.01)
 
-        // Increased Contrast transition must add pill border and strengthen foreground color
+        // Increased Contrast Light transition must add pill border and apply exact HC foreground token
+        window.appearance = NSAppearance(named: .aqua)
+        host.appearance = NSAppearance(named: .aqua)
         host.rootView = makeEditor(true).preferredColorScheme(.light).frame(width: 720, height: 400)
         host.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.06))
 
-        let hcAttrs = storage.attributes(at: pauseRange.location, effectiveRange: nil)
+        let hcAttrs = storage.attributes(at: updatedPauseRange.location, effectiveRange: nil)
         let hcCueColor = (hcAttrs[.foregroundColor] as? NSColor)?.usingColorSpace(.sRGB)
-        XCTAssertNotEqual(hcCueColor, lightCueColor)
+        let expectedLightHC = DantePalette.stageCueTokens(isDark: false, increasedContrast: true).foreground
+        XCTAssertEqual(Double(hcCueColor?.redComponent ?? -1), expectedLightHC.red, accuracy: 0.01)
+        XCTAssertEqual(Double(hcCueColor?.greenComponent ?? -1), expectedLightHC.green, accuracy: 0.01)
+        XCTAssertEqual(Double(hcCueColor?.blueComponent ?? -1), expectedLightHC.blue, accuracy: 0.01)
         XCTAssertTrue(hcAttrs[.danteStageCuePillBorder] is NSColor)
         XCTAssertEqual(textView.selectedRange(), savedSelection)
+        XCTAssertTrue(textView.speakabilityCoordinator?.editorUndoManager.canUndo ?? false)
     }
 }

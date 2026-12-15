@@ -74,6 +74,7 @@ struct SettingsSection<Trailing: View, Content: View>: View {
                             Text(title)
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(palette.textPrimary)
+                                .accessibilityAddTraits(.isHeader)
                         }
                         if let subtitle {
                             Text(subtitle)
@@ -233,11 +234,13 @@ struct SettingsRow<Control: View>: View {
 
 struct SettingsSwitchToggleStyle: ToggleStyle {
     let palette: DantePalette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     func makeBody(configuration: Configuration) -> some View {
         let isOn = configuration.isOn
         Button {
-            withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.85)) {
                 configuration.isOn.toggle()
             }
         } label: {
@@ -252,8 +255,10 @@ struct SettingsSwitchToggleStyle: ToggleStyle {
                     .overlay(
                         Capsule()
                             .strokeBorder(
-                                isOn ? Color.clear : palette.borderSubtle,
-                                lineWidth: 0.75
+                                isOn
+                                    ? (colorSchemeContrast == .increased ? palette.borderStrong : Color.clear)
+                                    : (colorSchemeContrast == .increased ? palette.borderStrong : palette.borderSubtle),
+                                lineWidth: colorSchemeContrast == .increased ? 1.25 : 0.75
                             )
                     )
 
@@ -595,14 +600,19 @@ struct SettingsSegmentedPill<Option: Hashable & Identifiable>: View {
     let labelForOption: (Option) -> String
     var accessibilityLabelForOption: ((Option) -> String)? = nil
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
     var body: some View {
+        let strokeColor = colorSchemeContrast == .increased ? palette.borderStrong : palette.borderSubtle
+        let strokeWidth: CGFloat = colorSchemeContrast == .increased ? 1.5 : 1
         HStack(spacing: 2) {
             ForEach(options) { option in
                 let isSelected = option == selection
                 let label = labelForOption(option)
                 let accessibilityLabel = accessibilityLabelForOption?(option) ?? label
                 Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
                         selection = option
                     }
                 } label: {
@@ -618,7 +628,7 @@ struct SettingsSegmentedPill<Option: Hashable & Identifiable>: View {
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(isSelected ? palette.borderSubtle : Color.clear, lineWidth: 1)
+                                .strokeBorder(isSelected ? strokeColor : Color.clear, lineWidth: strokeWidth)
                         )
                         .shadow(
                             color: (isSelected && !palette.isDark) ? Color.black.opacity(0.05) : Color.clear,
@@ -639,7 +649,7 @@ struct SettingsSegmentedPill<Option: Hashable & Identifiable>: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                .strokeBorder(strokeColor, lineWidth: strokeWidth)
         )
         .fixedSize()
     }

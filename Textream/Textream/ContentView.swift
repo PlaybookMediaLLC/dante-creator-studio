@@ -38,6 +38,7 @@ private enum LibrarySegment: String, CaseIterable, Identifiable {
 
 struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.undoManager) private var windowUndoManager
     @ObservedObject private var service = TextreamService.shared
@@ -2230,7 +2231,10 @@ struct ContentView: View {
                         .clipShape(RoundedRectangle(cornerRadius: DanteRadius.documentSurface, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: DanteRadius.documentSurface, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                                .strokeBorder(
+                                    colorSchemeContrast == .increased ? palette.borderStrong : palette.borderSubtle,
+                                    lineWidth: colorSchemeContrast == .increased ? 1.5 : 1
+                                )
                         )
                         .accessibilityElement(children: .contain)
                         .accessibilityLabel("Active studio workspace")
@@ -2375,7 +2379,7 @@ struct ContentView: View {
                 .overlay(Capsule().strokeBorder(palette.borderSubtle, lineWidth: 1))
                 .shadow(color: Color.black.opacity(palette.isDark ? 0.35 : 0.14), radius: 10, y: 4)
                 .padding(.bottom, 18)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
         .ignoresSafeArea(.container, edges: .top)
@@ -2555,8 +2559,7 @@ struct ContentView: View {
     }
 
     private var isCompactPackagingHeight: Bool {
-        let editorWidth = lastMeasuredWindowWidth - (isSidebarVisible ? 240 : 0) - (studioCoordinator.isInspectorVisible ? 268 : 0)
-        return editorWidth < 560 || lastMeasuredWindowHeight < 620
+        editorStageAvailableWidth < 560 || lastMeasuredWindowHeight < 620
     }
 
     private func openPackagingEditor() {
@@ -3108,11 +3111,13 @@ struct ContentView: View {
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("Add page")
                                 .help("Add Page")
                             }
 
                             ForEach(Array(service.pages.enumerated()), id: \.offset) { index, page in
                                 let isCurrent = service.currentPageIndex == index
+                                let isRead = service.readPages.contains(index)
                                 Button {
                                     if isRecording { stopRecording() }
                                     withAnimation(DanteMotion.easeInOut(DanteMotion.stageSwitch, reduceMotion: reduceMotion)) {
@@ -3120,16 +3125,26 @@ struct ContentView: View {
                                     }
                                 } label: {
                                     HStack(spacing: 8) {
-                                        Text("\(index + 1)")
-                                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                            .foregroundStyle(isCurrent ? .white : palette.textSecondary)
-                                            .frame(width: 18, height: 18)
-                                            .background(
-                                                service.readPages.contains(index)
-                                                    ? palette.statusSuccess.opacity(0.35)
-                                                    : (isCurrent ? palette.accent : palette.surfaceHover),
-                                                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            )
+                                        Group {
+                                            if isRead && !isCurrent {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 9.5, weight: .bold))
+                                                    .foregroundStyle(palette.statusSuccess)
+                                            } else {
+                                                Text("\(index + 1)")
+                                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                                    .foregroundStyle(isCurrent ? .white : palette.textSecondary)
+                                            }
+                                        }
+                                        .frame(width: 18, height: 18)
+                                        .background(
+                                            isCurrent
+                                                ? palette.accent
+                                                : (isRead ? palette.statusSuccess.opacity(palette.isDark ? 0.16 : 0.14) : palette.surfaceHover),
+                                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        )
+                                        .accessibilityHidden(true)
+
                                         Text(service.titleForPage(at: index) ?? pagePreview(page))
                                             .font(isCurrent ? DanteTypography.navigationRowSelected : DanteTypography.navigationRow)
                                             .foregroundStyle(isCurrent ? palette.textPrimary : palette.textSecondary)
@@ -3144,6 +3159,9 @@ struct ContentView: View {
                                     )
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("Page \(index + 1): \(service.titleForPage(at: index) ?? pagePreview(page))")
+                                .accessibilityValue(isRead ? "Read" : "")
+                                .accessibilityAddTraits(isCurrent ? .isSelected : [])
                                 .padding(.horizontal, DanteSpacing.spaceSM)
                                 .contextMenu {
                                     if service.pages.count > 1 {
@@ -3533,56 +3551,50 @@ struct ContentView: View {
                             .strokeBorder(palette.borderSubtle, lineWidth: 1)
                     )
 
-                    Menu {
-                        Button {
+                    let libraryImportOptions: [StudioPopoverActionOption] = [
+                        StudioPopoverActionOption(
+                            id: "file",
+                            title: "Import Script or Presentation…",
+                            systemImage: "square.and.arrow.down"
+                        ),
+                        StudioPopoverActionOption(
+                            id: "url",
+                            title: "Import from URL…",
+                            systemImage: "globe",
+                            isDisabled: isRunning || settings.directorModeEnabled
+                        ),
+                    ] + (service.currentFileURL == nil ? [
+                        StudioPopoverActionOption(
+                            id: "link",
+                            title: "Link Local Markdown File…",
+                            systemImage: "link",
+                            isDividerAbove: true
+                        )
+                    ] : [])
+                    StudioPopoverDropdownPill(
+                        title: "Import",
+                        icon: "square.and.arrow.down",
+                        options: libraryImportOptions,
+                        palette: palette
+                    ) { selectedID in
+                        switch selectedID {
+                        case "file":
                             if isRecording { stopRecording() }
                             service.openFile()
-                        } label: {
-                            Label("Import Script or Presentation…", systemImage: "square.and.arrow.down")
-                        }
-                        Button {
+                        case "url":
                             openURLImportSheet(folderID: activeFolderFilterID)
-                        } label: {
-                            Label("Import from URL…", systemImage: "globe")
+                        case "link":
+                            NotificationCenter.default.post(name: .linkLocalMarkdownFile, object: nil)
+                        default: break
                         }
-                        .disabled(isRunning || settings.directorModeEnabled)
-                        if service.currentFileURL == nil {
-                            Divider()
-                            Button {
-                                NotificationCenter.default.post(name: .linkLocalMarkdownFile, object: nil)
-                            } label: {
-                                Label("Link Local Markdown File…", systemImage: "link")
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "square.and.arrow.down")
-                                .font(.system(size: 11, weight: .medium))
-                            Text("Import")
-                                .font(.system(size: 11.5, weight: .medium))
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .foregroundStyle(palette.textTertiary)
-                        }
-                        .foregroundStyle(palette.textPrimary)
-                        .padding(.horizontal, 8)
-                        .frame(height: 26)
-                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                        )
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
                     .accessibilityLabel("Import script from file or URL")
                     .accessibilityIdentifier("macLibraryImportMenu")
                     .help("Import file, article URL, or link local Markdown")
 
                     Button {
                         showSpeakabilityPopover = false
-                        withAnimation(.easeOut(duration: 0.16)) {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                             showQuickComposer = true
                         }
                     } label: {
@@ -3597,6 +3609,7 @@ struct ContentView: View {
                             )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("New Script via Quick Composer")
                     .help("New Script via Quick Composer (⌘K)")
                 }
             }
@@ -3612,7 +3625,7 @@ struct ContentView: View {
                     ForEach(LibrarySegment.allCases) { segment in
                         let isSelected = librarySegment == segment
                         Button {
-                            withAnimation(.easeOut(duration: 0.15)) {
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
                                 librarySegment = segment
                             }
                         } label: {
@@ -3637,80 +3650,69 @@ struct ContentView: View {
 
                 Spacer()
 
-                // Tag filter menu (when tags exist)
+                // Tag filter popover pill (when tags exist)
                 if !library.availableTags.isEmpty {
-                    Menu {
-                        Button {
-                            library.selectedTagFilter = nil
-                        } label: {
-                            HStack {
-                                Text("All Tags")
-                                if library.selectedTagFilter == nil { Image(systemName: "checkmark") }
-                            }
-                        }
-                        Divider()
-                        ForEach(library.availableTags, id: \.self) { tag in
-                            Button {
-                                library.selectedTagFilter = tag
-                            } label: {
-                                HStack {
-                                    Text("#\(tag)")
-                                    if library.selectedTagFilter?.caseInsensitiveCompare(tag) == .orderedSame {
-                                        Image(systemName: "checkmark")
-                                    }
-                                }
-                            }
-                        }
-                    } label: {
-                        Image(systemName: library.selectedTagFilter == nil ? "tag" : "tag.fill")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(library.selectedTagFilter == nil ? palette.textSecondary : palette.accentText)
-                            .frame(width: 28, height: 28)
-                            .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                            )
+                    let tagOptions: [StudioPopoverActionOption] = [
+                        StudioPopoverActionOption(
+                            id: "__all__",
+                            title: "All Tags",
+                            isSelected: library.selectedTagFilter == nil
+                        )
+                    ] + library.availableTags.enumerated().map { idx, tag in
+                        StudioPopoverActionOption(
+                            id: tag,
+                            title: "#\(tag)",
+                            isSelected: library.selectedTagFilter?.caseInsensitiveCompare(tag) == .orderedSame,
+                            isDividerAbove: idx == 0
+                        )
                     }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
+                    StudioPopoverDropdownPill(
+                        title: library.selectedTagFilter.map { "#\($0)" } ?? "Tag",
+                        icon: library.selectedTagFilter == nil ? "tag" : "tag.fill",
+                        iconColor: library.selectedTagFilter == nil ? palette.textSecondary : palette.accentText,
+                        accentText: library.selectedTagFilter != nil,
+                        maxLabelWidth: 110,
+                        options: tagOptions,
+                        palette: palette
+                    ) { selectedID in
+                        library.selectedTagFilter = (selectedID == "__all__") ? nil : selectedID
+                    }
+                    .accessibilityLabel("Filter scripts by tag")
                     .help("Filter by Tag")
                 }
 
-                // Preset filter menu
-                Menu {
-                    Button {
-                        presetFilter = nil
-                    } label: {
-                        HStack {
-                            Text("All Presets")
-                            if presetFilter == nil { Image(systemName: "checkmark") }
-                        }
-                    }
-                    Divider()
-                    ForEach(CreatorPreset.all) { preset in
-                        Button {
-                            presetFilter = preset.id
-                        } label: {
-                            HStack {
-                                Label(preset.name, systemImage: preset.systemImage)
-                                if presetFilter == preset.id { Image(systemName: "checkmark") }
-                            }
-                        }
-                    }
-                } label: {
-                    Image(systemName: presetFilter == nil ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(presetFilter == nil ? palette.textSecondary : palette.accentText)
-                        .frame(width: 28, height: 28)
-                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                        )
+                // Preset filter popover pill
+                let presetFilterOptions: [StudioPopoverActionOption] = [
+                    StudioPopoverActionOption(
+                        id: "__all__",
+                        title: "All Presets",
+                        isSelected: presetFilter == nil
+                    )
+                ] + CreatorPreset.all.enumerated().map { idx, preset in
+                    StudioPopoverActionOption(
+                        id: preset.id.rawValue,
+                        title: preset.name,
+                        systemImage: preset.systemImage,
+                        isSelected: presetFilter == preset.id,
+                        isDividerAbove: idx == 0
+                    )
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+                StudioPopoverDropdownPill(
+                    title: presetFilter.map { CreatorPreset.preset(for: $0).shortName } ?? "Preset",
+                    icon: presetFilter == nil ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill",
+                    iconColor: presetFilter == nil ? palette.textSecondary : palette.accentText,
+                    accentText: presetFilter != nil,
+                    maxLabelWidth: 110,
+                    options: presetFilterOptions,
+                    palette: palette
+                ) { selectedID in
+                    if selectedID == "__all__" {
+                        presetFilter = nil
+                    } else if let preset = CreatorPreset.all.first(where: { $0.id.rawValue == selectedID }) {
+                        presetFilter = preset.id
+                    }
+                }
+                .accessibilityLabel("Filter scripts by creator preset")
                 .help("Filter by Creator Preset")
             }
             .padding(.horizontal, 10)
@@ -4657,12 +4659,15 @@ struct ContentView: View {
                     Image(systemName: "pencil")
                         .font(.system(size: 10))
                         .foregroundStyle(palette.textTertiary)
+                        .accessibilityHidden(true)
                 }
                 .frame(minWidth: 64, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .layoutPriority(-1)
+            .accessibilityLabel("Script title: \(activeEditorTitle)")
+            .accessibilityHint("Click to rename script")
             .help("Click to rename script")
 
             // Compact page switcher (inline pills for <=3 pages; popover pill for 4+ chapters/slides)
@@ -4717,6 +4722,8 @@ struct ContentView: View {
                                 )
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(service.titleForPage(at: index).map { "Page \(index + 1): \($0)" } ?? "Page \(index + 1)")
+                        .accessibilityAddTraits(isCurrent ? .isSelected : [])
                         .help(service.titleForPage(at: index) ?? "Page \(index + 1)")
                     }
 
@@ -5445,10 +5452,15 @@ struct ContentView: View {
                 StudioPopoverDropdownPill(
                     title: "Audio",
                     icon: "waveform",
-                    isDisabled: !canTriggerAudioTools && !isTableReadActive,
+                    isDisabled: !canTriggerAudioTools,
                     options: [
                         StudioPopoverActionOption(id: "rehearse", title: "Rehearsal Studio (⌥⌘R)", systemImage: "person.wave.2"),
-                        StudioPopoverActionOption(id: "voiceover", title: "Voiceover Studio (⌥⌘V)", systemImage: "waveform.badge.plus"),
+                        StudioPopoverActionOption(
+                            id: "voiceover",
+                            title: "Voiceover Studio (⌥⌘V)",
+                            systemImage: "waveform.badge.plus",
+                            isDisabled: !hasAnyContent
+                        ),
                         StudioPopoverActionOption(id: "pronunciations", title: "Pronunciation Dictionary (⇧⌘P)", systemImage: "character.phonetic", isDividerAbove: true),
                     ],
                     palette: palette
@@ -5463,7 +5475,7 @@ struct ContentView: View {
             } else if isCompactDock {
                 DanteStudioIconButton(
                     systemImage: tableReadIcon,
-                    isActive: isTableReadActive,
+                    isActive: isTableReadVisible,
                     isDisabled: !canStopOrStartTableRead,
                     size: 28,
                     palette: palette,
@@ -5478,32 +5490,36 @@ struct ContentView: View {
                     DanteStudioButton(
                         tableReadFullLabel,
                         icon: tableReadIcon,
-                        style: .secondary,
+                        style: isTableReadActive ? .primary : .secondary,
                         compact: true,
                         isDisabled: !canStopOrStartTableRead,
                         palette: palette,
                         action: toggleTableReadAction
                     )
+                    .accessibilityLabel(tableReadAccessibilityLabel)
+                    .accessibilityIdentifier("macWriteFooterTableReadButton")
+                    .help("Listen to your script read aloud offline at Target WPM (⌥⌘L)")
+
                     DanteStudioButton(
                         tableReadCompactLabel,
                         icon: tableReadIcon,
-                        style: .secondary,
+                        style: isTableReadActive ? .primary : .secondary,
                         compact: true,
                         isDisabled: !canStopOrStartTableRead,
                         palette: palette,
                         action: toggleTableReadAction
                     )
+                    .accessibilityLabel(tableReadAccessibilityLabel)
+                    .accessibilityIdentifier("macWriteFooterTableReadButton")
+                    .help("Listen to your script read aloud offline at Target WPM (⌥⌘L)")
                 }
-                .accessibilityLabel(tableReadAccessibilityLabel)
-                .accessibilityIdentifier("macWriteFooterTableReadButton")
-                .help("Listen to your script read aloud offline at Target WPM (⌥⌘L)")
             }
 
             // Dictate button
-            if isCompactDock && !isRecording && !dictation.isFinalizing {
+            if isCompactDock && !isRecording && !dictation.isStarting && !dictation.isFinalizing {
                 DanteStudioIconButton(
                     systemImage: "mic",
-                    isDisabled: isRunning || dictation.isFinalizing,
+                    isDisabled: isRunning || dictation.isStarting || dictation.isFinalizing,
                     size: 28,
                     palette: palette
                 ) {
@@ -5533,28 +5549,55 @@ struct ContentView: View {
             }
 
             // Single Primary Start / Stop Prompter CTA (redundant inline Rehearse/Film links removed — live in persistent Stage Switcher)
-            DanteStudioButton(
-                isRunning ? "Stop Prompter" : (isOBSTwoWayArmed ? "Start + OBS" : "Start Prompter"),
-                icon: isRunning ? "stop.fill" : (isOBSTwoWayArmed ? "record.circle.fill" : "play.fill"),
-                shortcutBadge: isRunning ? nil : "⌘↩",
-                style: isRunning ? .recording : .primary,
-                compact: true,
-                isDisabled: (!isRunning && !hasAnyContent) || isRecording,
-                palette: palette
-            ) {
+            let primaryPrompterAction: () -> Void = {
                 if isRunning {
                     stop()
                 } else {
                     run()
                 }
             }
+            let primaryPrompterA11yLabel = isRunning
+                ? "Stop Prompter"
+                : (isOBSTwoWayArmed ? "Start Prompter and OBS Recording" : "Start Prompter")
+            ViewThatFits(in: .horizontal) {
+                DanteStudioButton(
+                    isRunning ? "Stop Prompter" : (isOBSTwoWayArmed ? "Start Prompter + OBS" : "Start Prompter"),
+                    icon: isRunning ? "stop.fill" : (isOBSTwoWayArmed ? "record.circle.fill" : "play.fill"),
+                    shortcutBadge: isRunning ? nil : "⌘↩",
+                    style: isRunning ? .recording : .primary,
+                    compact: true,
+                    isDisabled: (!isRunning && !hasAnyContent) || isRecording,
+                    palette: palette,
+                    action: primaryPrompterAction
+                )
+                .accessibilityLabel(primaryPrompterA11yLabel)
+                .help(startPrompterHelpText)
+
+                DanteStudioButton(
+                    isRunning ? "Stop Prompter" : "Start Prompter",
+                    icon: isRunning ? "stop.fill" : (isOBSTwoWayArmed ? "record.circle.fill" : "play.fill"),
+                    style: isRunning ? .recording : .primary,
+                    compact: true,
+                    isDisabled: (!isRunning && !hasAnyContent) || isRecording,
+                    palette: palette,
+                    action: primaryPrompterAction
+                )
+                .accessibilityLabel(primaryPrompterA11yLabel)
+                .help(startPrompterHelpText)
+
+                DanteStudioButton(
+                    isRunning ? "Stop" : "Start",
+                    icon: isRunning ? "stop.fill" : (isOBSTwoWayArmed ? "record.circle.fill" : "play.fill"),
+                    style: isRunning ? .recording : .primary,
+                    compact: true,
+                    isDisabled: (!isRunning && !hasAnyContent) || isRecording,
+                    palette: palette,
+                    action: primaryPrompterAction
+                )
+                .accessibilityLabel(primaryPrompterA11yLabel)
+                .help(startPrompterHelpText)
+            }
             .layoutPriority(2)
-            .accessibilityLabel(
-                isRunning
-                    ? "Stop Prompter"
-                    : (isOBSTwoWayArmed ? "Start Prompter and OBS Recording" : "Start Prompter")
-            )
-            .help(startPrompterHelpText)
         }
     }
 
@@ -5752,10 +5795,14 @@ struct ContentView: View {
             Spacer(minLength: 8)
 
             if service.currentFileURL == nil {
-                Button(
+                DanteStudioButton(
                     existingSibling != nil
                         ? "Switch to \(suggestion.languageName) Variant"
-                        : "Use \(suggestion.languageName) for Script"
+                        : "Use \(suggestion.languageName) for Script",
+                    style: .primary,
+                    compact: true,
+                    isDisabled: service.isPrompterActive,
+                    palette: palette
                 ) {
                     if isRecording { stopRecording() }
                     ignoredLanguageIdentifier = nil
@@ -5766,9 +5813,6 @@ struct ContentView: View {
                         setActiveScriptLocale(suggestion.localeIdentifier)
                     }
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(service.isPrompterActive)
             }
 
             Button {
@@ -5893,10 +5937,9 @@ struct ContentView: View {
 
             Spacer()
 
-            Button("Open Settings") {
+            DanteStudioButton("Open Settings", icon: "gearshape", style: .secondary, palette: palette) {
                 openSettings(tab: .director)
             }
-            .buttonStyle(.bordered)
             .padding(.bottom, 22)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

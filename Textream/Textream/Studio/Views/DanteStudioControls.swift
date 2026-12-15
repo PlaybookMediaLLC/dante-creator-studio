@@ -100,13 +100,13 @@ struct DanteStudioButton: View {
                     .fixedSize(horizontal: !fullWidth, vertical: false)
                 if let shortcutBadge {
                     Text(shortcutBadge)
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle((style == .primary || style == .recording) ? Color.white.opacity(0.88) : palette.textTertiary)
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle((style == .primary || style == .recording) ? Color.white : palette.textTertiary)
                         .padding(.horizontal, 4.5)
                         .padding(.vertical, 1.5)
                         .background(
                             (style == .primary || style == .recording)
-                                ? Color.white.opacity(0.18)
+                                ? Color.black.opacity(0.22)
                                 : palette.keycapBackground,
                             in: RoundedRectangle(cornerRadius: 4, style: .continuous)
                         )
@@ -118,6 +118,10 @@ struct DanteStudioButton: View {
             .padding(.vertical, compact ? 5.5 : 7)
             .frame(maxWidth: fullWidth ? .infinity : nil)
             .background(backgroundColor, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(solidHoverDarkenOverlay)
+            )
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(borderColor, lineWidth: strokeWidth)
@@ -139,6 +143,16 @@ struct DanteStudioButton: View {
         }
     }
 
+    private var solidHoverDarkenOverlay: Color {
+        guard isHovered && !isDisabled && !isLoading else { return .clear }
+        switch style {
+        case .primary, .recording:
+            return Color.black.opacity(0.10)
+        default:
+            return .clear
+        }
+    }
+
     private var buttonShadowColor: Color {
         switch style {
         case .primary:
@@ -154,7 +168,7 @@ struct DanteStudioButton: View {
         switch style {
         case .primary, .recording: return .white
         case .secondary: return palette.textPrimary
-        case .ghost:     return isHovered ? palette.textPrimary : palette.textSecondary
+        case .ghost:     return (isHovered && !isDisabled) ? palette.textPrimary : palette.textSecondary
         case .danger:    return palette.statusDanger
         }
     }
@@ -162,9 +176,9 @@ struct DanteStudioButton: View {
     private var backgroundColor: Color {
         switch style {
         case .primary:
-            return isHovered && !isDisabled ? palette.accent.opacity(0.88) : palette.accent
+            return palette.accent
         case .recording:
-            return isHovered && !isDisabled ? palette.recordActionFill.opacity(0.88) : palette.recordActionFill
+            return palette.recordActionFill
         case .secondary:
             if isHovered && !isDisabled { return palette.surfaceHover }
             return palette.isDark ? palette.elevatedSurface : palette.settingsCardBackground
@@ -221,14 +235,15 @@ struct DanteStudioIconButton: View {
 
     var body: some View {
         Button(action: action) {
+            let activeHover = isHovered && !isDisabled
             Image(systemName: systemImage)
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(isActive ? palette.accentText : (isHovered ? palette.textPrimary : palette.textSecondary))
+                .foregroundStyle(isActive ? palette.accentText : (activeHover ? palette.textPrimary : palette.textSecondary))
                 .frame(width: size, height: size)
                 .background(
                     isActive
                         ? palette.accentSubtle
-                        : (isHovered ? palette.surfaceHover : Color.clear),
+                        : (activeHover ? palette.surfaceHover : Color.clear),
                     in: RoundedRectangle(cornerRadius: DanteRadius.controlSmall, style: .continuous)
                 )
                 .overlay(
@@ -236,7 +251,7 @@ struct DanteStudioIconButton: View {
                         .strokeBorder(
                             isActive
                                 ? palette.accentText.opacity(colorSchemeContrast == .increased ? 0.65 : 0.35)
-                                : (isHovered ? palette.borderSubtle : Color.clear),
+                                : (activeHover ? palette.borderSubtle : Color.clear),
                             lineWidth: colorSchemeContrast == .increased ? 1.25 : 1
                         )
                 )
@@ -332,49 +347,65 @@ struct DanteStudioMenuPill<Option: Hashable>: View {
                 isHovered = hovering
             }
         }
+        .onChange(of: isPresented) { _, open in
+            if !open { hoveredOption = nil }
+        }
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
-            ScrollView(.vertical, showsIndicators: options.count > 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(options, id: \.self) { option in
-                        let isSelected = option == selection
-                        let rowHovered = hoveredOption == option
-                        Button {
-                            selection = option
-                            isPresented = false
-                        } label: {
-                            HStack(spacing: 8) {
-                                Text(labelForOption(option))
-                                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                                    .foregroundStyle(palette.textPrimary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 10)
-                                if isSelected {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundStyle(palette.accentText)
-                                }
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                RoundedRectangle(cornerRadius: DanteRadius.controlSmall, style: .continuous)
-                                    .fill(rowHovered ? palette.surfaceHover : (isSelected ? palette.accentSubtle.opacity(0.7) : Color.clear))
-                            )
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .onHover { hovering in
-                            hoveredOption = hovering ? option : (hoveredOption == option ? nil : hoveredOption)
-                        }
+            Group {
+                if options.count > 10 {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        menuOptionsList
                     }
+                    .frame(maxHeight: 280)
+                } else {
+                    menuOptionsList
                 }
-                .padding(6)
             }
             .frame(minWidth: 168, maxWidth: 260)
-            .frame(maxHeight: 280)
             .background(palette.elevatedSurface)
+            .preferredColorScheme(palette.isDark ? .dark : .light)
         }
+    }
+
+    private var menuOptionsList: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(options, id: \.self) { option in
+                let isSelected = option == selection
+                let rowHovered = hoveredOption == option
+                Button {
+                    selection = option
+                    isPresented = false
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(labelForOption(option))
+                            .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+                        Spacer(minLength: 10)
+                        if isSelected {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(palette.accentText)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: DanteRadius.controlSmall, style: .continuous)
+                            .fill(rowHovered ? palette.surfaceHover : (isSelected ? palette.accentSubtle.opacity(0.7) : Color.clear))
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .onHover { hovering in
+                    hoveredOption = hovering ? option : (hoveredOption == option ? nil : hoveredOption)
+                }
+            }
+        }
+        .padding(6)
     }
 }
 

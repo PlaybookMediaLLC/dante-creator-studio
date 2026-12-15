@@ -103,7 +103,7 @@ struct StudioStageBarView: View {
                     Image(systemName: "plus")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(palette.textSecondary)
-                    if availableWidth >= 640 {
+                    if availableWidth >= (isPrompterActive ? 780 : 640) {
                         Text("New Script")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(palette.textPrimary)
@@ -134,16 +134,23 @@ struct StudioStageBarView: View {
             .accessibilityLabel("New script options")
             .accessibilityIdentifier("macStudioNewScriptMenu")
             .help("Create, import, or ramble a new script")
+            .onChange(of: isNewScriptPopoverPresented) { _, open in
+                if !open { hoveredMenuActionID = nil }
+            }
             .popover(isPresented: $isNewScriptPopoverPresented, arrowEdge: .bottom) {
                 newScriptPopoverContent
+                    .preferredColorScheme(palette.isDark ? .dark : .light)
             }
 
             Button(action: onOpenCommandPalette) {
                 HStack(spacing: 4) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11, weight: .medium))
-                    Text("⌘K")
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .accessibilityHidden(true)
+                    if !(isPrompterActive && availableWidth < 680) {
+                        Text("⌘K")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    }
                 }
                 .foregroundStyle(isSearchHovered ? palette.textPrimary : palette.textSecondary)
                 .padding(.horizontal, 8.5)

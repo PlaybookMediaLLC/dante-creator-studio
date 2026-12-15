@@ -172,23 +172,45 @@ struct TakesHistoryView: View {
 
                 Spacer(minLength: 8)
 
-                // Export Frame Rate Selector (24 / 25 / 30 / 60 fps) — clean popover pill on macOS 26
-                let fpsOptions = TakeExportFormat.supportedFrameRates.map { fps in
-                    StudioPopoverActionOption(
-                        id: "\(fps)",
-                        title: "\(fps) fps",
-                        isSelected: settings.takeExportFrameRate == fps
-                    )
-                }
-                StudioPopoverDropdownPill(
-                    title: "\(settings.takeExportFrameRate) fps",
-                    options: fpsOptions,
-                    palette: palette
-                ) { selectedID in
-                    if let fps = Int(selectedID) {
-                        settings.takeExportFrameRate = fps
+                // Export Frame Rate Selector (24 / 25 / 30 / 60 fps) — inline segmented control avoids nested popovers
+                HStack(spacing: 2) {
+                    ForEach(TakeExportFormat.supportedFrameRates, id: \.self) { fps in
+                        let isSelected = settings.takeExportFrameRate == fps
+                        Button {
+                            settings.takeExportFrameRate = fps
+                        } label: {
+                            Text("\(fps)")
+                                .font(.system(size: 11, weight: isSelected ? .semibold : .medium, design: .monospaced))
+                                .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 3.5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .fill(isSelected ? palette.activeTabBackground : Color.clear)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .strokeBorder(isSelected ? palette.borderSubtle : Color.clear, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(fps) frames per second")
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
+                    Text("fps")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(palette.textTertiary)
+                        .padding(.leading, 3)
+                        .padding(.trailing, 4)
+                        .accessibilityHidden(true)
                 }
+                .padding(2)
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
+                .accessibilityElement(children: .contain)
                 .accessibilityLabel("Export frame rate")
                 .accessibilityValue("\(settings.takeExportFrameRate) frames per second")
                 .help("Timecode frame rate for FCPXML, DaVinci EDL, and Premiere CSV exports")
@@ -613,89 +635,82 @@ struct TakesHistoryView: View {
 
             Spacer(minLength: 4)
 
-            Menu {
-                ForEach(TakeExportFormat.transcriptFormats) { format in
-                    Button(format.label) {
+            if presentationStyle == .embedded {
+                StudioPopoverDropdownPill(
+                    title: "JSON",
+                    icon: "doc.text",
+                    options: TakeExportFormat.transcriptFormats.map { format in
+                        StudioPopoverActionOption(id: format.rawValue, title: format.label)
+                    },
+                    palette: palette
+                ) { selectedRaw in
+                    if let format = TakeExportFormat.transcriptFormats.first(where: { $0.rawValue == selectedRaw }) {
                         if let record = store.loadRecord(for: entry.id) {
-                            onRequestExport(
-                                record,
-                                format,
-                                settings.takeExportFrameRate,
-                                exportBaseTitle,
-                                takeNumber
-                            )
+                            onRequestExport(record, format, settings.takeExportFrameRate, exportBaseTitle, takeNumber)
                         } else {
                             store.refreshSidecarAvailability()
                         }
                     }
                 }
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "doc.text")
-                        .font(.system(size: 8.5, weight: .semibold))
-                    Text("JSON")
-                        .font(.system(size: 9.5, weight: .semibold))
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 7.5, weight: .bold))
-                }
-                .foregroundStyle(palette.textPrimary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3.5)
-                .contentShape(Rectangle())
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
-            )
-            .accessibilityLabel("Export Take \(takeNumber) Transcript JSON")
-            .accessibilityHint("Choose Clean Pass JSON, Full Take JSON, or Premiere Pro Static Transcript JSON")
-            .help("Export exact-spelling word-aligned transcript (.json)")
+                .accessibilityLabel("Export Take \(takeNumber) Transcript JSON")
+                .accessibilityHint("Choose Clean Pass JSON, Full Take JSON, or Premiere Pro Static Transcript JSON")
+                .help("Export exact-spelling word-aligned transcript (.json)")
 
-            Menu {
-                ForEach(TakeExportFormat.roughCutFormats) { format in
-                    Button(format.label) {
+                StudioPopoverDropdownPill(
+                    title: "Rough Cut",
+                    icon: "scissors",
+                    accentText: true,
+                    options: TakeExportFormat.roughCutFormats.map { format in
+                        StudioPopoverActionOption(id: format.rawValue, title: format.label)
+                    },
+                    palette: palette
+                ) { selectedRaw in
+                    if let format = TakeExportFormat.roughCutFormats.first(where: { $0.rawValue == selectedRaw }) {
                         if let record = store.loadRecord(for: entry.id) {
-                            onRequestExport(
-                                record,
-                                format,
-                                settings.takeExportFrameRate,
-                                exportBaseTitle,
-                                takeNumber
-                            )
+                            onRequestExport(record, format, settings.takeExportFrameRate, exportBaseTitle, takeNumber)
                         } else {
                             store.refreshSidecarAvailability()
                         }
                     }
                 }
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "scissors")
-                        .font(.system(size: 8.5, weight: .semibold))
-                    Text("Rough Cut")
-                        .font(.system(size: 9.5, weight: .semibold))
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 7.5, weight: .bold))
+                .accessibilityLabel("Export Take \(takeNumber) Rough Cut")
+                .accessibilityHint("Choose Final Cut Pro XML, Final Cut Pro XML with disabled retakes, or CMX 3600 EDL")
+                .help("Export pre-cut Rough Cut timeline (.fcpxml or .edl) at \(settings.takeExportFrameRate) fps")
+            } else {
+                Menu("JSON") {
+                    ForEach(TakeExportFormat.transcriptFormats) { format in
+                        Button(format.label) {
+                            if let record = store.loadRecord(for: entry.id) {
+                                onRequestExport(record, format, settings.takeExportFrameRate, exportBaseTitle, takeNumber)
+                            } else {
+                                store.refreshSidecarAvailability()
+                            }
+                        }
+                    }
                 }
-                .foregroundStyle(palette.accentText)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3.5)
-                .contentShape(Rectangle())
+                .controlSize(.small)
+                .fixedSize()
+                .accessibilityLabel("Export Take \(takeNumber) Transcript JSON")
+                .accessibilityHint("Choose Clean Pass JSON, Full Take JSON, or Premiere Pro Static Transcript JSON")
+                .help("Export exact-spelling word-aligned transcript (.json)")
+
+                Menu("Rough Cut") {
+                    ForEach(TakeExportFormat.roughCutFormats) { format in
+                        Button(format.label) {
+                            if let record = store.loadRecord(for: entry.id) {
+                                onRequestExport(record, format, settings.takeExportFrameRate, exportBaseTitle, takeNumber)
+                            } else {
+                                store.refreshSidecarAvailability()
+                            }
+                        }
+                    }
+                }
+                .controlSize(.small)
+                .fixedSize()
+                .accessibilityLabel("Export Take \(takeNumber) Rough Cut")
+                .accessibilityHint("Choose Final Cut Pro XML, Final Cut Pro XML with disabled retakes, or CMX 3600 EDL")
+                .help("Export pre-cut Rough Cut timeline (.fcpxml or .edl) at \(settings.takeExportFrameRate) fps")
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
-            )
-            .accessibilityLabel("Export Take \(takeNumber) Rough Cut")
-            .accessibilityHint("Choose Final Cut Pro XML, Final Cut Pro XML with disabled retakes, or CMX 3600 EDL")
-            .help("Export pre-cut Rough Cut timeline (.fcpxml or .edl) at \(settings.takeExportFrameRate) fps")
         }
         .padding(.top, 2)
         .task(id: hydrationTaskID) {
