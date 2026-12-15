@@ -801,12 +801,26 @@ def run_web_browser_e2e_and_vitals(
                 except Exception as exc:
                     errors.append(f"Journey A (hero showcase) failed: {exc}")
 
-                # Journey B: Global ThemeToggle + persistence across full reload
+                # Journey B: Theme preference persistence across full SSR + hydration reload
+                # Public SiteHeader removed ThemeToggle in PR #167 (now inside authenticated StudioSidebar),
+                # so click the radio when present on `/` and otherwise exercise the pre-paint dante-theme
+                # localStorage bootstrap script across full reloads for both dark and light themes.
                 try:
-                    page.get_by_role("radio", name="Dark").first.click()
-                    page.wait_for_function("() => document.documentElement.dataset.theme === 'dark'", timeout=5000)
-                    page.reload(wait_until="load", timeout=15000)
-                    page.wait_for_function("() => document.documentElement.dataset.theme === 'dark'", timeout=5000)
+                    dark_radio = page.get_by_role("radio", name="Dark").first
+                    if dark_radio.count() > 0 and dark_radio.is_visible():
+                        dark_radio.click()
+                        page.wait_for_function("() => document.documentElement.dataset.theme === 'dark'", timeout=5000)
+                        page.reload(wait_until="load", timeout=15000)
+                        page.wait_for_function("() => document.documentElement.dataset.theme === 'dark'", timeout=5000)
+                    else:
+                        page.evaluate("() => window.localStorage.setItem('dante-theme', 'dark')")
+                        page.reload(wait_until="load", timeout=15000)
+                        page.wait_for_function("() => document.documentElement.dataset.theme === 'dark'", timeout=5000)
+                        page.evaluate("() => window.localStorage.setItem('dante-theme', 'light')")
+                        page.reload(wait_until="load", timeout=15000)
+                        page.wait_for_function("() => document.documentElement.dataset.theme === 'light'", timeout=5000)
+                        page.evaluate("() => window.localStorage.removeItem('dante-theme')")
+                        page.reload(wait_until="load", timeout=15000)
                     journeys_passed.append("theme_toggle_and_reload_persistence")
                 except Exception as exc:
                     errors.append(f"Journey B (theme persistence) failed: {exc}")
