@@ -65,8 +65,6 @@ jobs:
           set +e
           npx --yes \
             -p semantic-release@24.2.3 \
-            -p @semantic-release/changelog@6.0.3 \
-            -p @semantic-release/git@10.0.1 \
             semantic-release --dry-run --no-ci > "$DRY_LOG" 2> "$DRY_ERR"
           DRY_STATUS=$?
           set -e
@@ -408,7 +406,6 @@ jobs:
             exit 1
           fi
 
-          RELEASE_ANCHOR="v${NEXT_VERSION//./-}"
           RELEASE_NOTES_FILE="$RUNNER_TEMP/planned-release-notes/release-notes.md"
           GEN_ARGS=(
             generate
@@ -419,7 +416,7 @@ jobs:
             --ed-signature "$ED_SIG"
             --min-macos "15.0"
             --hardware-requirements "arm64"
-            --release-notes-url "https://creators.usedante.app/changelog#${RELEASE_ANCHOR}"
+            --release-notes-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/v${NEXT_VERSION}"
             --output "release-artifacts/appcast.xml"
           )
           if [ -s "$RELEASE_NOTES_FILE" ]; then
@@ -617,6 +614,4 @@ jobs:
         run: |
           npx --yes \
             -p semantic-release@24.2.3 \
-            -p @semantic-release/changelog@6.0.3 \
-            -p @semantic-release/git@10.0.1 \
             semantic-release

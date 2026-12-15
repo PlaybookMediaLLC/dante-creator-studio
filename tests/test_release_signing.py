@@ -494,6 +494,57 @@ class EntitlementAndManifestTests(unittest.TestCase):
         self.assertIn("Dante-for-Creators-macOS-arm64.dmg", workflow)
         self.assertIn('--hardware-requirements "arm64"', workflow)
 
+    def test_semantic_release_does_not_push_commits_to_protected_master(self) -> None:
+        config_path = ROOT / ".releaserc.json"
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        plugins = config.get("plugins", [])
+        plugin_names = [
+            entry[0] if isinstance(entry, list) else entry
+            for entry in plugins
+        ]
+
+        # Protected `master` rejects direct pushes via GITHUB_TOKEN (GH006).
+        # Semantic release must publish tags and GitHub Releases without
+        # `@semantic-release/git` or `@semantic-release/changelog`.
+        self.assertNotIn("@semantic-release/git", plugin_names)
+        self.assertNotIn("@semantic-release/changelog", plugin_names)
+        self.assertIn("@semantic-release/commit-analyzer", plugin_names)
+        self.assertIn("@semantic-release/release-notes-generator", plugin_names)
+        self.assertIn("@semantic-release/github", plugin_names)
+
+        github_plugin = next(
+            entry[1]
+            for entry in plugins
+            if isinstance(entry, list) and entry[0] == "@semantic-release/github"
+        )
+        asset_paths = [asset["path"] for asset in github_plugin.get("assets", [])]
+        self.assertIn("release-artifacts/Dante-for-Creators-macOS-arm64.dmg", asset_paths)
+        self.assertIn("release-artifacts/Dante-for-Creators-macOS-arm64.app.zip", asset_paths)
+        self.assertIn("release-artifacts/appcast*.xml", asset_paths)
+        self.assertIn("release-artifacts/Dante-for-Creators-macOS-AppStore.xcarchive.zip", asset_paths)
+
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertNotIn("@semantic-release/git", workflow)
+        self.assertNotIn("@semantic-release/changelog", workflow)
+        # Because CHANGELOG.md is not pushed to protected `master`, Sparkle's
+        # external release notes link must point at the live GitHub Release tag.
+        self.assertIn(
+            '--release-notes-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/v${NEXT_VERSION}"',
+            workflow,
+        )
+        self.assertNotIn("https://creators.usedante.app/changelog#${RELEASE_ANCHOR}", workflow)
+
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            import generate_appcast  # type: ignore[import-not-found]
+        finally:
+            sys.path.pop(0)
+        self.assertTrue(
+            generate_appcast.is_allowed_release_notes_url(
+                "https://github.com/PlaybookMediaLLC/dante-creator-studio/releases/tag/v1.21.0"
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
