@@ -1,1364 +1,565 @@
-import { createFileRoute } from '@tanstack/react-router'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { appUi, useStudioAppContext } from '../components/studioAppContext'
+import { createFileRoute, Link } from '@tanstack/react-router'
+import { type ChangeEvent, type ComponentType, createElement as E, type FormEvent, Fragment, type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import { Avatar, AvatarFallback, Badge, Button, Input, Label, NativeSelect, Textarea } from '@/components/ui'
+import {
+  arr, asObj, bool, ConfirmDialog, CopyButton, Disclosure, DownloadIcon, EmptyState,
+  formatUtcShort, getContrastRatio, getJson, type JsonObj, KeyIcon, NoticeBanner, num,
+  OrgIcon, PageHeader, PlusIcon, postJson, SearchIcon, SectionBlock, SectionRow,
+  SegmentedMeter, SettingsGroup, SkeletonRows, StatusPill, type StatusPillTone,
+  SurfaceCard, str, TabBar, TrashIcon, UsersIcon,
+} from '../components/app'
+import { useStudioAppContext } from '../components/studioAppContext'
+import { getOrgPageData } from '../server/appSession'
 
-type OrgRole = 'owner' | 'admin' | 'creator' | 'editor'
+type Role = 'owner' | 'admin' | 'creator' | 'editor'
+type Tab = 'members' | 'sso' | 'api-keys' | 'brand-kits' | 'audit'
+type Cat = 'all' | 'members' | 'sso' | 'api-keys' | 'scripts' | 'security'
+type Exp = '30d' | '90d' | '1y' | 'never'
+type Pair = [string, string]
+type Team = { id: string; name: string; count?: number }
+type Member = { id: string; uid: string; email: string; name: string; role: Role; team: string; at?: string }
+type Sso = { id: string; pid: string; domain: string; proto: 'saml' | 'oidc'; ok: boolean; tok?: string }
+type Key = { id: string; name: string; prefix: string; scopes: string[]; at: string; used?: string; exp?: string }
+type Pron = { id: string; term: string; ph: string }
+type Kit = { id: string; name: string; hex: string; wpm: number; prons: Pair[] }
+type Audit = { id: string; ts: string; actor: string; aRaw: string; act: string; tgt: string; tRaw: string; st: string; ip?: string; req?: string; meta?: string }
+type Dlg = { t: string; d: string; l: string; run: () => Promise<void> }
+type OrgData = { members: Member[]; teams: Team[]; sso: Sso[]; keys: Key[]; kits: Kit[]; audit: Audit[] }
 
-interface OrgTeam {
-  id: string
-  name: string
+const EMPTY: OrgData = { members: [], teams: [], sso: [], keys: [], kits: [], audit: [] }
+const INIT_F = {
+  q: '', invEmail: '', invRole: 'creator' as Role, invTeam: '', team: '',
+  domain: '', proto: 'saml' as 'saml' | 'oidc', issuer: '', entry: '',
+  meta: '', cid: '', sec: '', key: '', exp: '90d' as Exp,
+  kit: '', hex: '#3b5bdb', wpm: 145, aq: '',
 }
+type FS = typeof INIT_F
+type StrKey = { [K in keyof FS]: FS[K] extends string ? K : never }[keyof FS]
+type Ev = ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>
 
-interface OrgMember {
-  id: string
-  userId: string
-  email: string
-  name: string
-  role: OrgRole
-  team?: string
-}
-
-interface SsoProviderItem {
-  id: string
-  providerId: string
-  domain: string
-  protocol: 'saml' | 'oidc'
-  issuer: string
-  verified: boolean
-}
-
-interface ApiKeyItem {
-  id: string
-  name: string
-  prefix: string
-  scopes: string[]
-  createdAt: string
-}
-
-interface PronunciationRule {
-  term: string
-  phonetic: string
-}
-
-interface BrandKitItem {
-  id: string
-  name: string
-  primaryHex: string
-  accentHex: string
-  targetWpm: number
-  voiceNotes: string
-  pronunciations: PronunciationRule[]
-}
-
-function parseVoiceNotesMetadata(voiceNotes: string): {
-  targetWpm: number | null
-  pronunciations: PronunciationRule[]
-} {
-  let targetWpm: number | null = null
-  const pronunciations: PronunciationRule[] = []
-  for (const segment of voiceNotes.split('|')) {
-    const trimmed = segment.trim()
-    if (!trimmed) continue
-    const wpmMatch = /^target_wpm:(\d{2,3})$/i.exec(trimmed)
-    if (wpmMatch?.[1]) {
-      const parsed = Number(wpmMatch[1])
-      if (Number.isFinite(parsed) && parsed >= 80 && parsed <= 240) {
-        targetWpm = parsed
-      }
-      continue
-    }
-    const pronMatch = /^pronunciation:([^=]+)=(.+)$/i.exec(trimmed)
-    if (pronMatch?.[1] && pronMatch[2]) {
-      const term = pronMatch[1].trim()
-      const phonetic = pronMatch[2].trim()
-      if (term && phonetic) {
-        pronunciations.push({ term, phonetic })
-      }
-    }
-  }
-  return { targetWpm, pronunciations }
-}
-
-interface AuditLogEntry {
-  id: string
-  timestamp: string
-  actor: string
-  action: string
-  target: string
-  status: string
-}
-
-function asObj(value: unknown): Record<string, unknown> | null {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null
-}
-
-function postJson(url: string, body: Record<string, unknown>) {
-  return fetch(url, {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-}
-
-function getJson(url: string, signal?: AbortSignal) {
-  return fetch(url, { credentials: 'include', cache: 'no-store', signal })
-    .then((r) => (r.ok ? r.json() : null))
-    .catch(() => null)
-}
-
-function extractApiKeyScopes(record: Record<string, unknown>): string[] {
-  if (Array.isArray(record.scopes)) {
-    return record.scopes
-      .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-      .map((s) => s.trim())
-  }
-  let permsObj = asObj(record.permissions)
-  if (!permsObj && typeof record.permissions === 'string' && record.permissions.trim().startsWith('{')) {
-    try {
-      permsObj = asObj(JSON.parse(record.permissions))
-    } catch {
-      permsObj = null
-    }
-  }
-  if (!permsObj) return []
-  const scopes: string[] = []
-  for (const [resource, actions] of Object.entries(permsObj)) {
-    const cleanResource = resource.trim()
-    if (!cleanResource || !Array.isArray(actions)) continue
-    for (const action of actions) {
-      if (typeof action !== 'string' || !action.trim()) continue
-      const scope = `${cleanResource}:${action.trim()}`
-      if (!scopes.includes(scope)) scopes.push(scope)
-    }
-  }
-  return scopes
-}
-
-const MAX_BRAND_KITS = 16
-const AVAILABLE_SCOPES = [
-  'scripts:read',
-  'scripts:write',
-  'director:control',
-  'handoff:export',
+const AO = '/api/auth/organization/'
+const AS = '/api/auth/'
+const MAX_KITS = 16
+const ROLES: Role[] = ['owner', 'admin', 'creator', 'editor']
+const ROLE_OPTS: Pair[] = ROLES.map((r) => [r, r])
+const EXP_OPTS: Array<[Exp, string, number | undefined]> = [
+  ['30d', '30 days', 2592000], ['90d', '90 days (Rec)', 7776000],
+  ['1y', '1 year', 31536000], ['never', 'Never — higher risk', undefined],
 ]
+const EXP_SEL: Pair[] = EXP_OPTS.map(([v, l]) => [v, l])
+const SCOPES: Pair[] = [
+  ['scripts:read', 'Read Scripts & Projects'], ['scripts:write', 'Write Scripts'],
+  ['director:control', 'Director Console cues'], ['handoff:export', 'Export captions'],
+]
+const PRESETS: Array<[string, string[]]> = [
+  ['Read Only', ['scripts:read']], ['Studio Sync', ['scripts:read', 'scripts:write']],
+  ['Director Rig', ['scripts:read', 'director:control']], ['Full', SCOPES.map((s) => s[0])],
+]
+const IDPS: Array<[string, 'saml' | 'oidc', string]> = [
+  ['Okta', 'saml', 'https://your-org.okta.com'], ['Entra ID', 'oidc', 'https://login.microsoftonline.com/tenant/v2.0'],
+  ['Google', 'saml', 'https://accounts.google.com/o/saml2?idpid='], ['Custom', 'saml', ''],
+]
+const CATS = ['all:All', 'members:Members', 'sso:SSO & SCIM', 'api-keys:API Keys', 'scripts:Scripts', 'security:NDA & Security'].map((x) => {
+  const [id, label] = x.split(':')
+  return { id: id as Cat, label: label ?? '' }
+})
+const BV = { p: 'default', s: 'secondary', d: 'destructive-outline' } as const
+
+const objs = (v: unknown, ...k: string[]) => (Array.isArray(v) ? v : arr(asObj(v), ...k)).map(asObj).filter((x): x is JsonObj => Boolean(x))
+const byId = <T,>(v: unknown, k: string[], fn: (o: JsonObj, id: string) => T) => objs(v, ...k).flatMap((o) => { const id = str(o, 'id'); return id ? [fn(o, id)] : [] })
+const initOf = (s: string) => { const p = s.trim().split(/[\s@._-]+/).filter(Boolean); return ((p[0]?.[0] ?? '') + (p[1]?.[0] ?? p[0]?.[1] ?? '')).toUpperCase() || 'ST' }
+const shortId = (raw: string, fb: string) => {
+  const s = raw.trim()
+  if (!s) return fb
+  const i = s.indexOf(':')
+  if (i > 0) return `${s.slice(0, i)} · ${s.length - i > 13 ? `${s.slice(i + 1, i + 9)}…` : s.slice(i + 1)}`
+  return !s.includes('@') && !s.includes(' ') && s.length > 20 ? `${s.slice(0, 8)}…${s.slice(-4)}` : s
+}
+const catOf = (a: string): Cat => /sso|scim|domain/i.test(a) ? 'sso' : /key|token/i.test(a) ? 'api-keys' : /script|review|handoff|brand/i.test(a) ? 'scripts' : /member|team|invite|role/i.test(a) ? 'members' : 'security'
+const toneOf = (a: string, s: string): StatusPillTone => /fail|deny|error/i.test(s) ? 'red' : /delete|revoke|remove/i.test(a) ? 'amber' : /verify|approve|create/i.test(a) ? 'green' : 'blue'
+
+const parseNotes = (notes: string) => {
+  let wpm: number | null = null
+  const prons: Pair[] = []
+  for (const t of notes.split('|').map((x) => x.trim())) {
+    const w = /^target_wpm:(\d{2,3})$/i.exec(t)
+    if (w?.[1]) { const n = Number(w[1]); if (n >= 80 && n <= 240) wpm = n; continue }
+    const p = /^pronunciation:([^=]+)=(.+)$/i.exec(t)
+    if (p?.[1]?.trim() && p[2]?.trim()) prons.push([p[1].trim(), p[2].trim()])
+  }
+  return { wpm, prons }
+}
+
+const getScopes = (rec: JsonObj): string[] => {
+  const d = arr(rec, 'scopes').flatMap((s) => (typeof s === 'string' && s.trim() ? [s.trim()] : []))
+  if (d.length) return d
+  let p = asObj(rec.permissions)
+  if (!p) { const r = str(rec, 'permissions'); if (r?.[0] === '{') try { p = asObj(JSON.parse(r)) } catch {} }
+  return p ? [...new Set(Object.entries(p).flatMap(([r, a]) => (r.trim() && Array.isArray(a) ? a.flatMap((x) => (typeof x === 'string' && x.trim() ? [`${r.trim()}:${x.trim()}`] : [])) : [])))] : []
+}
+
+const dl = (name: string, body: string, mime: string) => {
+  if (typeof document === 'undefined') return
+  const u = URL.createObjectURL(new Blob([body], { type: mime }))
+  const a = document.createElement('a')
+  a.href = u; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(u), 1000)
+}
+
+const onV = (fn: (v: string) => void) => (e: Ev) => fn(e.target.value)
+const dv = (c: string, ...ch: ReactNode[]) => E('div', { className: `dapp-${c}` }, ...ch)
+const fl = (...ch: ReactNode[]) => dv('flex dapp-gap-2', ...ch)
+const flw = (...ch: ReactNode[]) => dv('flex dapp-wrap dapp-gap-2', ...ch)
+const bw = (...ch: ReactNode[]) => dv('between dapp-wrap dapp-gap-2', ...ch)
+const tx = (...ch: ReactNode[]) => E('span', null, ...ch)
+const sp = (ch: ReactNode, c = 'muted', title?: string) => E('span', { className: `dapp-${c}`, title }, ch)
+const fld = (l: string, ch: ReactNode, c = '') => dv(`field${c}`, <Label>{l}</Label>, ch)
+const hd = (t: string, d: string) => E('div', null, E('h2', { className: 'dapp-section-title' }, t), E('p', { className: 'dapp-section-desc' }, d))
+const chip = (l: string, onClick: () => void) => <Button key={l} variant="outline" size="xs" onClick={onClick}>{l}</Button>
+const ti = (ph: string, value: string, on: (v: string) => void) => <Input placeholder={ph} aria-label={ph} className="flex-1 min-w-0" value={value} onChange={onV(on)} />
+const bar = (background: string) => E('div', { className: 'dapp-brand-bar', style: { background } })
+const frm = (fn: () => Promise<void> | void, c: string, ...ch: ReactNode[]) => E('form', { className: `dapp-${c}`, onSubmit: (e: FormEvent) => { e.preventDefault(); void fn() } }, ...ch)
+const btn = (l: string, on?: (() => void) | 'submit', m: 'p' | 'ps' | 'ss' | 'ds' = 'ss', dis?: boolean, ic?: ComponentType, aria?: string) => (
+  <Button type={on === 'submit' ? 'submit' : 'button'} variant={BV[m[0] as keyof typeof BV]} size={!l ? 'icon-sm' : m[1] ? 'sm' : 'default'} disabled={dis} aria-label={aria} onClick={on === 'submit' ? undefined : on}>{ic ? E(ic) : null}{l || null}</Button>
+)
+const pill = (ch: ReactNode, tone?: StatusPillTone, dot?: boolean, cl?: string) => <StatusPill tone={tone} dot={dot} className={cl}>{ch}</StatusPill>
+const mBadge = (ch: ReactNode, key?: string) => <Badge key={key} variant="secondary" className="font-mono text-[11px]">{ch}</Badge>
+const emp = (ic: ComponentType, title: string, description: string) => <EmptyState icon={E(ic)} title={title} description={description} />
+const cp = (value: string, label: string, size?: 'sm' | 'md') => <CopyButton value={value} label={label} size={size} />
+const sg = (ch: ReactNode) => <SettingsGroup>{ch}</SettingsGroup>
+const fr = (...ch: ReactNode[]) => E(Fragment, null, ...ch)
+const sb = (title: string, actions: ReactNode, desc: string | undefined, ...ch: ReactNode[]) => <SectionBlock title={title} actions={actions} description={desc}>{fr(...ch)}</SectionBlock>
+const sc = (ch: ReactNode, p?: 'none' | 'sm', tone?: 'subtle', key?: string) => <SurfaceCard key={key} padding={p} tone={tone}>{ch}</SurfaceCard>
+const sri = (key: string, label: ReactNode, desc: ReactNode, ...ch: ReactNode[]) => <SectionRow key={key} layout="inline" label={label} description={desc}>{fr(...ch)}</SectionRow>
+const srs = (key: string | undefined, label: ReactNode, ...ch: ReactNode[]) => <SectionRow key={key} layout="stacked" label={label}>{fr(...ch)}</SectionRow>
+const disc = (title: ReactNode, summary: ReactNode, ch: ReactNode, key?: string, open?: boolean, onToggle?: (v: boolean) => void) =>
+  <Disclosure key={key} title={title} summary={summary} open={open} onToggle={onToggle}>{ch}</Disclosure>
+const drop = (t: string, s: string, open: boolean, onT: (v: boolean) => void, ch: ReactNode) => sc(disc(t, s, ch, undefined, open, onT), 'none')
+const sel = (value: string, on: (x: string) => void, o: Pair[], aria: string, c = '', disabled?: boolean, required?: boolean, title?: string) => (
+  <NativeSelect aria-label={aria} className={c} value={value} disabled={disabled} required={required} title={title} onChange={onV(on)}>{o.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</NativeSelect>
+)
+const secBox = (tone: StatusPillTone, p: string, sec: string, label: string, onDone: () => void, ack?: boolean, onAck?: (v: boolean) => void) =>
+  sc(<>
+    {bw(pill(p, tone, true), cp(sec, label))}
+    {dv('code-well', sec)}
+    {bw(onAck ? E('label', { className: 'dapp-flex dapp-gap-2' }, E('input', { type: 'checkbox', checked: Boolean(ack), onChange: (e: ChangeEvent<HTMLInputElement>) => onAck(e.target.checked) }), sp('I have stored this key safely')) : sp('Copy now — shown once.'), btn('Done', onDone, 'ps', onAck ? !ack : false))}
+  </>, 'sm', 'subtle')
+
+function parseOrgBundle(
+  orgId: string | null,
+  p: { apiKeysData?: unknown; fullOrgData?: unknown; teamsData?: unknown; brandKitsData?: unknown; auditLogsData?: unknown; ssoProvidersData?: unknown },
+): { data: OrgData; seatLimit?: number } {
+  const orgObj = asObj(p.fullOrgData)
+  return {
+    seatLimit: num(orgObj, 'seatLimit'),
+    data: {
+      teams: byId(p.teamsData, ['teams'], (t, id) => ({ id, name: str(t, 'name') ?? 'Team', count: num(t, 'memberCount', 'membersCount') })),
+      sso: objs(p.ssoProvidersData, 'providers').filter((x) => !str(x, 'organizationId') || str(x, 'organizationId') === orgId).map((x, i) => ({
+        id: str(x, 'id', 'providerId') ?? `sso-${i}`, pid: str(x, 'providerId') ?? `sso-${i}`, domain: str(x, 'domain') ?? '',
+        proto: str(x, 'type') === 'oidc' || x.oidcConfig ? 'oidc' : 'saml', ok: bool(x, 'domainVerified', 'verified') ?? false,
+        tok: str(x, 'domainVerificationToken', 'verificationToken'),
+      })),
+      members: byId(orgObj?.members, [], (r, id) => {
+        const u = asObj(r.user); const raw = str(r, 'role') ?? 'creator'
+        return { id, uid: str(r, 'userId') ?? id, email: str(u, 'email') ?? str(r, 'email') ?? '', name: str(u, 'name') ?? str(r, 'name') ?? 'Member', role: ROLES.includes(raw as Role) ? (raw as Role) : 'creator', team: str(r, 'team') ?? 'Studio', at: str(r, 'createdAt', 'created_at') }
+      }),
+      keys: byId(p.apiKeysData, ['apiKeys'], (k, id) => ({
+        id, name: str(k, 'name') ?? 'API Key', prefix: str(k, 'prefix', 'start') ?? 'dante_***',
+        scopes: getScopes(k), at: str(k, 'createdAt', 'created_at') ?? '',
+        used: str(k, 'lastRequest', 'lastUsedAt', 'last_used_at'), exp: str(k, 'expiresAt', 'expires_at'),
+      })),
+      kits: byId(p.brandKitsData, ['brandKits', 'brand_kits'], (k, id) => {
+        const n = parseNotes(str(k, 'voice_notes', 'voiceNotes') ?? '')
+        const ps: Pair[] = objs(k.pronunciations).flatMap((x) => { const a = str(x, 'term'); const b = str(x, 'phonetic'); return a && b ? [[a, b]] : [] })
+        return { id, name: str(k, 'name') ?? 'Kit', hex: str(k, 'accent_color_hex', 'primary_color_hex', 'accentHex', 'accent_hex') ?? '#3b5bdb', wpm: num(k, 'targetWpm', 'target_wpm') ?? n.wpm ?? 145, prons: ps.length ? ps : n.prons }
+      }),
+      audit: objs(p.auditLogsData, 'events', 'logs', 'audit_logs').map((l, i) => {
+        const tt = str(l, 'target_type'); const ti = str(l, 'target_id')
+        const tRaw = tt && ti ? `${tt}:${ti}` : tt || ti || str(l, 'target', 'resource') || 'org'
+        const aRaw = str(l, 'actorEmail', 'actor_email', 'actor_user_id', 'actor') ?? ''
+        const mv = l.metadata ?? l.details
+        return {
+          id: str(l, 'id') ?? `audit-${i}`, ts: str(l, 'createdAt', 'created_at', 'timestamp') ?? '',
+          actor: shortId(aRaw, 'System'), aRaw: aRaw || 'system', act: str(l, 'action') ?? 'event',
+          tgt: shortId(tRaw, 'Org'), tRaw, st: str(l, 'status') ?? 'recorded',
+          ip: str(l, 'ip_hash', 'ipHash', 'ip_address', 'ipAddress'), req: str(l, 'request_id', 'requestId'),
+          meta: typeof mv === 'string' ? mv : mv && typeof mv === 'object' ? JSON.stringify(mv) : undefined,
+        }
+      }),
+    },
+  }
+}
 
 export const Route = createFileRoute('/app/org')({
-  head: () => ({
-    meta: [
-      { title: 'Organization & Enterprise SSO — Dante for Creators' },
-      { name: 'robots', content: 'noindex, nofollow' },
-    ],
-  }),
+  staleTime: 0,
+  loader: () => getOrgPageData(),
+  head: () => ({ meta: [{ title: 'Organization & Enterprise SSO — Dante for Creators' }, { name: 'robots', content: 'noindex, nofollow' }] }),
   component: OrganizationConsolePage,
 })
 
 function OrganizationConsolePage() {
+  const initial = Route.useLoaderData()
   const { activeOrg, session, refreshSession } = useStudioAppContext()
   const orgId = activeOrg?.id ?? null
+  const initBundle = initial.hydrated ? parseOrgBundle(initial.orgId, initial) : null
 
-  const [members, setMembers] = useState<OrgMember[]>([])
-  const [teams, setTeams] = useState<OrgTeam[]>([])
-  const [activeTeamId, setActiveTeamId] = useState<string | null>(
-    session?.session.activeTeamId ?? null,
+  const [tab, setTab] = useState<Tab>('members')
+  const [loading, setLoading] = useState(!initial.hydrated)
+  const [msg, setMsg] = useState<string | null>(null)
+  const [dlg, setDlg] = useState<Dlg | null>(null)
+  const [d, setD] = useState<OrgData>(() => initBundle?.data ?? EMPTY)
+  const [f, setF] = useState<FS>(INIT_F)
+  const [ui, setUi] = useState({ inv: false, team: false, key: false, ack: false, scim: null as string | null, secret: null as string | null, cat: 'all' as Cat })
+  const [teamId, setTeamId] = useState<string | null>(session?.session.activeTeamId ?? null)
+  const [assign, setAssign] = useState<Record<string, string>>({})
+  const [cap, setCap] = useState(() => initBundle?.seatLimit ?? activeOrg?.seatLimit ?? 25)
+  const [scopes, setScopes] = useState<string[]>(['scripts:read', 'director:control'])
+  const [prons, setProns] = useState<Pron[]>([{ id: 'p0', term: '', ph: '' }])
+
+  const searchRef = useRef<HTMLInputElement | null>(null)
+  const epRef = useRef(0)
+  const abRef = useRef<AbortController | null>(null)
+  const orgRef = useRef<string | null>(orgId)
+  const hydratedOrgRef = useRef<string | null | undefined>(initial.hydrated ? initial.orgId : undefined)
+
+  const up = <K extends keyof FS>(k: K, v: FS[K]) => setF((p) => ({ ...p, [k]: v }))
+  const upUi = <K extends keyof typeof ui>(k: K, v: (typeof ui)[K]) => setUi((p) => ({ ...p, [k]: v }))
+  const upD = <K extends keyof OrgData>(k: K, fn: (v: OrgData[K]) => OrgData[K]) => setD((p) => ({ ...p, [k]: fn(p[k]) }))
+  const setP = (id: string, k: 'term' | 'ph', v: string) => setProns((p) => p.map((x) => (x.id === id ? { ...x, [k]: v } : x)))
+  const fi = (k: StrKey, ph: string, o?: { c?: string; t?: string; req?: boolean; aria?: string; r?: RefObject<HTMLInputElement | null> }) => (
+    <Input ref={o?.r} type={o?.t ?? 'text'} required={o?.req} placeholder={ph} aria-label={o?.aria ?? ph} className={o?.c} value={f[k]} onChange={onV((v) => up(k, v as FS[typeof k]))} />
   )
-  const [newTeamName, setNewTeamName] = useState('')
-  const [assignTeamId, setAssignTeamId] = useState('')
-  const [assignUserId, setAssignUserId] = useState('')
-  const [seatCap, setSeatCap] = useState<number>(activeOrg?.seatLimit ?? 25)
-  const [inviteEmail, setInviteEmail] = useState('')
-  const [inviteRole, setInviteRole] = useState<OrgRole>('creator')
-  const [inviteTeamId, setInviteTeamId] = useState('')
+  const origin = typeof window !== 'undefined' ? window.location.origin : ''
+  const scimUrl = `${origin}${AS}scim/v2`
+  const spAcs = `${origin}${AS}sso/saml2/callback`
+  const spEntity = `${origin || 'https://creators.usedante.app'}${AS}sso/sp/${orgId ?? 'workspace'}`
 
-  const [ssoProviders, setSsoProviders] = useState<SsoProviderItem[]>([])
-  const [ssoDomain, setSsoDomain] = useState('')
-  const [ssoProtocol, setSsoProtocol] = useState<'saml' | 'oidc'>('saml')
-  const [ssoIssuer, setSsoIssuer] = useState('')
-  const [ssoEntryPoint, setSsoEntryPoint] = useState('')
-  const [ssoMetadataUrl, setSsoMetadataUrl] = useState('')
-  const [ssoClientId, setSsoClientId] = useState('')
-  const [ssoClientSecret, setSsoClientSecret] = useState('')
-
-  const [scimToken, setScimToken] = useState<string | null>(null)
-  const scimEndpoint =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/api/auth/scim/v2`
-      : '/api/auth/scim/v2'
-
-  const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([])
-  const [keyName, setKeyName] = useState('')
-  const [selectedScopes, setSelectedScopes] = useState<string[]>([
-    'scripts:read',
-    'director:control',
-  ])
-  const [createdKeySecret, setCreatedKeySecret] = useState<string | null>(null)
-
-  const [brandKits, setBrandKits] = useState<BrandKitItem[]>([])
-  const [kitName, setKitName] = useState('')
-  const [kitAccent, setKitAccent] = useState('#3b82f6')
-  const [kitWpm, setKitWpm] = useState(145)
-  const [pronTerm, setPronTerm] = useState('')
-  const [pronPhonetic, setPronPhonetic] = useState('')
-
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([])
-  const [auditFilter, setAuditFilter] = useState('')
-  const [statusMsg, setStatusMsg] = useState<string | null>(null)
-
-  const loadEpochRef = useRef(0)
-  const loadAbortRef = useRef<AbortController | null>(null)
-  const lastOrgIdRef = useRef<string | null>(orgId)
+  useEffect(() => setTeamId(session?.session.activeTeamId ?? null), [session?.session.activeTeamId])
 
   useEffect(() => {
-    setActiveTeamId(session?.session.activeTeamId ?? null)
-  }, [session?.session.activeTeamId])
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey || tab !== 'members' || el?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el?.tagName ?? '')) return
+      e.preventDefault(); searchRef.current?.focus()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [tab])
 
   useEffect(() => {
-    if (lastOrgIdRef.current === orgId) return
-    lastOrgIdRef.current = orgId
-    setScimToken(null)
-    setCreatedKeySecret(null)
-    setSsoProviders([])
-    setMembers([])
-    setTeams([])
-    setBrandKits([])
-    setAuditLogs([])
-    setStatusMsg(null)
-    setAssignTeamId('')
-    setAssignUserId('')
-    setInviteTeamId('')
-    setSeatCap(orgId ? (activeOrg?.seatLimit ?? 25) : 25)
+    if (orgRef.current === orgId) return
+    orgRef.current = orgId
+    setLoading(true); setD(EMPTY); setMsg(null); setDlg(null); setAssign({})
+    setUi((p) => ({ ...p, scim: null, secret: null, ack: false }))
+    setF((p) => ({ ...p, invTeam: '' })); setCap(orgId ? (activeOrg?.seatLimit ?? 25) : 25)
   }, [orgId, activeOrg?.seatLimit])
 
-  const loadOrgData = useCallback(async () => {
-    const epoch = ++loadEpochRef.current
-    loadAbortRef.current?.abort()
-    const controller = new AbortController()
-    loadAbortRef.current = controller
-    const signal = controller.signal
-
-    const keyPromise = getJson('/api/auth/api-key/list', signal)
-
-    if (!orgId) {
-      setMembers([])
-      setTeams([])
-      setSsoProviders([])
-      setBrandKits([])
-      setAuditLogs([])
-      const keyRes = await keyPromise
-      if (epoch !== loadEpochRef.current || signal.aborted) return
-      const keysArr = Array.isArray(keyRes)
-        ? keyRes
-        : Array.isArray(asObj(keyRes)?.apiKeys)
-          ? (asObj(keyRes)?.apiKeys as unknown[])
-          : []
-      setApiKeys(
-        keysArr
-          .map((k) => asObj(k))
-          .filter((k): k is Record<string, unknown> => k !== null && typeof k.id === 'string')
-          .map((k) => ({
-            id: String(k.id),
-            name: typeof k.name === 'string' ? k.name : 'Automation Key',
-            prefix: typeof k.prefix === 'string' ? k.prefix : 'dante_***',
-            scopes: extractApiKeyScopes(k),
-            createdAt: typeof k.createdAt === 'string' ? k.createdAt : '',
-          })),
-      )
-      return
-    }
-
-    const encodedOrg = encodeURIComponent(orgId)
-    const [orgRes, teamsRes, keyRes, kitsRes, auditRes, ssoRes] = await Promise.all([
-      getJson(`/api/auth/organization/get-full-organization?organizationId=${encodedOrg}`, signal),
-      getJson(`/api/auth/organization/list-teams?organizationId=${encodedOrg}`, signal),
-      keyPromise,
-      getJson(`/api/v1/orgs/${encodedOrg}/brand-kits`, signal),
-      getJson(`/api/v1/orgs/${encodedOrg}/audit-logs`, signal),
-      getJson('/api/auth/sso/providers', signal),
+  const load = useCallback(async () => {
+    const ep = ++epRef.current
+    abRef.current?.abort()
+    const ctrl = new AbortController()
+    abRef.current = ctrl
+    const g = (u: string) => getJson(u, { signal: ctrl.signal })
+    const enc = orgId ? encodeURIComponent(orgId) : ''
+    const [kr, or, tr, br, ar, sr] = await Promise.all([
+      g(`${AS}api-key/list`),
+      ...(orgId ? [
+        g(`${AO}get-full-organization?organizationId=${enc}`),
+        g(`${AO}list-teams?organizationId=${enc}`),
+        g(`/api/v1/orgs/${enc}/brand-kits`),
+        g(`/api/v1/orgs/${enc}/audit-logs`),
+        g(`${AS}sso/providers`),
+      ] : []),
     ])
-
-    if (epoch !== loadEpochRef.current || signal.aborted) return
-
-    const teamsRaw = Array.isArray(teamsRes)
-      ? teamsRes
-      : Array.isArray(asObj(teamsRes)?.teams)
-        ? (asObj(teamsRes)?.teams as unknown[])
-        : []
-    setTeams(
-      teamsRaw
-        .map((t) => asObj(t))
-        .filter((t): t is Record<string, unknown> => t !== null && typeof t.id === 'string')
-        .map((t) => ({ id: String(t.id), name: typeof t.name === 'string' ? t.name : 'Team' })),
-    )
-
-    const ssoRaw = Array.isArray(ssoRes)
-      ? ssoRes
-      : Array.isArray(asObj(ssoRes)?.providers)
-        ? (asObj(ssoRes)?.providers as unknown[])
-        : []
-    setSsoProviders(
-      ssoRaw
-        .map((item) => asObj(item))
-        .filter((item): item is Record<string, unknown> => {
-          if (item === null) return false
-          if ('organizationId' in item && item.organizationId !== undefined) {
-            return item.organizationId === orgId
-          }
-          return true
-        })
-        .map((item, idx) => ({
-          id:
-            typeof item.id === 'string'
-              ? item.id
-              : typeof item.providerId === 'string'
-                ? item.providerId
-                : `sso-${idx}`,
-          providerId:
-            typeof item.providerId === 'string' ? item.providerId : `sso-${idx}`,
-          domain: typeof item.domain === 'string' ? item.domain : '',
-          protocol: item.type === 'oidc' || Boolean(item.oidcConfig) ? 'oidc' : 'saml',
-          issuer: typeof item.issuer === 'string' ? item.issuer : '',
-          verified: Boolean(item.domainVerified ?? item.verified ?? false),
-        })),
-    )
-
-    const orgObj = asObj(orgRes)
-    if (orgObj && Array.isArray(orgObj.members)) {
-      const parsedMembers: OrgMember[] = []
-      for (const item of orgObj.members) {
-        const rec = asObj(item)
-        if (!rec || typeof rec.id !== 'string') continue
-        const userObj = asObj(rec.user)
-        const rawRole = String(rec.role ?? 'creator')
-        const role: OrgRole =
-          rawRole === 'owner' ||
-          rawRole === 'admin' ||
-          rawRole === 'creator' ||
-          rawRole === 'editor'
-            ? rawRole
-            : 'creator'
-        parsedMembers.push({
-          id: rec.id,
-          userId: typeof rec.userId === 'string' ? rec.userId : rec.id,
-          email:
-            typeof userObj?.email === 'string'
-              ? userObj.email
-              : typeof rec.email === 'string'
-                ? rec.email
-                : '',
-          name:
-            typeof userObj?.name === 'string'
-              ? userObj.name
-              : typeof rec.name === 'string'
-                ? rec.name
-                : 'Member',
-          role,
-          team: typeof rec.team === 'string' ? rec.team : 'Studio',
-        })
-      }
-      setMembers(parsedMembers)
-      if (typeof orgObj.seatLimit === 'number') setSeatCap(orgObj.seatLimit)
-    } else {
-      setMembers([])
-    }
-
-    const keysArr = Array.isArray(keyRes)
-      ? keyRes
-      : Array.isArray(asObj(keyRes)?.apiKeys)
-        ? (asObj(keyRes)?.apiKeys as unknown[])
-        : []
-    setApiKeys(
-      keysArr
-        .map((k) => asObj(k))
-        .filter((k): k is Record<string, unknown> => k !== null && typeof k.id === 'string')
-        .map((k) => ({
-          id: String(k.id),
-          name: typeof k.name === 'string' ? k.name : 'Automation Key',
-          prefix: typeof k.prefix === 'string' ? k.prefix : 'dante_***',
-          scopes: extractApiKeyScopes(k),
-          createdAt: typeof k.createdAt === 'string' ? k.createdAt : '',
-        })),
-    )
-
-    const kitsObj = asObj(kitsRes)
-    const kitsArr = Array.isArray(kitsObj?.brandKits)
-      ? kitsObj.brandKits
-      : Array.isArray(kitsObj?.brand_kits)
-        ? kitsObj.brand_kits
-        : Array.isArray(kitsRes)
-          ? kitsRes
-          : []
-    setBrandKits(
-      kitsArr
-        .map((k) => asObj(k))
-        .filter((k): k is Record<string, unknown> => k !== null && typeof k.id === 'string')
-        .map((k) => {
-          const voiceNotes =
-            typeof k.voice_notes === 'string'
-              ? k.voice_notes
-              : typeof k.voiceNotes === 'string'
-                ? k.voiceNotes
-                : ''
-          const parsedNotes = parseVoiceNotesMetadata(voiceNotes)
-          const primaryHex =
-            typeof k.primary_color_hex === 'string' && k.primary_color_hex
-              ? k.primary_color_hex
-              : typeof k.accent_color_hex === 'string' && k.accent_color_hex
-                ? k.accent_color_hex
-                : typeof k.accentHex === 'string'
-                  ? k.accentHex
-                  : String(k.accent_hex ?? '#3b82f6')
-          const accentHex =
-            typeof k.accent_color_hex === 'string' && k.accent_color_hex
-              ? k.accent_color_hex
-              : primaryHex
-          const explicitPronunciations = Array.isArray(k.pronunciations)
-            ? k.pronunciations
-                .map((p) => asObj(p))
-                .filter((p): p is Record<string, unknown> => p !== null)
-                .map((p) => ({
-                  term: String(p.term ?? ''),
-                  phonetic: String(p.phonetic ?? ''),
-                }))
-                .filter((p) => p.term && p.phonetic)
-            : []
-          const rawWpm =
-            typeof k.targetWpm === 'number'
-              ? k.targetWpm
-              : typeof k.target_wpm === 'number'
-                ? k.target_wpm
-                : parsedNotes.targetWpm
-          return {
-            id: String(k.id),
-            name: typeof k.name === 'string' ? k.name : 'Channel Kit',
-            primaryHex,
-            accentHex,
-            targetWpm: rawWpm ?? 145,
-            voiceNotes,
-            pronunciations:
-              explicitPronunciations.length > 0
-                ? explicitPronunciations
-                : parsedNotes.pronunciations,
-          }
-        }),
-    )
-
-    const auditObj = asObj(auditRes)
-    const logsArr = Array.isArray(auditObj?.events)
-      ? auditObj.events
-      : Array.isArray(auditObj?.logs)
-        ? auditObj.logs
-        : Array.isArray(auditObj?.audit_logs)
-          ? auditObj.audit_logs
-          : Array.isArray(auditRes)
-            ? auditRes
-            : []
-    setAuditLogs(
-      logsArr
-        .map((l) => asObj(l))
-        .filter((l): l is Record<string, unknown> => l !== null)
-        .map((l, idx) => {
-          const targetType = typeof l.target_type === 'string' ? l.target_type.trim() : ''
-          const targetId = typeof l.target_id === 'string' ? l.target_id.trim() : ''
-          const compositeTarget =
-            targetType && targetId
-              ? `${targetType}:${targetId}`
-              : targetType || targetId || null
-          return {
-            id: typeof l.id === 'string' ? l.id : `audit-${idx}`,
-            timestamp: String(l.createdAt ?? l.created_at ?? l.timestamp ?? ''),
-            actor: String(
-              l.actorEmail ?? l.actor_email ?? l.actor_user_id ?? l.actor ?? 'system',
-            ),
-            action: String(l.action ?? 'event'),
-            target: String(compositeTarget ?? l.target ?? l.resource ?? 'org'),
-            status: String(l.status ?? 'recorded'),
-          }
-        }),
-    )
+    if (ep !== epRef.current || ctrl.signal.aborted) return
+    const parsed = parseOrgBundle(orgId, {
+      apiKeysData: kr?.data, fullOrgData: or?.data, teamsData: tr?.data,
+      brandKitsData: br?.data, auditLogsData: ar?.data, ssoProvidersData: sr?.data,
+    })
+    if (parsed.seatLimit !== undefined) setCap(parsed.seatLimit)
+    setD(parsed.data)
+    setLoading(false)
   }, [orgId])
 
   useEffect(() => {
-    void loadOrgData()
-    return () => {
-      loadEpochRef.current += 1
-      loadAbortRef.current?.abort()
-    }
-  }, [loadOrgData])
+    if (hydratedOrgRef.current !== undefined && hydratedOrgRef.current === orgId) return
+    hydratedOrgRef.current = undefined
+    void load()
+    return () => { epRef.current += 1; abRef.current?.abort() }
+  }, [load, orgId])
 
-  const handleInviteMember = async (event: React.FormEvent) => {
-    event.preventDefault()
-    if (!orgId) {
-      setStatusMsg('Select or create an organization first.')
-      return
-    }
-    setStatusMsg(null)
-    try {
-      const res = await postJson('/api/auth/organization/invite-member', {
-        organizationId: orgId,
-        email: inviteEmail.trim(),
-        role: inviteRole,
-        teamId: inviteTeamId || undefined,
-      })
-      if (res.ok) {
-        setStatusMsg(`Invitation sent to ${inviteEmail.trim()} as ${inviteRole}.`)
-        setInviteEmail('')
-        await loadOrgData()
-      } else {
-        setStatusMsg('Could not invite member.')
-      }
-    } catch {
-      setStatusMsg('Network error inviting member.')
-    }
+  const needOrg = () => { if (orgId) return false; setMsg('Select an organization first.'); return true }
+  const post = async (url: string, body: Record<string, unknown>, ok: string, err: string, cb?: (data: unknown) => Promise<void> | void) => {
+    const ep = epRef.current; setMsg(null)
+    const r = await postJson(url, body, { fallbackError: err })
+    if (epRef.current !== ep) return
+    if (r.ok) { setMsg(ok); await cb?.(r.data) } else setMsg(r.error ?? err)
+  }
+  const ask = (t: string, desc: string, l: string, url: string, body: Record<string, unknown>, err: string, cb: () => Promise<void> | void) => {
+    const ep = epRef.current
+    setDlg({ t, d: desc, l, run: async () => { const r = await postJson(url, body, { fallbackError: err }); if (epRef.current !== ep) return; if (!r.ok) throw new Error(r.error ?? err); setDlg(null); await cb() } })
   }
 
-  const handleCreateTeam = async (event: React.FormEvent) => {
-    event.preventDefault()
-    if (!orgId || !newTeamName.trim()) return
-    setStatusMsg(null)
-    try {
-      const res = await postJson('/api/auth/organization/create-team', {
-        name: newTeamName.trim(),
-        organizationId: orgId,
-      })
-      if (res.ok) {
-        setNewTeamName('')
-        setStatusMsg('Team created.')
-        await loadOrgData()
-      } else {
-        setStatusMsg('Could not create team.')
-      }
-    } catch {
-      setStatusMsg('Network error creating team.')
-    }
+  const registerSso = async () => {
+    if (needOrg() || !orgId) return
+    if (f.proto === 'oidc' && !f.cid.trim()) return setMsg('OIDC Client ID required.')
+    const ep = epRef.current
+    const domain = f.domain.trim().toLowerCase(); const issuer = f.issuer.trim()
+    const pid = `${f.proto}-${domain.replace(/[^a-z0-9]/g, '-')}`; const meta = f.meta.trim()
+    const pem = meta.includes('BEGIN CERTIFICATE')
+    await post(`${AS}sso/register`, {
+      organizationId: orgId, providerId: pid, domain, issuer,
+      samlConfig: f.proto === 'saml' ? { entryPoint: f.entry.trim() || issuer, ...(pem ? { cert: meta } : {}), idpMetadata: { entityID: issuer, ...(!pem && meta ? { metadata: meta } : {}) } } : undefined,
+      oidcConfig: f.proto === 'oidc' ? { clientId: f.cid.trim(), ...(f.sec.trim() ? { clientSecret: f.sec.trim() } : {}), ...(meta ? { discoveryEndpoint: meta } : {}) } : undefined,
+    }, `Registered SSO for ${domain}.`, 'SSO registration failed.', (data) => {
+      if (epRef.current !== ep) return
+      const rec = asObj(data); const ok = bool(rec, 'domainVerified', 'verified') ?? false
+      upD('sso', (p) => [...p, { id: str(rec, 'id') ?? pid, pid: str(rec, 'providerId') ?? pid, domain, proto: f.proto, ok, tok: str(rec, 'domainVerificationToken', 'verificationToken') }])
+      setF((p) => ({ ...p, domain: '', issuer: '', entry: '', meta: '', cid: '', sec: '' }))
+      if (!ok) setMsg(`Registered SSO for ${domain}. Verify DNS TXT.`)
+    })
   }
 
-  const handleSetActiveTeam = async (teamId: string) => {
-    setStatusMsg(null)
-    try {
-      const res = await postJson('/api/auth/organization/set-active-team', { teamId })
-      if (res.ok) {
-        setActiveTeamId(teamId)
-        setStatusMsg('Active team updated.')
-        await refreshSession()
-      } else {
-        setStatusMsg('Join this team before activating it.')
-      }
-    } catch {
-      setStatusMsg('Network error activating team.')
-    }
+  const createKey = async () => {
+    if (orgId && !scopes.length) return setMsg('Select at least one scope.')
+    const ep = epRef.current
+    const exp = EXP_OPTS.find((x) => x[0] === f.exp)?.[2]
+    const r = await postJson(`${AS}api-key/${orgId ? 'create-org-scoped' : 'create'}`, { name: f.key.trim(), ...(exp ? { expiresIn: exp } : {}), ...(orgId ? { organizationId: orgId, scopes } : {}) }, { fallbackError: 'Could not create key.' })
+    if (epRef.current !== ep) return
+    const rec = asObj(r.data)
+    if (!r.ok) return setMsg(str(rec, 'error') === 'FORBIDDEN' ? 'Owner or admin role required.' : (r.error ?? 'Could not create key.'))
+    const sec = str(rec, 'key')
+    if (sec) setUi((p) => ({ ...p, secret: sec, ack: false }))
+    up('key', ''); upUi('key', false); setMsg('API key created.'); await load()
   }
 
-  const handleRemoveTeam = async (teamId: string) => {
-    if (!orgId) return
-    setStatusMsg(null)
-    try {
-      const res = await postJson('/api/auth/organization/remove-team', {
-        teamId,
-        organizationId: orgId,
-      })
-      if (res.ok) {
-        if (activeTeamId === teamId) setActiveTeamId(null)
-        setStatusMsg('Team removed.')
-        await loadOrgData()
-      } else {
-        setStatusMsg('Cannot remove the last team or insufficient permissions.')
-      }
-    } catch {
-      setStatusMsg('Network error removing team.')
-    }
+  const createKit = async () => {
+    if (needOrg() || !orgId) return
+    if (d.kits.length >= MAX_KITS) return setMsg(`Limit reached (${MAX_KITS}/${MAX_KITS}).`)
+    const ep = epRef.current
+    const notes = [`target_wpm:${f.wpm}`, ...prons.filter((r) => r.term.trim() && r.ph.trim()).map((r) => `pronunciation:${r.term.trim()}=${r.ph.trim()}`)]
+    const hex = /^#[0-9a-fA-F]{6}$/.test(f.hex.trim()) ? f.hex.trim().toLowerCase() : '#3b5bdb'
+    await post(`/api/v1/orgs/${encodeURIComponent(orgId)}/brand-kits`, { name: f.kit.trim(), primary_color_hex: hex, accent_color_hex: hex, voice_notes: notes.join(' | ').slice(0, 2000) }, 'Brand Kit saved.', 'Save failed.', async () => {
+      if (epRef.current !== ep) return
+      up('kit', ''); setProns([{ id: `p${Date.now()}`, term: '', ph: '' }]); await load()
+    })
   }
 
-  const handleAddTeamMember = async (event: React.FormEvent) => {
-    event.preventDefault()
-    if (!assignTeamId || !assignUserId) return
-    setStatusMsg(null)
-    try {
-      const res = await postJson('/api/auth/organization/add-team-member', {
-        teamId: assignTeamId,
-        userId: assignUserId,
-      })
-      if (res.ok) {
-        setStatusMsg('Member added to team.')
-        await loadOrgData()
-      } else {
-        setStatusMsg('Could not add member to team.')
-      }
-    } catch {
-      setStatusMsg('Network error adding team member.')
-    }
+  const mq = f.q.trim().toLowerCase()
+  const aq = f.aq.trim().toLowerCase()
+  const owners = d.members.filter((m) => m.role === 'owner').length
+  const visMembers = mq ? d.members.filter((m) => `${m.name} ${m.email} ${m.role} ${m.team}`.toLowerCase().includes(mq)) : d.members
+  const visLogs = d.audit.filter((l) => (ui.cat === 'all' || catOf(l.act) === ui.cat) && (!aq || `${l.act} ${l.actor} ${l.aRaw} ${l.tgt}`.toLowerCase().includes(aq)))
+  const hex = /^#[0-9a-fA-F]{6}$/.test(f.hex.trim()) ? f.hex.trim() : '#3b5bdb'
+  const ratio = getContrastRatio(hex, '#0a0a0a')
+  const validProns = prons.filter((p) => p.term.trim() && p.ph.trim())
+  const hasSso = d.sso.some((p) => p.ok)
+  const exportAudit = (fmt: 'csv' | 'json') => {
+    const slug = activeOrg?.slug ?? 'organization'
+    if (fmt === 'json') return dl(`${slug}-audit-log.json`, JSON.stringify(visLogs, null, 2), 'application/json')
+    const q = (v: string) => { const s = /^[\t\r ]*[=+\-@]|^[\t\r]/.test(v) ? `'${v}` : v; return `"${s.replace(/"/g, '""')}"` }
+    dl(`${slug}-audit-log.csv`, ['timestamp,actor,action,target,status,ip_hash', ...visLogs.map((l) => [l.ts, l.aRaw, l.act, l.tRaw, l.st, l.ip ?? ''].map(q).join(','))].join('\n'), 'text/csv;charset=utf-8')
   }
 
-  const handleUpdateRole = async (memberId: string, role: OrgRole) => {
-    if (!orgId) {
-      setStatusMsg('Select an organization first.')
-      return
-    }
-    setStatusMsg(null)
-    try {
-      const res = await postJson('/api/auth/organization/update-member-role', {
-        organizationId: orgId,
-        memberId,
-        role,
-      })
-      if (res.ok) {
-        setMembers((prev) => prev.map((m) => (m.id === memberId ? { ...m, role } : m)))
-        setStatusMsg(`Updated role to ${role}.`)
-      } else {
-        setStatusMsg('Failed to update member role.')
-      }
-    } catch {
-      setStatusMsg('Network error updating role.')
-    }
-  }
+  const ssoInputs: Array<[StrKey, string, string, boolean?]> = [
+    ['domain', 'Verified domain (acme.com)', 'text', true],
+    ['issuer', 'IdP Issuer URL', 'url', true],
+    ...(f.proto === 'oidc'
+      ? ([['cid', 'OIDC Client ID', 'text', true], ['sec', 'OIDC Client Secret', 'password'], ['meta', 'OIDC Discovery URL', 'url']] as Array<[StrKey, string, string, boolean?]>)
+      : ([['entry', 'SAML Entry Point URL', 'url']] as Array<[StrKey, string, string, boolean?]>)),
+  ]
+  const readiness: Array<[string, string, StatusPillTone, string, '/app/billing' | '/app/security' | null, string?, string?]> = [
+    ['Enterprise / Studio Plan', 'SAML 2.0, OIDC & SCIM 2.0.', 'blue', 'Ready', '/app/billing', undefined, 'Billing'],
+    ['Admin 2FA', 'Recovery during SSO rollout.', session?.user.twoFactorEnabled ? 'green' : 'amber', session?.user.twoFactorEnabled ? '2FA Enabled' : 'Recommended', '/app/security', 'two-factor', 'Security'],
+    ['Domain Verification', 'Verify DNS TXT to enforce.', hasSso ? 'green' : d.sso.length ? 'amber' : 'neutral', hasSso ? 'Verified' : d.sso.length ? 'Pending DNS' : 'Not configured', null],
+  ]
 
-  const handleRegisterSso = async (event: React.FormEvent) => {
-    event.preventDefault()
-    if (!orgId) {
-      setStatusMsg('Select or create an organization first.')
-      return
-    }
-    setStatusMsg(null)
-    const domain = ssoDomain.trim().toLowerCase()
-    const issuer = ssoIssuer.trim()
-    const providerId = `${ssoProtocol}-${domain.replace(/[^a-z0-9]/g, '-')}`
-    const trimmedMeta = ssoMetadataUrl.trim()
+  return dv('stack',
+    <PageHeader
+      eyebrow="Organization & Enterprise" title={activeOrg?.name ?? 'Studio Organization'}
+      description="Seats, teams, SSO, SCIM, API keys, Brand Kits, and audit logs."
+      badge={pill(activeOrg?.role ? `${activeOrg.role} access` : 'Workspace', 'blue')}
+      actions={<SegmentedMeter value={loading ? 0 : d.members.length} max={cap} label="Seats" meta={loading ? 'Loading…' : `${d.members.length} / ${cap} seats`} ariaLabel="Seat utilization" />}
+    />,
+    msg && <NoticeBanner tone="info">{msg}</NoticeBanner>,
+    <TabBar
+      ariaLabel="Organization sections" value={tab} onChange={(id) => setTab(id as Tab)} variant="underline"
+      items={([['members', 'Members & Teams', d.members.length], ['sso', 'SSO & SCIM', d.sso.length], ['api-keys', 'API Keys', d.keys.length], ['brand-kits', 'Brand Kits', `${d.kits.length}/${MAX_KITS}`], ['audit', 'Audit Log', d.audit.length]] as const).map(([id, label, badge]) => ({ id, label, badge: loading ? '…' : badge }))}
+    />,
+    loading && <SkeletonRows rows={4} />,
 
-    if (ssoProtocol === 'oidc' && !ssoClientId.trim()) {
-      setStatusMsg('OIDC Client ID is required to register an OIDC SSO provider.')
-      return
-    }
+    !loading && tab === 'members' && dv('stack',
+      sb('Members & RBAC Roles',
+        flw(fl(E(SearchIcon), fi('q', 'Search members… (/)', { t: 'search', c: 'w-48', r: searchRef })), btn('Invite Member', () => upUi('inv', !ui.inv), 'p', false, PlusIcon)),
+        undefined,
+        drop('Invite a teammate', ui.inv ? 'Hide' : 'Email · Team · Role', ui.inv, (v) => upUi('inv', v),
+          frm(() => !needOrg() && orgId ? post(`${AO}invite-member`, { organizationId: orgId, email: f.invEmail.trim(), role: f.invRole, teamId: f.invTeam || undefined }, `Invited ${f.invEmail.trim()}.`, 'Invite failed.', async () => { up('invEmail', ''); upUi('inv', false); await load() }) : undefined, 'row',
+            fi('invEmail', 'teammate@studio.tv', { t: 'email', req: true, aria: 'Member email', c: 'flex-1 min-w-0' }),
+            sel(f.invTeam, (v) => up('invTeam', v), [['', 'Default team'], ...d.teams.map((t): Pair => [t.id, t.name])], 'Invite team', 'w-44'),
+            sel(f.invRole, (v) => up('invRole', v as Role), ROLE_OPTS, 'Member RBAC role', 'w-28'),
+            btn('Send Invite', 'submit', 'p'),
+          ),
+        ),
+        !visMembers.length ? emp(UsersIcon, f.q ? 'No matching members' : 'No members yet', 'Invite teammates to collaborate on Scripts.') : sg(visMembers.map((m) => {
+          const isYou = m.uid === session?.user.id
+          const sole = m.role === 'owner' && owners <= 1
+          return sri(m.id,
+            dv('flex dapp-gap-3', <Avatar aria-hidden="true"><AvatarFallback>{initOf(m.name || m.email)}</AvatarFallback></Avatar>, E('div', { className: 'dapp-grow', style: { minWidth: 0, overflowWrap: 'anywhere' } }, fl(tx(m.name), isYou && sp('(you)'), pill(m.team)), sp(`${m.email}${m.at ? ` · Joined ${formatUtcShort(m.at)}` : ''}`, 'mono-sm'))),
+            undefined,
+            sel(m.role, (v) => orgId && void post(`${AO}update-member-role`, { organizationId: orgId, memberId: m.id, role: v }, `Role updated to ${v}.`, 'Update failed.', () => upD('members', (p) => p.map((x) => (x.id === m.id ? { ...x, role: v as Role } : x)))), ROLE_OPTS, `Role for ${m.email}`, 'w-28', sole, false, sole ? 'At least one owner required' : undefined),
+            btn('Remove', () => orgId && ask(`Remove ${m.name}?`, `${m.email} will lose access.`, 'Remove Member', `${AO}remove-member`, { organizationId: orgId, memberIdOrEmail: m.id }, 'Remove failed.', () => { upD('members', (p) => p.filter((x) => x.id !== m.id)); setMsg(`Removed ${m.email}.`) }), 'ds', sole || isYou, TrashIcon, `Remove ${m.email}`),
+          )
+        })),
+      ),
 
-    const samlEntryPoint = ssoEntryPoint.trim() || issuer
-    const isPemCert = trimmedMeta.includes('BEGIN CERTIFICATE')
+      sb('Teams',
+        fl(pill(`${d.teams.length} / 20`, undefined, false, 'tabular'), btn('New Team', () => upUi('team', !ui.team), 'ss', !orgId, PlusIcon)),
+        undefined,
+        drop('Create a studio team', ui.team ? 'Hide' : 'Group producers & editors', ui.team, (v) => upUi('team', v),
+          frm(() => orgId && f.team.trim() ? post(`${AO}create-team`, { name: f.team.trim(), organizationId: orgId }, 'Team created.', 'Create failed.', async () => { up('team', ''); upUi('team', false); await load() }) : undefined, 'row',
+            fi('team', 'Team name (e.g. Production Crew)', { req: true, aria: 'New team name', c: 'flex-1 min-w-0' }),
+            btn('Create Team', 'submit', 'p', !orgId),
+          ),
+        ),
+        !d.teams.length ? emp(OrgIcon, 'No teams yet', 'Create a team to organize productions.') : sg(d.teams.map((t) =>
+          srs(t.id,
+            bw(fl(tx(t.name), t.count !== undefined && pill(`${t.count} seats`, undefined, false, 'tabular'), teamId === t.id && pill('Active', 'green', true)), fl(teamId !== t.id && btn('Set Active', () => void post(`${AO}set-active-team`, { teamId: t.id }, 'Active team updated.', 'Join team first.', async () => { setTeamId(t.id); await refreshSession() })), btn('Remove', () => orgId && ask(`Remove "${t.name}"?`, 'Members remain in the organization.', 'Remove Team', `${AO}remove-team`, { teamId: t.id, organizationId: orgId }, 'Cannot remove team.', async () => { if (teamId === t.id) setTeamId(null); setMsg(`Removed "${t.name}".`); await load() }), 'ds', teamId === t.id, undefined, `Remove ${t.name}`))),
+            d.members.length > 0 && disc('Assign member', 'Add seat',
+              frm(() => assign[t.id] ? post(`${AO}add-team-member`, { teamId: t.id, userId: assign[t.id] }, 'Member added.', 'Add failed.', async () => { setAssign((p) => ({ ...p, [t.id]: '' })); await load() }) : undefined, 'row',
+                sel(assign[t.id] ?? '', (v) => setAssign((p) => ({ ...p, [t.id]: v })), [['', 'Select member…'], ...d.members.map((m): Pair => [m.uid, `${m.name} (${m.email})`])], `Member to add to ${t.name}`, 'flex-1 min-w-0', false, true),
+                btn('Add to Team', 'submit'),
+              ),
+            ),
+          ),
+        )),
+      ),
+    ),
 
-    try {
-      const res = await postJson('/api/auth/sso/register', {
-        organizationId: orgId,
-        providerId,
-        domain,
-        issuer,
-        samlConfig:
-          ssoProtocol === 'saml'
-            ? {
-                entryPoint: samlEntryPoint,
-                ...(isPemCert ? { cert: trimmedMeta } : {}),
-                idpMetadata: {
-                  entityID: issuer,
-                  ...(!isPemCert && trimmedMeta ? { metadata: trimmedMeta } : {}),
-                },
-              }
-            : undefined,
-        oidcConfig:
-          ssoProtocol === 'oidc'
-            ? {
-                clientId: ssoClientId.trim(),
-                ...(ssoClientSecret.trim() ? { clientSecret: ssoClientSecret.trim() } : {}),
-                ...(trimmedMeta ? { discoveryEndpoint: trimmedMeta } : {}),
-              }
-            : undefined,
-      })
-      const payload: unknown = await res.json().catch(() => null)
-      const rec = asObj(payload)
-      if (res.ok) {
-        const verified = Boolean(rec?.domainVerified ?? rec?.verified ?? false)
-        setSsoProviders((prev) => [
-          ...prev,
-          {
-            id: typeof rec?.id === 'string' ? rec.id : providerId,
-            providerId: typeof rec?.providerId === 'string' ? rec.providerId : providerId,
-            domain,
-            protocol: ssoProtocol,
-            issuer,
-            verified,
-          },
-        ])
-        setSsoDomain('')
-        setSsoIssuer('')
-        setSsoEntryPoint('')
-        setSsoMetadataUrl('')
-        setSsoClientId('')
-        setSsoClientSecret('')
-        setStatusMsg(
-          verified
-            ? `Registered and verified ${ssoProtocol.toUpperCase()} SSO for ${domain}.`
-            : `Registered ${ssoProtocol.toUpperCase()} SSO for ${domain}. Verify DNS TXT to activate.`,
-        )
-      } else {
-        setStatusMsg(
-          typeof rec?.message === 'string' && rec.message.trim()
-            ? rec.message
-            : 'Could not register SSO provider.',
-        )
-      }
-    } catch {
-      setStatusMsg('Network error registering SSO provider.')
-    }
-  }
-
-  const handleGenerateScimToken = async () => {
-    if (!orgId) {
-      setStatusMsg('Select or create an organization first.')
-      return
-    }
-    setStatusMsg(null)
-    try {
-      const res = await postJson('/api/auth/scim/generate-token', {
-        organizationId: orgId,
-        providerId: `scim-${orgId}`,
-      })
-      const payload: unknown = await res.json().catch(() => null)
-      const rec = asObj(payload)
-      const tokenVal =
-        typeof rec?.scimToken === 'string'
-          ? rec.scimToken
-          : typeof rec?.token === 'string'
-            ? rec.token
-            : null
-      if (res.ok && tokenVal) {
-        setScimToken(tokenVal)
-        setStatusMsg('SCIM 2.0 bearer token generated (shown once).')
-      } else {
-        setStatusMsg('Could not generate SCIM 2.0 token.')
-      }
-    } catch {
-      setStatusMsg('Network error generating SCIM token.')
-    }
-  }
-
-  const toggleScope = (scope: string) => {
-    setSelectedScopes((prev) =>
-      prev.includes(scope) ? prev.filter((s) => s !== scope) : [...prev, scope],
-    )
-  }
-
-  const handleCreateApiKey = async (event: React.FormEvent) => {
-    event.preventDefault()
-    setStatusMsg(null)
-    if (orgId && selectedScopes.length === 0) {
-      setStatusMsg('Select at least one API key scope.')
-      return
-    }
-    try {
-      const res = orgId
-        ? await postJson('/api/auth/api-key/create-org-scoped', {
-            name: keyName.trim(),
-            organizationId: orgId,
-            scopes: selectedScopes,
-          })
-        : await postJson('/api/auth/api-key/create', {
-            name: keyName.trim(),
-          })
-      const payload: unknown = await res.json().catch(() => null)
-      const rec = asObj(payload)
-      if (res.ok) {
-        if (typeof rec?.key === 'string') setCreatedKeySecret(rec.key)
-        setKeyName('')
-        setStatusMsg('Scoped machine API key created.')
-        await loadOrgData()
-      } else {
-        const errCode = typeof rec?.error === 'string' ? rec.error : ''
-        setStatusMsg(
-          errCode === 'FORBIDDEN'
-            ? 'Organization owner or admin role is required to create scoped API keys.'
-            : 'Could not create scoped machine API key.',
-        )
-      }
-    } catch {
-      setStatusMsg('Network error creating API key.')
-    }
-  }
-
-  const handleRevokeApiKey = async (keyId: string) => {
-    try {
-      const res = await postJson('/api/auth/api-key/delete', { keyId })
-      if (res.ok) {
-        setApiKeys((prev) => prev.filter((k) => k.id !== keyId))
-        setStatusMsg('Machine API key revoked.')
-      } else {
-        setStatusMsg('Could not revoke API key.')
-      }
-    } catch {
-      setStatusMsg('Network error revoking API key.')
-    }
-  }
-
-  const handleCreateBrandKit = async (event: React.FormEvent) => {
-    event.preventDefault()
-    if (!orgId) {
-      setStatusMsg('Select or create an organization first.')
-      return
-    }
-    if (brandKits.length >= MAX_BRAND_KITS) {
-      setStatusMsg(`Brand Kit limit reached (${MAX_BRAND_KITS}/${MAX_BRAND_KITS}).`)
-      return
-    }
-    const noteParts: string[] = [`target_wpm:${kitWpm}`]
-    if (pronTerm.trim() && pronPhonetic.trim()) {
-      noteParts.push(`pronunciation:${pronTerm.trim()}=${pronPhonetic.trim()}`)
-    }
-    const normalizedHex = /^#[0-9a-fA-F]{6}$/.test(kitAccent.trim())
-      ? kitAccent.trim().toLowerCase()
-      : '#3b82f6'
-    try {
-      const res = await postJson(`/api/v1/orgs/${encodeURIComponent(orgId)}/brand-kits`, {
-        name: kitName.trim(),
-        primary_color_hex: normalizedHex,
-        accent_color_hex: normalizedHex,
-        voice_notes: noteParts.join(' | ').slice(0, 2000),
-      })
-      if (res.ok) {
-        setKitName('')
-        setPronTerm('')
-        setPronPhonetic('')
-        setStatusMsg('Channel Brand Kit saved.')
-        await loadOrgData()
-      } else {
-        setStatusMsg('Could not save Channel Brand Kit.')
-      }
-    } catch {
-      setStatusMsg('Network error saving Brand Kit.')
-    }
-  }
-
-  const filteredLogs = auditFilter.trim()
-    ? auditLogs.filter(
-        (log) =>
-          log.action.toLowerCase().includes(auditFilter.toLowerCase()) ||
-          log.actor.toLowerCase().includes(auditFilter.toLowerCase()),
-      )
-    : auditLogs
-
-  return (
-    <div style={appUi.stack}>
-      <header style={appUi.card}>
-        <div style={appUi.rowBetween}>
-          <div>
-            <p className="eyebrow" style={{ margin: 0 }}>
-              Organization &amp; Enterprise Management
-            </p>
-            <h1 style={{ fontSize: 'var(--text-xl)', marginTop: 4 }}>
-              {activeOrg?.name ?? 'Studio Organization'}
-            </h1>
-          </div>
-          <span className="badge tabular">
-            Seats: {members.length} / {seatCap}
-          </span>
-        </div>
-        {statusMsg && (
-          <p role="status" style={appUi.statusBanner}>
-            {statusMsg}
-          </p>
-        )}
-      </header>
-
-      <section style={appUi.card}>
-        <div style={appUi.rowBetween}>
-          <h2 style={{ fontSize: 'var(--text-lg)' }}>Members, Teams &amp; RBAC Roles</h2>
-          <span className="text-secondary" style={{ fontSize: 'var(--text-xs)' }}>
-            Roles: owner · admin · creator · editor
-          </span>
-        </div>
-
-        <form onSubmit={handleInviteMember} style={appUi.row}>
-          <input
-            type="email"
-            required
-            placeholder="teammate@studio.tv"
-            aria-label="Member email"
-            style={{ ...appUi.input, flex: 2, minWidth: 180 }}
-            value={inviteEmail}
-            onChange={(e) => setInviteEmail(e.target.value)}
-          />
-          <select
-            aria-label="Invite team"
-            style={{ ...appUi.input, flex: 1, minWidth: 130 }}
-            value={inviteTeamId}
-            onChange={(e) => setInviteTeamId(e.target.value)}
-          >
-            <option value="">Default team</option>
-            {teams.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label="Member RBAC role"
-            style={{ ...appUi.input, width: 120 }}
-            value={inviteRole}
-            onChange={(e) => setInviteRole(e.target.value as OrgRole)}
-          >
-            <option value="owner">owner</option>
-            <option value="admin">admin</option>
-            <option value="creator">creator</option>
-            <option value="editor">editor</option>
-          </select>
-          <button type="submit" className="btn btn-ink">
-            Invite Member
-          </button>
-        </form>
-
-        {members.length === 0 ? (
-          <p className="text-secondary">No organization members loaded yet.</p>
-        ) : (
-          <div style={{ display: 'grid', gap: 8 }}>
-            {members.map((member) => (
-              <div key={member.id} className="well" style={appUi.rowBetween}>
-                <div>
-                  <div className="text-medium">{member.name}</div>
-                  <div className="text-secondary mono" style={{ fontSize: 'var(--text-xs)' }}>
-                    {member.email} · {member.team ?? 'Studio'}
-                  </div>
-                </div>
-                <select
-                  aria-label={`Role for ${member.email}`}
-                  style={{ ...appUi.input, width: 120 }}
-                  value={member.role}
-                  onChange={(e) => void handleUpdateRole(member.id, e.target.value as OrgRole)}
-                >
-                  <option value="owner">owner</option>
-                  <option value="admin">admin</option>
-                  <option value="creator">creator</option>
-                  <option value="editor">editor</option>
-                </select>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      <section style={appUi.card}>
-        <div style={appUi.rowBetween}>
-          <h2 style={{ fontSize: 'var(--text-lg)' }}>Teams</h2>
-          <span className="badge tabular">{teams.length} / 20</span>
-        </div>
-        <form onSubmit={handleCreateTeam} style={appUi.row}>
-          <input
-            type="text"
-            required
-            placeholder="New team name (e.g. Production)"
-            aria-label="New team name"
-            style={{ ...appUi.input, flex: 1, minWidth: 180 }}
-            value={newTeamName}
-            onChange={(e) => setNewTeamName(e.target.value)}
-          />
-          <button type="submit" className="btn btn-ink" disabled={!orgId}>
-            Create Team
-          </button>
-        </form>
-        {teams.length === 0 ? (
-          <p className="text-secondary">No teams loaded yet.</p>
-        ) : (
-          <div style={{ display: 'grid', gap: 8 }}>
-            {teams.map((t) => (
-              <div key={t.id} className="well" style={appUi.rowBetween}>
-                <div style={appUi.row}>
-                  <strong>{t.name}</strong>
-                  {activeTeamId === t.id && <span className="badge badge-green">Active</span>}
-                </div>
-                <div style={appUi.row}>
-                  {activeTeamId !== t.id && (
-                    <button
-                      type="button"
-                      className="btn btn-xs btn-raised"
-                      onClick={() => void handleSetActiveTeam(t.id)}
-                    >
-                      Set Active
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn btn-xs btn-muted"
-                    disabled={activeTeamId === t.id}
-                    onClick={() => void handleRemoveTeam(t.id)}
-                  >
-                    Remove
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-        {teams.length > 0 && members.length > 0 && (
-          <form onSubmit={handleAddTeamMember} style={appUi.row}>
-            <select
-              aria-label="Member to add to team"
-              style={{ ...appUi.input, flex: 1 }}
-              value={assignUserId}
-              onChange={(e) => setAssignUserId(e.target.value)}
-              required
-            >
-              <option value="">Select member…</option>
-              {members.map((m) => (
-                <option key={m.userId} value={m.userId}>
-                  {m.name} ({m.email})
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="Target team"
-              style={{ ...appUi.input, flex: 1 }}
-              value={assignTeamId}
-              onChange={(e) => setAssignTeamId(e.target.value)}
-              required
-            >
-              <option value="">Select team…</option>
-              {teams.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
-            <button type="submit" className="btn btn-raised">
-              Add to Team
-            </button>
-          </form>
-        )}
-      </section>
-
-      <div className="grid grid-2">
-        <section style={appUi.card}>
-          <h2 style={{ fontSize: 'var(--text-lg)' }}>Enterprise SAML 2.0 / OIDC SSO</h2>
-          <form onSubmit={handleRegisterSso} style={{ display: 'grid', gap: 10 }}>
-            <div style={appUi.row}>
-              <input
-                type="text"
-                required
-                placeholder="Verified domain (acmemedia.com)"
-                aria-label="SSO domain"
-                style={{ ...appUi.input, flex: 1 }}
-                value={ssoDomain}
-                onChange={(e) => setSsoDomain(e.target.value)}
-              />
-              <select
-                aria-label="SSO protocol"
-                style={{ ...appUi.input, width: 108 }}
-                value={ssoProtocol}
-                onChange={(e) => setSsoProtocol(e.target.value as 'saml' | 'oidc')}
-              >
-                <option value="saml">SAML 2.0</option>
-                <option value="oidc">OIDC</option>
-              </select>
-            </div>
-            <input
-              type="url"
-              required
-              placeholder="IdP Issuer URL (https://idp.example.com)"
-              aria-label="IdP issuer URL"
-              style={appUi.input}
-              value={ssoIssuer}
-              onChange={(e) => setSsoIssuer(e.target.value)}
-            />
-            {ssoProtocol === 'oidc' ? (
-              <>
-                <input
-                  type="text"
-                  required
-                  placeholder="OIDC Client ID"
-                  aria-label="OIDC client ID"
-                  style={appUi.input}
-                  value={ssoClientId}
-                  onChange={(e) => setSsoClientId(e.target.value)}
-                />
-                <input
-                  type="password"
-                  placeholder="OIDC Client Secret (optional for PKCE / private_key_jwt)"
-                  aria-label="OIDC client secret"
-                  style={appUi.input}
-                  value={ssoClientSecret}
-                  onChange={(e) => setSsoClientSecret(e.target.value)}
-                />
-                <input
-                  type="url"
-                  placeholder="OIDC Discovery Endpoint URL (optional)"
-                  aria-label="OIDC discovery URL"
-                  style={appUi.input}
-                  value={ssoMetadataUrl}
-                  onChange={(e) => setSsoMetadataUrl(e.target.value)}
-                />
-              </>
-            ) : (
-              <>
-                <input
-                  type="url"
-                  placeholder="SAML SSO Entry Point URL (defaults to IdP Issuer URL)"
-                  aria-label="SAML entry point URL"
-                  style={appUi.input}
-                  value={ssoEntryPoint}
-                  onChange={(e) => setSsoEntryPoint(e.target.value)}
-                />
-                <textarea
-                  rows={3}
-                  placeholder="SAML IdP Metadata XML or PEM X.509 Certificate"
-                  aria-label="SAML IdP metadata XML or certificate"
-                  className="mono"
-                  style={appUi.textarea}
-                  value={ssoMetadataUrl}
-                  onChange={(e) => setSsoMetadataUrl(e.target.value)}
-                />
-              </>
-            )}
-            <button type="submit" className="btn btn-ink">
-              Register &amp; Verify SSO Provider
-            </button>
-          </form>
-          {ssoProviders.length > 0 && (
-            <ul style={{ listStyle: 'none', padding: 0, display: 'grid', gap: 6 }}>
-              {ssoProviders.map((p) => (
-                <li key={p.id} className="well" style={appUi.rowBetween}>
-                  <span>
-                    <strong>{p.domain}</strong> · {p.protocol.toUpperCase()}
-                  </span>
-                  <span className={p.verified ? 'badge badge-green' : 'badge'}>
-                    {p.verified ? 'Verified' : 'Pending DNS'}
-                  </span>
-                </li>
-              ))}
-            </ul>
+    !loading && tab === 'sso' && dv('stack',
+      sb('Enterprise Readiness Checklist', undefined, undefined,
+        sg(readiness.map(([l, desc, tone, p, to, hash, lt]) =>
+          sri(l, l, desc, pill(p, tone, tone !== 'blue'), to && <Button asChild variant="secondary" size="sm"><Link to={to} hash={hash}>{lt}</Link></Button>),
+        )),
+      ),
+      dv('grid-2',
+        sc(<>
+          {hd('Enterprise SAML 2.0 / OIDC SSO', 'Testing Mode until DNS TXT verified.')}
+          {dv('callout', ...([['ACS URL', spAcs, 'Copy ACS'], ['Entity ID', spEntity, 'Copy Entity ID']] as const).map(([l, v, c]) =>
+            E('div', { key: l, className: 'dapp-between dapp-wrap dapp-gap-2' }, tx(E('strong', null, `${l}: `), sp(v, 'mono-sm')), cp(v, c)),
+          ))}
+          {flw(...IDPS.map(([l, pr, iss]) => chip(l, () => setF((p) => ({ ...p, proto: pr, issuer: iss || p.issuer })))))}
+          <TabBar ariaLabel="SSO protocol" variant="pill" value={f.proto} onChange={(id) => up('proto', id as 'saml' | 'oidc')} items={[{ id: 'saml', label: 'SAML 2.0' }, { id: 'oidc', label: 'OIDC' }]} />
+          {frm(registerSso, 'stack-sm',
+            ...ssoInputs.map(([k, ph, t, req]) => E('div', { key: k }, fi(k, ph, { t, req }))),
+            f.proto === 'saml' && <Textarea rows={3} placeholder="SAML IdP Metadata XML or PEM Certificate" aria-label="SAML IdP metadata" className="font-mono" value={f.meta} onChange={onV((v) => up('meta', v))} />,
+            bw(sp('Testing Mode until DNS verified'), btn('Register SSO', 'submit', 'p')),
           )}
-        </section>
+          {d.sso.length > 0 && sg(d.sso.map((p) => {
+            const txt = `dante-verify=${p.tok ?? p.pid}`
+            return srs(p.id,
+              bw(tx(`${p.domain} · `, sp(p.proto.toUpperCase(), 'mono-sm')), pill(p.ok ? 'Verified · Enforced' : 'Pending DNS · Testing', p.ok ? 'green' : 'amber', true)),
+              !p.ok && disc('DNS TXT Record', 'Verify domain',
+                dv('stack-sm', dv('code-well', `_dante-sso.${p.domain} TXT "${txt}"`), fl(cp(txt, 'Copy TXT'), btn('Verify DNS', () => void post(`${AS}sso/verify-domain`, { providerId: p.pid }, 'SSO verified.', 'DNS TXT not detected.', load), 'ps'))),
+              ),
+            )
+          }))}
+        </>),
 
-        <section style={appUi.card}>
-          <h2 style={{ fontSize: 'var(--text-lg)' }}>SCIM 2.0 Directory Sync</h2>
-          <p className="text-secondary">
-            Automatically provision and deprovision seats from Okta or Microsoft Entra ID.
-          </p>
-          <div style={appUi.field}>
-            <label htmlFor="scim-url" style={appUi.label}>
-              SCIM 2.0 Base URL
-            </label>
-            <div style={appUi.row}>
-              <input
-                id="scim-url"
-                type="text"
-                readOnly
-                className="mono"
-                style={{ ...appUi.input, flex: 1 }}
-                value={scimEndpoint}
-              />
-              <button
-                type="button"
-                className="btn btn-raised"
-                onClick={() => {
-                  void navigator.clipboard?.writeText(scimEndpoint)
-                  setStatusMsg('SCIM 2.0 endpoint copied.')
-                }}
-              >
-                Copy URL
-              </button>
-            </div>
-          </div>
-          <button
-            type="button"
-            className="btn btn-ink"
-            onClick={() => void handleGenerateScimToken()}
-          >
-            Generate SCIM Bearer Token
-          </button>
-          {scimToken && (
-            <div className="well" style={{ display: 'grid', gap: 6 }}>
-              <span style={appUi.label}>One-Time SCIM Bearer Token</span>
-              <code className="mono" style={{ wordBreak: 'break-all', fontSize: 'var(--text-xs)' }}>
-                {scimToken}
-              </code>
-            </div>
-          )}
-        </section>
-      </div>
+        sc(<>
+          {bw(hd('SCIM 2.0 Directory Sync', 'Provision seats from Okta or Entra ID.'), pill(ui.scim || hasSso ? 'Active' : 'Ready', ui.scim || hasSso ? 'green' : 'neutral', true))}
+          {fld('SCIM 2.0 Base URL', dv('row', <Input id="scim-url" readOnly aria-label="SCIM 2.0 Base URL" className="font-mono flex-1 min-w-0" value={scimUrl} />, cp(scimUrl, 'Copy URL', 'md')))}
+          {fl(btn('Generate SCIM Token', () => !needOrg() && orgId && void post(`${AS}scim/generate-token`, { organizationId: orgId, providerId: `scim-${orgId}` }, 'SCIM token generated.', 'Token generation failed.', (data) => { const tok = str(asObj(data), 'scimToken', 'token'); if (tok) upUi('scim', tok) }), 'p'))}
+          {ui.scim && secBox('green', 'One-Time SCIM Token', ui.scim, 'Copy Token', () => upUi('scim', null))}
+        </>),
+      ),
+    ),
 
-      <section style={appUi.card}>
-        <h2 style={{ fontSize: 'var(--text-lg)' }}>Scoped Machine API Keys (OBS / CLI / CI)</h2>
-        <form onSubmit={handleCreateApiKey} style={{ display: 'grid', gap: 10 }}>
-          <div style={appUi.row}>
-            <input
-              type="text"
-              required
-              placeholder="Key label (e.g. OBS Studio Rig A)"
-              aria-label="API key name"
-              style={{ ...appUi.input, flex: 1, minWidth: 200 }}
-              value={keyName}
-              onChange={(e) => setKeyName(e.target.value)}
-            />
-            <button type="submit" className="btn btn-ink">
-              Create API Key
-            </button>
-          </div>
-          <div style={appUi.row}>
-            {AVAILABLE_SCOPES.map((scope) => (
-              <label key={scope} className="badge" style={{ cursor: 'pointer', gap: 6 }}>
-                <input
-                  type="checkbox"
-                  checked={selectedScopes.includes(scope)}
-                  onChange={() => toggleScope(scope)}
-                />
-                <span className="mono">{scope}</span>
-              </label>
-            ))}
-          </div>
-        </form>
-        {createdKeySecret && (
-          <div className="well" style={{ display: 'grid', gap: 4 }}>
-            <strong style={{ fontSize: 'var(--text-xs)' }}>Copy your new API key now:</strong>
-            <code className="mono" style={{ wordBreak: 'break-all' }}>
-              {createdKeySecret}
-            </code>
-          </div>
-        )}
-        {apiKeys.length > 0 && (
-          <div style={{ display: 'grid', gap: 8 }}>
-            {apiKeys.map((key) => (
-              <div key={key.id} className="well" style={appUi.rowBetween}>
-                <div>
-                  <strong>{key.name}</strong>{' '}
-                  <span className="mono text-secondary">{key.prefix}</span>
-                  <div className="text-secondary mono" style={{ fontSize: 'var(--text-2xs)' }}>
-                    {key.scopes.length > 0 ? key.scopes.join(', ') : 'No scopes assigned'}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-xs btn-muted"
-                  onClick={() => void handleRevokeApiKey(key.id)}
-                >
-                  Revoke
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+    !loading && tab === 'api-keys' && sb('Scoped Machine API Keys',
+      btn('Create API Key', () => upUi('key', !ui.key), 'p', false, PlusIcon),
+      'Least-privilege keys for OBS Studio, CLI, and CI.',
+      ui.secret && secBox('amber', 'Copy now — shown once', ui.secret, 'Copy Secret', () => setUi((p) => ({ ...p, secret: null, ack: false })), ui.ack, (v) => upUi('ack', v)),
+      drop('Create a scoped API key', `${scopes.length} scopes`, ui.key, (v) => upUi('key', v),
+        frm(createKey, 'stack-sm',
+          dv('row', fld('Key Label', fi('key', 'OBS Studio Rig A', { req: true, aria: 'API key name' }), ' dapp-grow'), fld('Expiration', sel(f.exp, (v) => up('exp', v as Exp), EXP_SEL, 'API key expiration'), ' dapp-w-sm')),
+          f.exp === 'never' && <NoticeBanner tone="info">Non-expiring keys carry higher security risk.</NoticeBanner>,
+          flw(sp('Presets:'), ...PRESETS.map(([l, list]) => chip(l, () => setScopes(list)))),
+          dv('grid-2', ...SCOPES.map(([id, desc]) => E('label', { key: id, className: 'dapp-callout' }, E('span', { className: 'dapp-flex dapp-gap-2' }, E('input', { type: 'checkbox', checked: scopes.includes(id), onChange: () => setScopes((p) => (p.includes(id) ? p.filter((s) => s !== id) : [...p, id])) }), E('strong', { className: 'mono' }, id)), tx(desc)))),
+          fl(btn('Create API Key', 'submit', 'p')),
+        ),
+      ),
+      !d.keys.length ? emp(KeyIcon, 'No machine API keys yet', 'Create a scoped key for OBS Studio or CI.') : sg(d.keys.map((k) =>
+        sri(k.id,
+          flw(tx(k.name), mBadge(k.prefix), pill(k.scopes.length ? `${k.scopes.length} scopes` : 'Default')),
+          sp(`${k.at ? `Created ${formatUtcShort(k.at)}` : 'Active'}${k.used ? ` · Used ${formatUtcShort(k.used)}` : ' · Unused'}${k.exp ? ` · Expires ${formatUtcShort(k.exp)}` : ' · No expiry'}${k.scopes.length ? ` · ${k.scopes.join(', ')}` : ''}`, 'mono-sm tabular'),
+          btn('Revoke', () => ask(`Revoke "${k.name}"?`, `Clients using ${k.prefix} will lose access.`, 'Revoke Key', `${AS}api-key/delete`, { keyId: k.id }, 'Revoke failed.', () => { upD('keys', (p) => p.filter((x) => x.id !== k.id)); setMsg(`Revoked "${k.name}".`) }), 'ds', false, undefined, `Revoke ${k.name}`),
+        ),
+      )),
+    ),
 
-      <section style={appUi.card}>
-        <div style={appUi.rowBetween}>
-          <h2 style={{ fontSize: 'var(--text-lg)' }}>
-            Channel Brand Kits &amp; Shared Pronunciation Dictionaries
-          </h2>
-          <span className="badge tabular">
-            {brandKits.length} / {MAX_BRAND_KITS} Brand Kits
-          </span>
-        </div>
-        <form onSubmit={handleCreateBrandKit} style={{ display: 'grid', gap: 10 }}>
-          <div style={appUi.row}>
-            <input
-              type="text"
-              required
-              placeholder="Channel Brand Kit name"
-              aria-label="Brand kit name"
-              style={{ ...appUi.input, flex: 2, minWidth: 180 }}
-              value={kitName}
-              onChange={(e) => setKitName(e.target.value)}
-            />
-            <input
-              type="color"
-              aria-label="Brand accent color"
-              style={{ width: 42, height: 34, border: 0, background: 'none' }}
-              value={kitAccent}
-              onChange={(e) => setKitAccent(e.target.value)}
-            />
-            <input
-              type="number"
-              min={80}
-              max={240}
-              aria-label="Target WPM"
-              style={{ ...appUi.input, width: 100 }}
-              value={kitWpm}
-              onChange={(e) => setKitWpm(Number(e.target.value) || 145)}
-            />
-          </div>
-          <div style={appUi.row}>
-            <input
-              type="text"
-              placeholder="Pronunciation term (e.g. Dante)"
-              aria-label="Pronunciation term"
-              style={{ ...appUi.input, flex: 1 }}
-              value={pronTerm}
-              onChange={(e) => setPronTerm(e.target.value)}
-            />
-            <input
-              type="text"
-              placeholder="Phonetic cue (e.g. DAHN-tay)"
-              aria-label="Pronunciation phonetic cue"
-              style={{ ...appUi.input, flex: 1 }}
-              value={pronPhonetic}
-              onChange={(e) => setPronPhonetic(e.target.value)}
-            />
-            <button
-              type="submit"
-              className="btn btn-ink"
-              disabled={brandKits.length >= MAX_BRAND_KITS}
-            >
-              Save Brand Kit
-            </button>
-          </div>
-        </form>
-        {brandKits.length > 0 && (
-          <div className="grid grid-2">
-            {brandKits.map((kit) => (
-              <div key={kit.id} className="well" style={{ display: 'grid', gap: 6 }}>
-                <div style={appUi.rowBetween}>
-                  <strong>{kit.name}</strong>
-                  <span className="badge tabular">{kit.targetWpm} WPM</span>
-                </div>
-                {kit.pronunciations.length > 0 && (
-                  <p className="text-secondary mono" style={{ fontSize: 'var(--text-xs)' }}>
-                    {kit.pronunciations.map((p) => `${p.term} → ${p.phonetic}`).join(' · ')}
-                  </p>
+    !loading && tab === 'brand-kits' && sb('Channel Brand Kits & Pronunciations',
+      <SegmentedMeter value={d.kits.length} max={MAX_KITS} label="Slots" meta={`${d.kits.length} / ${MAX_KITS}`} ariaLabel="Brand kit quota" />,
+      undefined,
+      dv('brand-split',
+        dv('stack',
+          !d.kits.length ? emp(OrgIcon, 'No Brand Kits yet', 'Standardize pacing and phonetic cues.') : (
+            dv('grid-2', ...d.kits.map((k) =>
+              sc(<>
+                {bar(k.hex)}
+                {srs(undefined, undefined,
+                  bw(sp(k.name, 'row-label'), pill(`${k.wpm} WPM`, undefined, false, 'tabular')),
+                  bw(fl(E('span', { className: 'dapp-swatch', 'aria-hidden': 'true', style: { background: k.hex } }), mBadge(k.hex.toUpperCase())), cp(k.hex.toUpperCase(), 'Copy Hex')),
+                  sp(k.prons.length ? k.prons.map(([a, b]) => `${a} → ${b}`).join(' · ') : 'No custom pronunciations'),
                 )}
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+              </>, 'none', undefined, k.id),
+            ))
+          ),
+          sc(<>
+            <h3 className="dapp-section-title">New Channel Brand Kit</h3>
+            {frm(createKit, 'stack-sm',
+              dv('row', fld('Brand Kit Name', fi('kit', 'YouTube Main 4K', { req: true, aria: 'Brand kit name' }), ' dapp-grow'), fld('Target WPM', <Input type="number" min={80} max={240} aria-label="Target WPM" className="tabular" value={f.wpm} onChange={onV((v) => up('wpm', Number(v) || 145))} />, ' dapp-w-xs')),
+              fld('Accent Color', flw(E('input', { type: 'color', 'aria-label': 'Brand accent color', className: 'dapp-swatch', value: hex, onChange: onV((v) => up('hex', v)) }), fi('hex', '#3b5bdb', { aria: 'Brand accent hex', c: 'font-mono w-28' }), pill(ratio >= 4.5 ? `WCAG AA ${ratio}:1` : `Low contrast ${ratio}:1`, ratio >= 4.5 ? 'green' : 'amber', true))),
+              dv('stack-sm',
+                bw(<Label>Shared Pronunciations</Label>, btn('Add', () => setProns((p) => [...p, { id: `p${Date.now()}${p.length}`, term: '', ph: '' }]), 'ss', false, PlusIcon)),
+                ...prons.map((r) => E('div', { key: r.id, className: 'dapp-row' },
+                  ti('Term (Dante)', r.term, (v) => setP(r.id, 'term', v)),
+                  ti('Phonetic (DAHN-tay)', r.ph, (v) => setP(r.id, 'ph', v)),
+                  prons.length > 1 && btn('', () => setProns((p) => p.filter((x) => x.id !== r.id)), 'ds', false, TrashIcon, 'Remove pronunciation'),
+                )),
+              ),
+              fl(btn('Save Brand Kit', 'submit', 'p', d.kits.length >= MAX_KITS)),
+            )}
+          </>),
+        ),
+        E('aside', { className: 'dapp-brand-preview', 'aria-label': 'Live teleprompter preview' },
+          bar(hex),
+          srs(undefined, undefined,
+            bw(sp('Live Teleprompter Preview', 'eyebrow'), pill(`${f.wpm} WPM`, undefined, false, 'tabular')),
+            dv('row-label', f.kit.trim() || 'Channel Kit Preview'),
+            dv('callout', E('strong', { style: { color: hex } }, `[SPEAKABILITY · ${f.wpm} WPM]`), tx('Keep cadence steady and land every Good Take cleanly.')),
+            validProns.length ? flw(...validProns.map((p) => mBadge(`${p.term} → ${p.ph}`, p.id))) : sp('Add pronunciations to preview cues.'),
+          ),
+        ),
+      ),
+    ),
 
-      <section style={appUi.card}>
-        <div style={appUi.rowBetween}>
-          <h2 style={{ fontSize: 'var(--text-lg)' }}>Immutable Organization Audit Log</h2>
-          <input
-            type="search"
-            placeholder="Filter actor or action…"
-            aria-label="Filter audit logs"
-            style={{ ...appUi.input, width: 220 }}
-            value={auditFilter}
-            onChange={(e) => setAuditFilter(e.target.value)}
-          />
-        </div>
-        {filteredLogs.length === 0 ? (
-          <p className="text-secondary">
-            Audit events (SSO logins, NDA policy changes, SHA-256 approvals, SCIM syncs) appear here in append-only order.
-          </p>
-        ) : (
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 'var(--text-xs)' }}>
-              <thead>
-                <tr style={{ textAlign: 'left', borderBottom: '1px solid var(--line)' }}>
-                  <th style={{ padding: '6px 8px' }}>Timestamp</th>
-                  <th style={{ padding: '6px 8px' }}>Actor</th>
-                  <th style={{ padding: '6px 8px' }}>Action</th>
-                  <th style={{ padding: '6px 8px' }}>Target</th>
-                  <th style={{ padding: '6px 8px' }}>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredLogs.map((log) => (
-                  <tr key={log.id} style={{ borderBottom: '1px solid var(--line-faint)' }}>
-                    <td className="mono tabular" style={{ padding: '6px 8px' }}>
-                      {log.timestamp}
-                    </td>
-                    <td style={{ padding: '6px 8px' }}>{log.actor}</td>
-                    <td className="mono" style={{ padding: '6px 8px' }}>
-                      {log.action}
-                    </td>
-                    <td style={{ padding: '6px 8px' }}>{log.target}</td>
-                    <td style={{ padding: '6px 8px' }}>{log.status}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-    </div>
+    !loading && tab === 'audit' && sb('Immutable Audit Log',
+      flw(fi('aq', 'Filter actor, action, target…', { t: 'search', c: 'w-56' }), btn('CSV', () => exportAudit('csv'), 'ss', !visLogs.length, DownloadIcon), btn('JSON', () => exportAudit('json'), 'ss', !visLogs.length, DownloadIcon)),
+      undefined,
+      <TabBar ariaLabel="Audit category" variant="pill" value={ui.cat} onChange={(id) => upUi('cat', id as Cat)} items={CATS} />,
+      !visLogs.length ? emp(OrgIcon, 'No matching audit events', 'SSO, NDA, approval, and SCIM events appear here.') : sg(visLogs.map((l) => {
+        const details: Pair[] = [
+          ['Event ID', l.id], ['Timestamp', l.ts || '—'], ['Actor ID', l.aRaw], ['Target', l.tRaw],
+          ...(l.req ? ([['Request ID', l.req]] as Pair[]) : []),
+          ...(l.meta ? ([['Metadata', l.meta]] as Pair[]) : []),
+        ]
+        return disc(
+          E('span', { className: 'dapp-flex dapp-wrap dapp-gap-2' }, sp(formatUtcShort(l.ts), 'mono-sm tabular', l.ts), tx(l.actor), pill(l.act, toneOf(l.act, l.st)), sp(l.tgt)),
+          l.ip ? mBadge(l.ip.slice(0, 12)) : l.st,
+          E('dl', { className: 'dapp-grid-2' }, details.map(([k, v]) => E('div', { key: k }, E('dt', { className: 'dapp-label' }, k), E('dd', { className: 'dapp-mono-sm' }, v)))),
+          l.id,
+        )
+      })),
+    ),
+
+    <ConfirmDialog open={dlg !== null} title={dlg?.t ?? 'Confirm'} description={dlg?.d ?? ''} confirmLabel={dlg?.l ?? 'Confirm'} onConfirm={async () => { if (dlg) await dlg.run() }} onCancel={() => setDlg(null)} />,
   )
 }

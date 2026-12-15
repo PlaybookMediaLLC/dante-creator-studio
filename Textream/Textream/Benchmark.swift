@@ -114,7 +114,7 @@ enum Bench {
         log("launch.didFinishLaunchingEnd")
         if hideMainWindow {
             MainActor.assumeIsolated {
-                TextreamService.shared.hideMainWindow()
+                TextreamService.shared.hideMainWindow(force: true)
             }
         }
         startSampler()

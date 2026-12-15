@@ -1412,9 +1412,10 @@ class NotchOverlayController: NSObject {
             if appToRestore.processIdentifier != ProcessInfo.processInfo.processIdentifier {
                 appToRestore.activate()
             } else if let panel, panel.isKeyWindow {
-                panel.resignKey()
-                if let mainWindow = NSApp.windows.first(where: { $0.isVisible && !($0 is PrompterPanel) && $0.canBecomeKey }) {
-                    mainWindow.makeKey()
+                let candidate = AppDelegate.shared?.resolveMainStudioWindow()
+                    ?? NSApp.windows.first(where: { AppWindowLifecyclePolicy.isMainStudioWindowCandidate($0) })
+                if let mainWindow = candidate, mainWindow.isVisible {
+                    (mainWindow.attachedSheet ?? mainWindow).makeKey()
                 }
             }
         }

@@ -16,6 +16,18 @@ Published by **Playbook Interactive Media LLC** (Universal Purchase · Bundle ID
 
 ---
 
+## Local Cloud & Web Development (`npm run dev`)
+
+Spin up the full local Dante Cloud stack (`PostgreSQL 16`, `Redis 7`, Better Auth `dante-auth`, Go `dante-api`, and the Vite web app) and seed a ready-to-develop workspace from one interactive Clack command:
+
+```bash
+npm run dev
+```
+
+Pick **Express Start (1-Click)** to start Docker + Vite, seed accounts/orgs/teams/brand kits/scripts/reviews/NLE handoffs/Director room, print all clickable local links, and open `http://127.0.0.1:4173/app` in your browser. See [tooling/dante-seed/README.md](tooling/dante-seed/README.md) for non-interactive flags, Dev Doctor, logs, and reset options.
+
+---
+
 ## Building & Testing (Xcode 26.1.1+)
 
 - **macOS (`Textream` scheme, `AppStore` archive configuration):** Universal `arm64 + x86_64`, macOS 15.0+, App Sandbox + Hardened Runtime enabled.

@@ -121,6 +121,16 @@ final class MacAudioMeterMonitor {
 
         sessionGeneration &+= 1
         let expectedGeneration = sessionGeneration
+        startEngineAttempt(expectedGeneration: expectedGeneration, remainingRetries: 3)
+    }
+
+    private func startEngineAttempt(expectedGeneration: UInt64, remainingRetries: Int) {
+        guard sessionGeneration == expectedGeneration else { return }
+        guard AudioRoutingCoordinator.shared.isMicCaptureAllowed else {
+            statusMessage = "Mic test paused while speech playback is active."
+            isRunning = false
+            return
+        }
         suppressConfigChange = false
 
         let engine = AVAudioEngine()
@@ -147,9 +157,15 @@ final class MacAudioMeterMonitor {
         }
 
         let inputNode = engine.inputNode
-        let format = inputNode.outputFormat(forBus: 0)
-        guard format.channelCount > 0, format.sampleRate > 0 else {
-            statusMessage = "No active microphone input detected."
+        guard let format = AudioInputFormatValidation.validateCaptureSource(node: inputNode, bus: 0) else {
+            if remainingRetries > 0 {
+                statusMessage = "Connecting to microphone…"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    self?.startEngineAttempt(expectedGeneration: expectedGeneration, remainingRetries: remainingRetries - 1)
+                }
+            } else {
+                statusMessage = "No active microphone input detected."
+            }
             return
         }
 
@@ -164,7 +180,21 @@ final class MacAudioMeterMonitor {
                 self.level = normalized
             }
         }
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format, block: tapBlock)
+        do {
+            try AudioInputTapGuard.installTapSafely(on: inputNode, bus: 0, bufferSize: 1024, format: format, block: tapBlock)
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            if remainingRetries > 0 {
+                statusMessage = "Connecting to microphone…"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    self?.startEngineAttempt(expectedGeneration: expectedGeneration, remainingRetries: remainingRetries - 1)
+                }
+            } else {
+                self.statusMessage = "Microphone is switching or unavailable. Check your mic selection and try again."
+                self.isRunning = false
+            }
+            return
+        }
 
         do {
             try engine.start()
@@ -205,7 +235,9 @@ final class MacAudioMeterMonitor {
         suppressConfigChange = false
         isRunning = false
         level = 0
-        if statusMessage == "Listening for 15s…" || statusMessage == "Requesting Microphone permission…" {
+        if statusMessage == "Listening for 15s…"
+            || statusMessage == "Requesting Microphone permission…"
+            || statusMessage == "Connecting to microphone…" {
             statusMessage = nil
         }
     }

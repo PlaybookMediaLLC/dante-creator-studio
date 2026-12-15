@@ -1,68 +1,68 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
-import { appUi, useStudioAppContext } from '../components/studioAppContext'
+import { useEffect, useRef, useState } from 'react'
+import { Alert, Badge, Button, Card } from '@/components/ui'
+import {
+  asObj,
+  bool,
+  CheckIcon,
+  ClockIcon,
+  CloseIcon,
+  ConfirmDialog,
+  ExternalLinkIcon,
+  formatUtcShort,
+  getJson,
+  NoticeBanner,
+  num,
+  PageHeader,
+  postJson,
+  SectionBlock,
+  SectionRow,
+  SegmentedMeter,
+  SettingsGroup,
+  SkeletonRows,
+  SparklesIcon,
+  StatusPill,
+  type StatusPillTone,
+  str,
+  TabBar,
+} from '../components/app'
+import { useStudioAppContext } from '../components/studioAppContext'
+import { getBillingPageData } from '../server/appSession'
 
 type PlanTierId = 'free' | 'pro' | 'studio' | 'enterprise'
+type TierTuple = readonly [PlanTierId, string, string, string, string | null, number, number, readonly string[]]
 
-interface PlanTierSpec {
-  id: PlanTierId
-  name: string
-  price: string
-  generateLimit: number
-  imageLimit: number
-  highlights: string[]
-}
-
-const PLAN_TIERS: PlanTierSpec[] = [
-  {
-    id: 'free',
-    name: 'Local Free',
-    price: '$0 / mo',
-    generateLimit: 25,
-    imageLimit: 3,
-    highlights: [
-      'Full local macOS & iOS teleprompter',
-      'Smart Follow & Classic Auto-Scroll',
-      '25 hosted AI text runs + BYOK unlimited',
-    ],
-  },
-  {
-    id: 'pro',
-    name: 'Creator Pro',
-    price: '$15 / mo',
-    generateLimit: 300,
-    imageLimit: 40,
-    highlights: [
-      'Cross-OS Script Sync & Client Approval Links',
-      '300 AI text runs + 40 thumbnail renders / mo',
-      'Zero-Drift Editor Handoff Packs (FCPXML/EDL)',
-    ],
-  },
-  {
-    id: 'studio',
-    name: 'Studio',
-    price: '$49 / mo',
-    generateLimit: 1200,
-    imageLimit: 150,
-    highlights: [
-      'Up to 16 Channel Brand Kits & Pronunciations',
-      'Global Remote Director Console + IFB cues',
-      '1,200 AI text + 150 Pro 4K image runs / mo',
-    ],
-  },
-  {
-    id: 'enterprise',
-    name: 'Enterprise',
-    price: '$199+ / mo',
-    generateLimit: 10000,
-    imageLimit: 1000,
-    highlights: [
-      'SAML 2.0 / OIDC SSO & SCIM 2.0 Directory Sync',
-      'Enterprise NDA Local-Only Media Shield',
-      '10,000 AI text + 1,000 image runs & Audit Log',
-    ],
-  },
+const TIERS: readonly TierTuple[] = [
+  ['free', 'Local Free', '$0 / mo', '$0 / mo', null, 25, 3, [
+    'Local macOS & iOS teleprompter',
+    'Smart Follow & Classic Auto-Scroll',
+    '25 hosted AI text runs + BYOK unlimited',
+  ]],
+  ['pro', 'Creator Pro', '$15 / mo', '$12 / mo', 'billed $144/yr', 300, 40, [
+    'Cross-OS Script Sync & Approval Links',
+    '300 AI text + 40 thumbnail renders / mo',
+    'Zero-Drift Handoff Packs (FCPXML/EDL)',
+  ]],
+  ['studio', 'Studio', '$49 / mo', '$39 / mo', 'billed $468/yr', 1200, 150, [
+    '16 Channel Brand Kits & Pronunciations',
+    'Global Director Console + IFB cues',
+    '1,200 AI text + 150 Pro 4K renders / mo',
+  ]],
+  ['enterprise', 'Enterprise', '$199+ / mo', '$159+ / mo', 'billed annually', 10000, 1000, [
+    'SAML 2.0 / OIDC SSO & SCIM 2.0 Sync',
+    'Enterprise NDA Local-Only Media Shield',
+    '10,000 AI text + 1,000 image runs & Audit Log',
+  ]],
 ]
+
+const RANK: Record<PlanTierId, number> = { free: 0, pro: 1, studio: 2, enterprise: 3 }
+const STATUS_META: Record<string, [string, StatusPillTone, boolean]> = {
+  active: ['Active', 'green', true],
+  trialing: ['Trialing', 'blue', true],
+  canceled_at_period_end: ['Cancels at period end', 'amber', true],
+  past_due: ['Past due', 'amber', true],
+  canceled: ['Canceled', 'neutral', false],
+}
 
 interface BillingState {
   tier: PlanTierId
@@ -78,83 +78,102 @@ interface BillingState {
   failedRetriesReleased: number
 }
 
-function asObj(v: unknown): Record<string, unknown> | null {
-  return typeof v === 'object' && v !== null && !Array.isArray(v)
-    ? (v as Record<string, unknown>)
-    : null
-}
+const parseTier = (v: unknown): PlanTierId =>
+  v === 'creator_pro' || v === 'pro' ? 'pro' : v === 'studio' || v === 'enterprise' ? v : 'free'
 
-function parseTier(raw: unknown): PlanTierId {
-  if (raw === 'creator_pro' || raw === 'pro') return 'pro'
-  if (raw === 'studio' || raw === 'enterprise') return raw
-  return 'free'
-}
-
-function selectLatestRefundableChargeId(chargesRaw: unknown): string | null {
-  if (!Array.isArray(chargesRaw)) return null
-  const candidates: Array<{ chargeId: string; isRenewal: boolean; chargedAtMs: number }> = []
-  for (const item of chargesRaw) {
-    const rec = asObj(item)
-    if (!rec) continue
-    const chargeId =
-      typeof rec.charge_id === 'string'
-        ? rec.charge_id.trim()
-        : typeof rec.chargeId === 'string'
-          ? rec.chargeId.trim()
-          : ''
-    if (!chargeId) continue
-    if (rec.refunded_at || rec.refundedAt) continue
-    const reason =
-      typeof rec.billing_reason === 'string'
-        ? rec.billing_reason
-        : typeof rec.billingReason === 'string'
-          ? rec.billingReason
-          : ''
-    const chargedAtRaw =
-      typeof rec.charged_at === 'string'
-        ? rec.charged_at
-        : typeof rec.chargedAt === 'string'
-          ? rec.chargedAt
-          : ''
-    const parsedTime = chargedAtRaw ? Date.parse(chargedAtRaw) : 0
-    candidates.push({
-      chargeId,
-      isRenewal: reason === 'subscription_cycle',
-      chargedAtMs: Number.isFinite(parsedTime) ? parsedTime : 0,
+function selectLatestRefundableChargeId(raw: unknown): string | null {
+  if (!Array.isArray(raw)) return null
+  const all: Array<{ id: string; renewal: boolean; ts: number }> = []
+  for (const item of raw) {
+    const r = asObj(item)
+    const id = str(r, 'charge_id', 'chargeId')?.trim()
+    if (!r || !id || r.refunded_at || r.refundedAt) continue
+    const ts = Date.parse(str(r, 'charged_at', 'chargedAt') ?? '')
+    all.push({
+      id,
+      renewal: str(r, 'billing_reason', 'billingReason') === 'subscription_cycle',
+      ts: Number.isFinite(ts) ? ts : 0,
     })
   }
-  const renewals = candidates.filter((c) => c.isRenewal)
-  const pool = renewals.length > 0 ? renewals : candidates
-  if (pool.length === 0) return null
-  pool.sort((a, b) => b.chargedAtMs - a.chargedAtMs)
-  return pool[0]?.chargeId ?? null
+  const pool = all.some((c) => c.renewal) ? all.filter((c) => c.renewal) : all
+  pool.sort((a, b) => b.ts - a.ts)
+  return pool[0]?.id ?? null
 }
 
-const STRIPE_URL_CTRL_RE = /[\u0000-\u0020\u007f]/
-
+const CTRL_RE = /[\u0000-\u0020\u007f]/
 function isSafeStripeUrl(raw: string): boolean {
-  const trimmed = raw.trim()
-  if (!trimmed || STRIPE_URL_CTRL_RE.test(trimmed)) return false
-  if (
-    !trimmed.startsWith('https://checkout.stripe.com/') &&
-    !trimmed.startsWith('https://billing.stripe.com/')
-  ) {
-    return false
-  }
+  const s = raw.trim()
+  if (!s || CTRL_RE.test(s) || (!s.startsWith('https://checkout.stripe.com/') && !s.startsWith('https://billing.stripe.com/'))) return false
   try {
-    const parsed = new URL(trimmed)
-    return (
-      parsed.protocol === 'https:' &&
-      !parsed.username &&
-      !parsed.password &&
-      (parsed.hostname === 'checkout.stripe.com' || parsed.hostname === 'billing.stripe.com')
-    )
+    const u = new URL(s)
+    return u.protocol === 'https:' && !u.username && !u.password && (u.hostname === 'checkout.stripe.com' || u.hostname === 'billing.stripe.com')
   } catch {
     return false
   }
 }
 
+const PERIOD_RE = /^(\d{4})-(\d{2})$/
+function nextUtcReset(period: string): string {
+  const m = PERIOD_RE.exec(period.trim())
+  const now = new Date()
+  return formatUtcShort(new Date(Date.UTC(m ? Number(m[1]) : now.getUTCFullYear(), m ? Number(m[2]) : now.getUTCMonth() + 1, 1)).toISOString())
+}
+
+const cnt = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`
+const initState = (): BillingState => ({
+  tier: 'free',
+  status: 'active',
+  billingPeriod: new Date().toISOString().slice(0, 7),
+  renewalDate: null,
+  annualReminderDays: 7,
+  byokActive: false,
+  generateUsed: 0,
+  generateLimit: 25,
+  imageUsed: 0,
+  imageLimit: 3,
+  failedRetriesReleased: 0,
+})
+
+function parseBillingSnapshot(
+  aiData: unknown,
+  billingData: unknown,
+): { state: BillingState; cycle: 'monthly' | 'annual'; refundableId: string | null } {
+  const base = initState()
+  const ai = asObj(aiData)
+  const quota = asObj(ai?.quota)
+  const gen = asObj(quota?.generate)
+  const img = asObj(quota?.image)
+  const sub = asObj(billingData)
+  const rec = asObj(sub?.billing) ?? sub
+  const tier = parseTier(rec?.plan_tier ?? rec?.tier ?? quota?.tier ?? ai?.tier)
+  const spec = TIERS.find((t) => t[0] === tier) ?? TIERS[0]
+  const rawSt = str(rec, 'billing_status', 'subscription_status', 'status')
+  const status =
+    rec?.cancel_at_period_end === true && (!rawSt || rawSt === 'active')
+      ? 'canceled_at_period_end'
+      : rawSt
+  return {
+    cycle: str(rec, 'billing_cycle', 'billingCycle') === 'annual' ? 'annual' : 'monthly',
+    refundableId: selectLatestRefundableChargeId(sub?.charges),
+    state: {
+      tier,
+      status: status ?? base.status,
+      billingPeriod: str(quota, 'billingPeriod') ?? base.billingPeriod,
+      renewalDate: str(rec, 'renewalDate', 'currentPeriodEnd', 'current_period_end') ?? null,
+      annualReminderDays: num(rec, 'annualReminderDays') ?? 7,
+      byokActive: bool(ai, 'byokActive') ?? bool(rec, 'byokActive') ?? false,
+      generateUsed: num(gen, 'used') ?? num(quota, 'generateUsed') ?? 0,
+      generateLimit: num(gen, 'limit') ?? num(quota, 'generateLimit') ?? spec?.[5] ?? 25,
+      imageUsed: num(img, 'used') ?? num(quota, 'imageUsed') ?? 0,
+      imageLimit: num(img, 'limit') ?? num(quota, 'imageLimit') ?? spec?.[6] ?? 3,
+      failedRetriesReleased: num(quota, 'releasedRetries') ?? 0,
+    },
+  }
+}
+
 export const Route = createFileRoute('/app/billing')({
+  staleTime: 0,
+  loader: () => getBillingPageData(),
   head: () => ({
     meta: [
       { title: 'Billing & AI Quotas — Dante for Creators' },
@@ -164,515 +183,262 @@ export const Route = createFileRoute('/app/billing')({
   component: BillingAndQuotaPage,
 })
 
-function createDefaultBillingState(): BillingState {
-  return {
-    tier: 'free',
-    status: 'active',
-    billingPeriod: new Date().toISOString().slice(0, 7),
-    renewalDate: null,
-    annualReminderDays: 7,
-    byokActive: false,
-    generateUsed: 0,
-    generateLimit: 25,
-    imageUsed: 0,
-    imageLimit: 3,
-    failedRetriesReleased: 0,
-  }
-}
-
 function BillingAndQuotaPage() {
+  const initial = Route.useLoaderData()
   const { activeOrg } = useStudioAppContext()
-  const [billing, setBilling] = useState<BillingState>(createDefaultBillingState)
-  const [billingCycle, setBillingCycle] = useState<'monthly' | 'annual'>('monthly')
-  const [latestRefundableChargeId, setLatestRefundableChargeId] = useState<string | null>(null)
+  const initSnap = initial.hydrated ? parseBillingSnapshot(initial.aiData, initial.billingData) : null
+  const [b, setB] = useState<BillingState>(() => initSnap?.state ?? initState())
+  const [loading, setLoading] = useState(!initial.hydrated)
+  const [cycle, setCycle] = useState<'monthly' | 'annual'>(() => initSnap?.cycle ?? 'monthly')
+  const [dismissed, setDismissed] = useState(false)
+  const [refundableId, setRefundableId] = useState<string | null>(() => initSnap?.refundableId ?? null)
+  const [cancelOpen, setCancelOpen] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [statusMsg, setStatusMsg] = useState<string | null>(null)
-  const [refundReceipt, setRefundReceipt] = useState<string | null>(null)
+  const [msg, setMsg] = useState<string | null>(null)
+  const [tone, setTone] = useState<'info' | 'success' | 'error'>('info')
+  const [receipt, setReceipt] = useState<string | null>(null)
+  const epRef = useRef(0)
+  const hydratedOrgRef = useRef<string | null | undefined>(
+    initial.hydrated ? initial.orgId : undefined,
+  )
 
   useEffect(() => {
-    let active = true
-    const controller = new AbortController()
-    setBilling(createDefaultBillingState())
-    setLatestRefundableChargeId(null)
-    setRefundReceipt(null)
-    setStatusMsg(null)
+    const targetOrg = activeOrg?.id ?? null
+    if (hydratedOrgRef.current !== undefined && hydratedOrgRef.current === targetOrg) return
+    hydratedOrgRef.current = undefined
 
-    const orgQuery = activeOrg?.id ? `?orgId=${encodeURIComponent(activeOrg.id)}` : ''
-    Promise.all([
-      fetch('/api/v1/ai/status', {
-        credentials: 'include',
-        cache: 'no-store',
-        signal: controller.signal,
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
-      fetch(`/api/v1/billing/status${orgQuery}`, {
-        credentials: 'include',
-        cache: 'no-store',
-        signal: controller.signal,
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
-    ]).then(([aiData, subData]) => {
-      if (!active || controller.signal.aborted) return
-      const aiObj = asObj(aiData)
-      const quota = asObj(aiObj?.quota)
-      const genQuota = asObj(quota?.generate)
-      const imgQuota = asObj(quota?.image)
-      const subObj = asObj(subData)
-      const billingRec = asObj(subObj?.billing) ?? subObj
-      const tier = parseTier(
-        billingRec?.plan_tier ?? billingRec?.tier ?? quota?.tier ?? aiObj?.tier,
-      )
-      const spec = PLAN_TIERS.find((p) => p.id === tier) ?? PLAN_TIERS[0]
-      setLatestRefundableChargeId(selectLatestRefundableChargeId(subObj?.charges))
-      const rawStatus =
-        typeof billingRec?.billing_status === 'string'
-          ? billingRec.billing_status
-          : typeof billingRec?.subscription_status === 'string'
-            ? billingRec.subscription_status
-            : typeof billingRec?.status === 'string'
-              ? billingRec.status
-              : null
-      const effectiveStatus =
-        billingRec?.cancel_at_period_end === true && (!rawStatus || rawStatus === 'active')
-          ? 'canceled_at_period_end'
-          : rawStatus
-      setBilling((prev) => ({
-        tier,
-        status: effectiveStatus ?? prev.status,
-        billingPeriod:
-          typeof quota?.billingPeriod === 'string'
-            ? quota.billingPeriod
-            : prev.billingPeriod,
-        renewalDate:
-          typeof billingRec?.renewalDate === 'string'
-            ? billingRec.renewalDate
-            : typeof billingRec?.currentPeriodEnd === 'string'
-              ? billingRec.currentPeriodEnd
-              : typeof billingRec?.current_period_end === 'string'
-                ? billingRec.current_period_end
-                : null,
-        annualReminderDays:
-          typeof billingRec?.annualReminderDays === 'number'
-            ? billingRec.annualReminderDays
-            : 7,
-        byokActive: Boolean(aiObj?.byokActive ?? billingRec?.byokActive),
-        generateUsed:
-          typeof genQuota?.used === 'number'
-            ? genQuota.used
-            : typeof quota?.generateUsed === 'number'
-              ? quota.generateUsed
-              : 0,
-        generateLimit:
-          typeof genQuota?.limit === 'number'
-            ? genQuota.limit
-            : typeof quota?.generateLimit === 'number'
-              ? quota.generateLimit
-              : (spec?.generateLimit ?? 25),
-        imageUsed:
-          typeof imgQuota?.used === 'number'
-            ? imgQuota.used
-            : typeof quota?.imageUsed === 'number'
-              ? quota.imageUsed
-              : 0,
-        imageLimit:
-          typeof imgQuota?.limit === 'number'
-            ? imgQuota.limit
-            : typeof quota?.imageLimit === 'number'
-              ? quota.imageLimit
-              : (spec?.imageLimit ?? 3),
-        failedRetriesReleased:
-          typeof quota?.releasedRetries === 'number' ? quota.releasedRetries : 0,
-      }))
+    let active = true
+    const ep = ++epRef.current
+    const ctrl = new AbortController()
+    setLoading(true); setB(initState()); setCycle('monthly'); setRefundableId(null); setCancelOpen(false); setReceipt(null); setMsg(null)
+    const q = targetOrg ? `?orgId=${encodeURIComponent(targetOrg)}` : ''
+    void Promise.all([
+      getJson('/api/v1/ai/status', { signal: ctrl.signal }),
+      getJson(`/api/v1/billing/status${q}`, { signal: ctrl.signal }),
+    ]).then(([aiRes, subRes]) => {
+      if (!active || ctrl.signal.aborted || epRef.current !== ep) return
+      const snap = parseBillingSnapshot(aiRes.ok ? aiRes.data : null, subRes.ok ? subRes.data : null)
+      setRefundableId(snap.refundableId)
+      setCycle(snap.cycle)
+      setB(snap.state)
+      setLoading(false)
     })
-    return () => {
-      active = false
-      controller.abort()
-    }
+    return () => { active = false; ctrl.abort() }
   }, [activeOrg?.id])
 
-  const handleCheckout = async (planTier: PlanTierId) => {
-    setBusy(true)
-    setStatusMsg(null)
-    try {
-      const res = await fetch('/api/v1/billing/checkout', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          plan_tier: planTier,
-          billing_cycle: billingCycle,
-        }),
-      })
-      const payload: unknown = await res.json().catch(() => null)
-      const rec = asObj(payload)
-      const rawUrl =
-        typeof rec?.url === 'string'
-          ? rec.url
-          : typeof rec?.checkout_url === 'string'
-            ? rec.checkout_url
-            : typeof rec?.checkoutUrl === 'string'
-              ? rec.checkoutUrl
-              : null
-      if (res.ok && rawUrl) {
-        if (!isSafeStripeUrl(rawUrl)) {
-          setStatusMsg('Received an untrusted checkout URL. Redirect blocked for your safety.')
-          return
-        }
-        window.location.assign(rawUrl)
+  const runAction = async (fn: (ep: number) => Promise<void>) => {
+    const ep = epRef.current
+    setBusy(true); setMsg(null); setReceipt(null)
+    try { await fn(ep) } finally { if (epRef.current === ep) setBusy(false) }
+  }
+
+  const openStripe = (kind: 'checkout' | 'portal', tier?: PlanTierId) =>
+    void runAction(async (ep) => {
+      const fb = kind === 'checkout' ? 'Unable to start Stripe checkout.' : 'Unable to open billing portal.'
+      const res = await postJson(
+        `/api/v1/billing/${kind}`,
+        tier ? { plan_tier: tier, billing_cycle: cycle } : {},
+        { fallbackError: fb },
+      )
+      if (epRef.current !== ep) return
+      const url = str(asObj(res.data), 'url', `${kind}_url`, `${kind}Url`)
+      if (res.ok && url) {
+        if (!isSafeStripeUrl(url)) { setTone('error'); setMsg('Untrusted Stripe URL blocked.'); return }
+        window.location.assign(url)
         return
       }
-      setStatusMsg(
-        typeof asObj(rec?.error)?.message === 'string'
-          ? String(asObj(rec?.error)?.message)
-          : 'Unable to start Stripe checkout right now.',
+      setTone('error'); setMsg(res.error ?? fb)
+    })
+
+  const handleCancel = async () => {
+    const ep = epRef.current
+    setBusy(true); setMsg(null); setReceipt(null)
+    try {
+      const fb = 'No active paid subscription to cancel.'
+      const res = await postJson('/api/v1/billing/cancel', {}, { fallbackError: fb })
+      if (epRef.current !== ep) return
+      if (!res.ok) throw new Error(res.error ?? fb)
+      setB((p) => ({ ...p, status: 'canceled_at_period_end' }))
+      setTone('info')
+      setMsg(str(asObj(res.data), 'message') ?? 'Canceled in 1 click. Full access continues until period end.')
+      setCancelOpen(false)
+    } finally { if (epRef.current === ep) setBusy(false) }
+  }
+
+  const handleRefund = () =>
+    void runAction(async (ep) => {
+      const fb = 'No renewal charge within the last 14 days was found.'
+      const res = await postJson(
+        '/api/v1/billing/refunds',
+        { ...(refundableId ? { charge_id: refundableId } : {}), reason: 'self_serve_14_day_renewal_refund' },
+        { fallbackError: fb },
       )
-    } catch {
-      setStatusMsg('Network error while starting Stripe checkout.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const handleBillingPortal = async () => {
-    setBusy(true)
-    setStatusMsg(null)
-    try {
-      const res = await fetch('/api/v1/billing/portal', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
-      })
-      const payload: unknown = await res.json().catch(() => null)
-      const rec = asObj(payload)
-      const rawUrl =
-        typeof rec?.url === 'string'
-          ? rec.url
-          : typeof rec?.portal_url === 'string'
-            ? rec.portal_url
-            : typeof rec?.portalUrl === 'string'
-              ? rec.portalUrl
-              : null
-      if (res.ok && rawUrl) {
-        if (!isSafeStripeUrl(rawUrl)) {
-          setStatusMsg('Received an untrusted billing portal URL. Redirect blocked for your safety.')
-          return
-        }
-        window.location.assign(rawUrl)
-        return
-      }
-      setStatusMsg(
-        typeof asObj(rec?.error)?.message === 'string'
-          ? String(asObj(rec?.error)?.message)
-          : 'Unable to open Stripe billing portal right now.',
-      )
-    } catch {
-      setStatusMsg('Network error while opening Stripe billing portal.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const handleOneClickCancel = async () => {
-    setBusy(true)
-    setStatusMsg(null)
-    try {
-      const res = await fetch('/api/v1/billing/cancel', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
-      })
-      const payload: unknown = await res.json().catch(() => null)
-      const rec = asObj(payload)
+      if (epRef.current !== ep) return
       if (res.ok) {
-        setBilling((prev) => ({ ...prev, status: 'canceled_at_period_end' }))
-        setStatusMsg(
-          typeof rec?.message === 'string'
-            ? rec.message
-            : 'Subscription canceled in 1 click. You keep full access until the end of your current billing period.',
-        )
-      } else {
-        setStatusMsg(
-          typeof asObj(rec?.error)?.message === 'string'
-            ? String(asObj(rec?.error)?.message)
-            : 'No active paid subscription to cancel, or billing service is offline.',
-        )
-      }
-    } catch {
-      setStatusMsg('Network error while canceling subscription.')
-    } finally {
-      setBusy(false)
-    }
-  }
+        setReceipt(str(asObj(res.data), 'refundId', 'refund_id') ?? 'RFND-ISSUED')
+        setRefundableId(null); setTone('success')
+        setMsg('14-day renewal refund processed immediately.')
+      } else { setTone('error'); setMsg(res.error ?? fb) }
+    })
 
-  const handleSelfServeRefund = async () => {
-    setBusy(true)
-    setStatusMsg(null)
-    setRefundReceipt(null)
-    try {
-      const res = await fetch('/api/v1/billing/refunds', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...(latestRefundableChargeId ? { charge_id: latestRefundableChargeId } : {}),
-          reason: 'self_serve_14_day_renewal_refund',
-        }),
-      })
-      const payload: unknown = await res.json().catch(() => null)
-      const rec = asObj(payload)
-      if (res.ok) {
-        const id =
-          typeof rec?.refundId === 'string'
-            ? rec.refundId
-            : typeof rec?.refund_id === 'string'
-              ? rec.refund_id
-              : 'RFND-ISSUED'
-        setRefundReceipt(id)
-        setStatusMsg(
-          '14-day renewal refund processed immediately. No support ticket or retention survey required.',
-        )
-      } else {
-        setStatusMsg(
-          typeof asObj(rec?.error)?.message === 'string'
-            ? String(asObj(rec?.error)?.message)
-            : 'No renewal charge within the last 14 days was found for this workspace.',
-        )
-      }
-    } catch {
-      setStatusMsg('Network error while requesting 14-day renewal refund.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const genPct = Math.min(
-    100,
-    Math.round((billing.generateUsed / Math.max(1, billing.generateLimit)) * 100),
-  )
-  const imgPct = Math.min(
-    100,
-    Math.round((billing.imageUsed / Math.max(1, billing.imageLimit)) * 100),
-  )
+  const recTier: PlanTierId | null = b.tier === 'enterprise' ? null : b.tier === 'studio' ? 'enterprise' : 'studio'
+  const [statusLabel, statusTone, statusDot] = STATUS_META[b.status] ?? [b.status.replace(/_/g, ' '), 'neutral' as StatusPillTone, false]
+  const renewalText = b.renewalDate ? formatUtcShort(b.renewalDate) : null
 
   return (
-    <div style={appUi.stack}>
-      <header style={appUi.card}>
-        <div style={appUi.rowBetween}>
-          <div>
-            <p className="eyebrow" style={{ margin: 0 }}>
-              Anti-Dark-Pattern Billing &amp; AI Quota Ledger
-            </p>
-            <h1 style={{ fontSize: 'var(--text-xl)', marginTop: 4 }}>
-              Transparent Usage, 1-Click Cancel &amp; 14-Day Refund
-            </h1>
-          </div>
-          <div style={appUi.row}>
-            <span className="badge badge-green">
-              {billing.annualReminderDays}-Day Annual Renewal Reminder Active
-            </span>
-            <span className={billing.byokActive ? 'badge badge-ink' : 'badge'}>
-              {billing.byokActive ? 'BYOK Mode Active (0 Dante Quota Used)' : 'Dante Hosted AI'}
-            </span>
-          </div>
-        </div>
-        {statusMsg && (
-          <p role="status" style={appUi.statusBanner}>
-            {statusMsg}
-            {refundReceipt ? ` (Receipt: ${refundReceipt})` : ''}
-          </p>
-        )}
-      </header>
+    <div className="dapp-stack">
+      <PageHeader
+        eyebrow="Anti-Dark-Pattern Billing & AI Quota Ledger"
+        title="Transparent Usage, 1-Click Cancel & 14-Day Refund"
+        description="Track monthly hosted AI metering, compare plans, and cancel or refund directly without contacting support."
+        actions={!loading ? (
+          <StatusPill tone={b.byokActive ? 'blue' : 'neutral'} dot>
+            {b.byokActive ? 'BYOK Active — 0 Platform Credits Used' : 'Dante Hosted AI'}
+          </StatusPill>
+        ) : null}
+      />
 
-      <section style={appUi.card}>
-        <div style={appUi.rowBetween}>
-          <h2 style={{ fontSize: 'var(--text-lg)' }}>
-            Real-Time Monthly AI Quota Meter ({billing.billingPeriod})
-          </h2>
-          <span className="badge badge-green">
-            0 units charged for failed or safety-blocked retries
-          </span>
-        </div>
-
-        <div className="grid grid-2">
-          <div className="well" style={{ display: 'grid', gap: 8 }}>
-            <div style={appUi.rowBetween}>
-              <strong>Text Generation (Scripts, Hooks, Speakability)</strong>
-              <span className="mono tabular">
-                {billing.generateUsed} / {billing.generateLimit}
-              </span>
-            </div>
-            <div
-              role="progressbar"
-              aria-label="Monthly AI text generation quota"
-              aria-valuenow={billing.generateUsed}
-              aria-valuemin={0}
-              aria-valuemax={billing.generateLimit}
-              style={{
-                height: 8,
-                borderRadius: 'var(--radius-pill)',
-                background: 'var(--fill-hover)',
-                overflow: 'hidden',
-              }}
-            >
-              <div
-                style={{
-                  width: `${genPct}%`,
-                  height: '100%',
-                  background: 'var(--accent)',
-                }}
-              />
-            </div>
+      {cycle === 'monthly' && !dismissed ? (
+        <Alert variant="success" role="status">
+          <div className="dapp-flex dapp-gap-2 dapp-grow">
+            <SparklesIcon width={15} height={15} />
+            <span><strong>Save 20% with annual billing</strong> · {b.annualReminderDays}-day advance email reminder before every renewal</span>
           </div>
-
-          <div className="well" style={{ display: 'grid', gap: 8 }}>
-            <div style={appUi.rowBetween}>
-              <strong>Thumbnail &amp; Concept Images</strong>
-              <span className="mono tabular">
-                {billing.imageUsed} / {billing.imageLimit}
-              </span>
-            </div>
-            <div
-              role="progressbar"
-              aria-label="Monthly AI image generation quota"
-              aria-valuenow={billing.imageUsed}
-              aria-valuemin={0}
-              aria-valuemax={billing.imageLimit}
-              style={{
-                height: 8,
-                borderRadius: 'var(--radius-pill)',
-                background: 'var(--fill-hover)',
-                overflow: 'hidden',
-              }}
-            >
-              <div
-                style={{
-                  width: `${imgPct}%`,
-                  height: '100%',
-                  background: 'var(--fg)',
-                }}
-              />
-            </div>
+          <div className="dapp-flex dapp-gap-2">
+            <Button variant="secondary" size="sm" onClick={() => setCycle('annual')}>Switch to Annual</Button>
+            <Button variant="ghost" size="icon-sm" aria-label="Dismiss annual billing banner" onClick={() => setDismissed(true)}><CloseIcon /></Button>
           </div>
-        </div>
+        </Alert>
+      ) : null}
 
-        <p className="text-secondary" style={{ fontSize: 'var(--text-xs)' }}>
-          Idempotent atomic quota ledger guarantee: upstream 429/5xx errors, network timeouts, and safety-blocked candidates automatically release their pre-reservation with{' '}
-          <strong>0 units charged</strong> ({billing.failedRetriesReleased} retries auto-released this cycle).
-        </p>
-      </section>
+      {msg ? <NoticeBanner tone={receipt ? 'success' : tone}>{msg}{receipt ? ` (Receipt: ${receipt})` : ''}</NoticeBanner> : null}
 
-      <section style={appUi.card}>
-        <div style={appUi.rowBetween}>
-          <h2 style={{ fontSize: 'var(--text-lg)' }}>Plan Tiers</h2>
-          <div className="segmented" role="group" aria-label="Billing cycle">
-            <button
-              type="button"
-              aria-pressed={billingCycle === 'monthly'}
-              onClick={() => setBillingCycle('monthly')}
-            >
-              Monthly
-            </button>
-            <button
-              type="button"
-              aria-pressed={billingCycle === 'annual'}
-              onClick={() => setBillingCycle('annual')}
-            >
-              Annual
-            </button>
-          </div>
-        </div>
-        <div className="grid grid-4">
-          {PLAN_TIERS.map((plan) => {
-            const isCurrent = plan.id === billing.tier
+      <SectionBlock
+        title={`Real-Time Monthly AI Quota Ledger (${b.billingPeriod})`}
+        actions={<Badge variant="secondary" className="font-mono tabular"><ClockIcon width={13} height={13} /><span>Resets {nextUtcReset(b.billingPeriod)}</span></Badge>}
+      >
+        <SettingsGroup>
+          {loading ? <SectionRow layout="stacked"><SkeletonRows rows={3} /></SectionRow> : (
+            <>
+              <SectionRow layout="inline" label="Text Generation (Scripts, Hooks, Speakability)" description={`${cnt(Math.max(0, b.generateLimit - b.generateUsed), 'run', 'runs')} remaining this cycle`}>
+                <SegmentedMeter value={b.generateUsed} max={b.generateLimit} meta={`${b.generateUsed.toLocaleString()} / ${b.generateLimit.toLocaleString()}`} ariaLabel="Text generation monthly quota" />
+              </SectionRow>
+              <SectionRow layout="inline" label="Thumbnail & Concept Images" description={`${cnt(Math.max(0, b.imageLimit - b.imageUsed), 'run', 'runs')} remaining this cycle`}>
+                <SegmentedMeter value={b.imageUsed} max={b.imageLimit} meta={`${b.imageUsed.toLocaleString()} / ${b.imageLimit.toLocaleString()}`} ariaLabel="Thumbnail and concept image monthly quota" />
+              </SectionRow>
+              <SectionRow layout="inline" label="0-Charge Retry Guarantee" description={`429/5xx errors, timeouts, and safety blocks auto-release with 0 units charged (${cnt(b.failedRetriesReleased, 'retry', 'retries')} released).`}>
+                <StatusPill tone="green" dot>Protected</StatusPill>
+              </SectionRow>
+            </>
+          )}
+        </SettingsGroup>
+      </SectionBlock>
+
+      <SectionBlock
+        title="Plan Tiers"
+        description="Switch cadence or upgrade your workspace tier at any time."
+        actions={
+          <TabBar
+            ariaLabel="Billing cycle"
+            variant="pill"
+            value={cycle}
+            onChange={(id) => setCycle(id === 'annual' ? 'annual' : 'monthly')}
+            items={[{ id: 'monthly', label: 'Monthly' }, { id: 'annual', label: 'Annual · Save 20%' }]}
+          />
+        }
+      >
+        <div className="dapp-grid-4">
+          {TIERS.map(([id, name, mo, yr, yrCap, , , highlights]) => {
+            const isCurrent = !loading && id === b.tier
+            const isRec = !loading && !isCurrent && id === recTier
+            const caption = cycle === 'annual' && yrCap ? yrCap : id === 'free' ? 'Free forever · local-first' : 'billed monthly'
             return (
-              <article
-                key={plan.id}
-                className="panel"
-                style={{
-                  display: 'grid',
-                  gap: 10,
-                  alignContent: 'start',
-                  boxShadow: isCurrent ? 'var(--border-inset-strong)' : 'var(--border-inset)',
-                }}
-              >
-                <div style={appUi.rowBetween}>
-                  <strong>{plan.name}</strong>
-                  {isCurrent && <span className="badge badge-ink">Current</span>}
+              <Card key={id} className={`justify-between gap-5 p-5${isCurrent ? ' dapp-tier-current' : isRec ? ' dapp-tier-rec' : ''}`}>
+                <div className="dapp-stack-sm">
+                  <div className="dapp-row-between">
+                    <span className="dapp-row-label">{name}</span>
+                    {isCurrent ? <Badge variant="secondary">Current Plan</Badge> : isRec ? <Badge variant="info">Recommended</Badge> : null}
+                  </div>
+                  <div>
+                    <div className="dapp-stat-value">{cycle === 'annual' ? yr : mo}</div>
+                    <div className="dapp-muted tabular">{caption}</div>
+                  </div>
+                  <div className="dapp-field">
+                    {highlights.map((h) => (
+                      <div key={h} className="dapp-flex dapp-gap-2 dapp-muted"><CheckIcon width={14} height={14} /><span>{h}</span></div>
+                    ))}
+                  </div>
                 </div>
-                <div className="tabular" style={{ fontSize: 'var(--text-xl)', fontWeight: 500 }}>
-                  {plan.price}
-                </div>
-                <ul
-                  style={{
-                    paddingLeft: 16,
-                    display: 'grid',
-                    gap: 4,
-                    fontSize: 'var(--text-xs)',
-                    color: 'var(--text-secondary)',
-                  }}
-                >
-                  {plan.highlights.map((item) => (
-                    <li key={item}>{item}</li>
-                  ))}
-                </ul>
-                {!isCurrent && plan.id !== 'free' && (
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ink btn-block"
-                    disabled={busy}
-                    onClick={() => void handleCheckout(plan.id)}
+                {!isCurrent && id !== 'free' ? (
+                  <Button
+                    variant={isRec ? 'default' : 'secondary'}
+                    className="w-full"
+                    disabled={loading || busy}
+                    onClick={() => openStripe('checkout', id)}
                   >
-                    Upgrade to {plan.name}
-                  </button>
-                )}
-              </article>
+                    {RANK[id] > RANK[b.tier] ? `Upgrade to ${name}` : `Switch to ${name}`}
+                  </Button>
+                ) : null}
+              </Card>
             )
           })}
         </div>
-      </section>
+      </SectionBlock>
 
-      <section style={appUi.card}>
-        <div style={appUi.rowBetween}>
-          <h2 style={{ fontSize: 'var(--text-lg)' }}>Anti-Dark-Pattern Subscription Controls</h2>
-          <span className="badge">
-            Status: {billing.status}
-            {billing.renewalDate ? ` · Renews ${billing.renewalDate}` : ''}
-          </span>
-        </div>
-        <p className="text-secondary">
-          No phone calls, no hidden retention flows, and no surprise annual charges. We email you 7 days before every annual renewal and offer instant self-serve cancellation and 14-day renewal refunds.
-        </p>
-        <div style={appUi.row}>
-          <button
-            type="button"
-            className="btn btn-raised"
-            disabled={busy}
-            onClick={() => void handleBillingPortal()}
-          >
-            Manage Billing &amp; Invoices
-          </button>
-          <button
-            type="button"
-            className="btn btn-raised"
-            disabled={busy}
-            onClick={() => void handleOneClickCancel()}
-          >
-            1-Click Cancel Subscription
-          </button>
-          <button
-            type="button"
-            className="btn btn-ink"
-            disabled={busy}
-            onClick={() => void handleSelfServeRefund()}
-          >
-            1-Click Self-Serve 14-Day Renewal Refund
-          </button>
-        </div>
-      </section>
+      <SectionBlock
+        title="Anti-Dark-Pattern Subscription Controls"
+        description={`No phone calls or retention surveys. We email you ${b.annualReminderDays} days before every annual renewal.`}
+        actions={!loading ? (
+          <>
+            <StatusPill tone={statusTone} dot={statusDot}>{statusLabel}</StatusPill>
+            {renewalText ? <Badge variant="secondary" className="font-mono tabular">{b.status === 'canceled_at_period_end' ? `Access until ${renewalText}` : `Next billing ${renewalText}`}</Badge> : null}
+          </>
+        ) : null}
+      >
+        <SettingsGroup>
+          {loading ? <SectionRow layout="stacked"><SkeletonRows rows={3} /></SectionRow> : (
+            <>
+              <SectionRow layout="inline" label="Billing Portal & Invoices" description="Download invoices, update payment methods, or review statements in Stripe.">
+                <Button disabled={busy} onClick={() => openStripe('portal')}>
+                  <span>Manage Billing &amp; Invoices</span><ExternalLinkIcon />
+                </Button>
+              </SectionRow>
+              <SectionRow
+                layout="inline"
+                label={
+                  <span className="dapp-flex dapp-gap-2 dapp-wrap">
+                    <span>14-Day Renewal Refund</span>
+                    <StatusPill tone={refundableId ? 'green' : 'neutral'} dot={Boolean(refundableId)}>
+                      {refundableId ? 'Refundable renewal found' : '14-day policy'}
+                    </StatusPill>
+                  </span>
+                }
+                description="Self-serve refund for any renewal charge within the last 14 days."
+              >
+                <Button variant="secondary" disabled={busy} onClick={handleRefund}>
+                  1-Click Self-Serve 14-Day Refund
+                </Button>
+              </SectionRow>
+              <SectionRow layout="inline" label="Instant Cancellation" description="Cancel in 1 click while keeping full access through period end.">
+                <Button variant="destructive-outline" disabled={busy || b.status === 'canceled_at_period_end' || b.status === 'canceled'} onClick={() => setCancelOpen(true)}>
+                  {b.status === 'canceled' ? 'Subscription Canceled' : b.status === 'canceled_at_period_end' ? 'Cancellation Scheduled' : '1-Click Cancel Subscription'}
+                </Button>
+              </SectionRow>
+            </>
+          )}
+        </SettingsGroup>
+      </SectionBlock>
+
+      <ConfirmDialog
+        open={cancelOpen}
+        title="Cancel subscription?"
+        description={<>Full access continues until <strong>{renewalText ?? 'period end'}</strong>, then reverts to Local Free with zero data loss.</>}
+        confirmLabel="Cancel Subscription"
+        cancelLabel="Keep Plan"
+        tone="danger"
+        onConfirm={handleCancel}
+        onCancel={() => setCancelOpen(false)}
+      />
     </div>
   )
 }

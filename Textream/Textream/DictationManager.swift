@@ -6,10 +6,16 @@
 //
 
 import Foundation
+import OSLog
 import Speech
 import AVFoundation
 import AppKit
 import DanteSynthesisKit
+
+private let dictationCaptureLogger = Logger(
+    subsystem: Bundle.main.bundleIdentifier ?? DanteAppLinks.bundleIdentifier,
+    category: "DictationManager"
+)
 
 enum DictationOfflineSpeechStatus: Equatable {
     case localModelReady(filename: String, displayName: String)
@@ -121,6 +127,7 @@ class DictationManager {
     @ObservationIgnored nonisolated(unsafe) private var audioEngine: AVAudioEngine?
     @ObservationIgnored nonisolated(unsafe) private var configurationChangeObserver: Any?
     private var suppressConfigChange: Bool = false
+    private var configChangeSuppressionGeneration: UInt64 = 0
     @ObservationIgnored nonisolated(unsafe) private var pendingRestart: DispatchWorkItem?
     @ObservationIgnored nonisolated private let requestLock = NSLock()
     private var shouldRecord: Bool = false
@@ -468,6 +475,8 @@ class DictationManager {
     }
 
     private func stopAudioCapture() {
+        configChangeSuppressionGeneration &+= 1
+        suppressConfigChange = false
         pendingRestart?.cancel()
         pendingRestart = nil
         rolloverBackstopTimer?.invalidate()
@@ -537,9 +546,12 @@ class DictationManager {
                 AudioUnitUninitialize(audioUnit)
                 AudioUnitInitialize(audioUnit)
             }
+            configChangeSuppressionGeneration &+= 1
+            let expectedSuppressionGeneration = configChangeSuppressionGeneration
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
                 guard let self,
-                      self.sessionGeneration == expectedSessionGeneration else { return }
+                      self.sessionGeneration == expectedSessionGeneration,
+                      self.configChangeSuppressionGeneration == expectedSuppressionGeneration else { return }
                 self.suppressConfigChange = false
             }
         }
@@ -588,9 +600,8 @@ class DictationManager {
         }
 
         let inputNode = captureEngine.inputNode
-        let recordingFormat = inputNode.outputFormat(forBus: 0)
-
-        guard recordingFormat.sampleRate > 0, recordingFormat.channelCount > 0 else {
+        guard let recordingFormat = AudioInputFormatValidation.validateCaptureSource(node: inputNode, bus: 0) else {
+            cleanup()
             if retryCount < maxRetries {
                 retryCount += 1
                 scheduleRestart(after: 0.5)
@@ -623,63 +634,76 @@ class DictationManager {
         var framesSinceWaveformUpdate = waveformFrameInterval
         var wasGateOpen = true
 
-        inputNode.installTap(
-            onBus: 0,
-            bufferSize: speechCaptureBufferSize(for: tapFormat),
-            format: tapFormat
-        ) { [weak self] buffer, _ in
-            let gateSnapshot = AudioInputGate.shared.snapshot()
-            guard gateSnapshot.isOpen else {
-                if wasGateOpen {
-                    wasGateOpen = false
-                    self?.resetLocalConverterOnGateClose()
+        do {
+            try AudioInputTapGuard.installTapSafely(
+                on: inputNode,
+                bus: 0,
+                bufferSize: speechCaptureBufferSize(for: tapFormat),
+                format: tapFormat
+            ) { [weak self] buffer, _ in
+                let gateSnapshot = AudioInputGate.shared.snapshot()
+                guard gateSnapshot.isOpen else {
+                    if wasGateOpen {
+                        wasGateOpen = false
+                        self?.resetLocalConverterOnGateClose()
+                    }
+                    return
                 }
-                return
-            }
-            wasGateOpen = true
-            self?.appendBuffer(buffer)
+                wasGateOpen = true
+                self?.appendBuffer(buffer)
 
-            framesSinceWaveformUpdate &+= buffer.frameLength
-            guard framesSinceWaveformUpdate >= waveformFrameInterval else { return }
-            framesSinceWaveformUpdate %= waveformFrameInterval
+                framesSinceWaveformUpdate &+= buffer.frameLength
+                guard framesSinceWaveformUpdate >= waveformFrameInterval else { return }
+                framesSinceWaveformUpdate %= waveformFrameInterval
 
-            guard let channelData = buffer.floatChannelData?[0] else { return }
-            let frameLength = Int(buffer.frameLength)
-            var sum: Float = 0
-            for i in 0..<frameLength {
-                let sample = channelData[i]
-                if sample.isFinite {
-                    sum += sample * sample
+                guard let channelData = buffer.floatChannelData?[0] else { return }
+                let frameLength = Int(buffer.frameLength)
+                var sum: Float = 0
+                for i in 0..<frameLength {
+                    let sample = channelData[i]
+                    if sample.isFinite {
+                        sum += sample * sample
+                    }
                 }
-            }
-            let rms = sqrt(sum / Float(max(frameLength, 1)))
-            let level = CGFloat(min(rms * 5, 1.0))
+                let rms = sqrt(sum / Float(max(frameLength, 1)))
+                let level = CGFloat(min(rms * 5, 1.0))
 
-            let expectedGateGeneration = gateSnapshot.generation
-            DispatchQueue.main.async {
-                let currentGate = AudioInputGate.shared.snapshot()
-                guard currentGate.isOpen, currentGate.generation == expectedGateGeneration else { return }
-                guard let self,
-                      self.shouldRecord,
-                      self.isRecording,
-                      self.sessionGeneration == expectedSessionGeneration else { return }
-                var nextLevels = self.audioLevels
-                nextLevels.append(level)
-                if nextLevels.count > 40 {
-                    nextLevels.removeFirst(nextLevels.count - 40)
-                }
-                self.audioLevels = nextLevels
+                let expectedGateGeneration = gateSnapshot.generation
+                DispatchQueue.main.async {
+                    let currentGate = AudioInputGate.shared.snapshot()
+                    guard currentGate.isOpen, currentGate.generation == expectedGateGeneration else { return }
+                    guard let self,
+                          self.shouldRecord,
+                          self.isRecording,
+                          self.sessionGeneration == expectedSessionGeneration else { return }
+                    var nextLevels = self.audioLevels
+                    nextLevels.append(level)
+                    if nextLevels.count > 40 {
+                        nextLevels.removeFirst(nextLevels.count - 40)
+                    }
+                    self.audioLevels = nextLevels
 
-                if !usesLocalEngine {
-                    let now = ProcessInfo.processInfo.systemUptime
-                    if self.restartPolicy.shouldRestart(level: level, at: now) {
-                        self.requestLock.lock()
-                        let activeApple = self.appleSession
-                        self.requestLock.unlock()
-                        activeApple?.rollover()
+                    if !usesLocalEngine {
+                        let now = ProcessInfo.processInfo.systemUptime
+                        if self.restartPolicy.shouldRestart(level: level, at: now) {
+                            self.requestLock.lock()
+                            let activeApple = self.appleSession
+                            self.requestLock.unlock()
+                            activeApple?.rollover()
+                        }
                     }
                 }
             }
+        } catch {
+            dictationCaptureLogger.error("AVAudioNode.installTap failed: \(error.localizedDescription, privacy: .public)")
+            cleanup()
+            if retryCount < maxRetries {
+                retryCount += 1
+                scheduleRestart(after: 0.5)
+            } else {
+                fail("Audio input is switching or unavailable. Check your microphone selection and try again.")
+            }
+            return
         }
 
         // Install consumers before starting capture so the first buffer is retained.
@@ -707,6 +731,8 @@ class DictationManager {
             isStarting = false
             isRecording = true
         } catch {
+            dictationCaptureLogger.error("AVAudioEngine.start failed: \(error.localizedDescription, privacy: .public)")
+            cleanup()
             if retryCount < maxRetries {
                 retryCount += 1
                 scheduleRestart(after: 0.5)

@@ -214,47 +214,56 @@ nonisolated final class RambleAudioTapBridge: Sendable {
         onLevel: (@Sendable (CGFloat, CGFloat, Bool) -> Void)? = nil,
         onFormatChange: @escaping @Sendable () -> Void
     ) -> Bool {
-        let hwFormat = inputNode.outputFormat(forBus: 0)
-        guard hwFormat.sampleRate > 0,
-              hwFormat.channelCount > 0,
-              hwFormat.commonFormat != .otherFormat else {
+        guard AudioInputFormatValidation.validateCaptureSource(node: inputNode, bus: 0) != nil else {
             return false
         }
 
         inputNode.removeTap(onBus: 0)
         // Pass format: nil so CoreAudio delivers the hardware's native format
-        // without crashing on Bluetooth HFP (16 kHz) or USB-C (48 kHz) routes.
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
-            guard buffer.frameLength > 0 else { return }
-            if let inputGate, !inputGate.isOpen {
-                bridge.recordLevel(rms: 0, peak: 0, isClipping: false)
-                return
-            }
-            let fingerprint = AudioFormatFingerprint.from(audioFormat: buffer.format)
-            if bridge.consume(buffer: buffer, incomingFingerprint: fingerprint) {
-                onFormatChange()
-                return
-            }
+        // without crashing on Bluetooth HFP (16 kHz) or USB-C (48 kHz) routes,
+        // invoking installTap directly inside Objective-C @try/@catch (zero Swift
+        // frames unwound on NSException).
+        do {
+            try DanteObjCExceptionCatcher.installTap(
+                on: inputNode,
+                bus: 0,
+                bufferSize: 1024,
+                format: nil
+            ) { buffer, _ in
+                guard buffer.frameLength > 0 else { return }
+                if let inputGate, !inputGate.isOpen {
+                    bridge.recordLevel(rms: 0, peak: 0, isClipping: false)
+                    return
+                }
+                let fingerprint = AudioFormatFingerprint.from(audioFormat: buffer.format)
+                if bridge.consume(buffer: buffer, incomingFingerprint: fingerprint) {
+                    onFormatChange()
+                    return
+                }
 
-            if let meter = AudioSampleLevelMeter.measure(from: buffer) {
-                if let onLevel {
-                    let now = ProcessInfo.processInfo.systemUptime
-                    if let sample = bridge.coalescedLevel(
-                        rms: meter.rmsLinear,
-                        peak: meter.peakLinear,
-                        isClipping: meter.isClipping,
-                        at: now
-                    ) {
-                        onLevel(sample.rms, sample.peak, sample.isClipping)
+                if let meter = AudioSampleLevelMeter.measure(from: buffer) {
+                    if let onLevel {
+                        let now = ProcessInfo.processInfo.systemUptime
+                        if let sample = bridge.coalescedLevel(
+                            rms: meter.rmsLinear,
+                            peak: meter.peakLinear,
+                            isClipping: meter.isClipping,
+                            at: now
+                        ) {
+                            onLevel(sample.rms, sample.peak, sample.isClipping)
+                        }
+                    } else {
+                        bridge.recordLevel(
+                            rms: meter.rmsLinear,
+                            peak: meter.peakLinear,
+                            isClipping: meter.isClipping
+                        )
                     }
-                } else {
-                    bridge.recordLevel(
-                        rms: meter.rmsLinear,
-                        peak: meter.peakLinear,
-                        isClipping: meter.isClipping
-                    )
                 }
             }
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            return false
         }
         return true
     }
@@ -363,33 +372,51 @@ nonisolated final class RambleAudioEngineBox: Sendable {
         try session.setActive(true)
         state.withLock { $0.ownsActiveAudioSession = true }
 
-        try state.withLock { s in
-            if let previous = s.engine {
-                previous.inputNode.removeTap(onBus: 0)
-                previous.stop()
-                previous.reset()
-                s.engine = nil
-            }
+        // Bounded settle retries (up to 3 attempts, 200 ms apart) absorb transient
+        // Bluetooth HFP / CoreAudio HAL transitions immediately after setActive(true).
+        let maxAttempts = 3
+        var lastStartError: Error?
+        for attempt in 1...maxAttempts {
+            do {
+                try state.withLock { s in
+                    if let previous = s.engine {
+                        previous.inputNode.removeTap(onBus: 0)
+                        previous.stop()
+                        previous.reset()
+                        s.engine = nil
+                    }
 
-            let engine = AVAudioEngine()
-            let inputNode = engine.inputNode
-            guard RambleAudioTapBridge.installTap(
-                on: inputNode,
-                bridge: bridge,
-                inputGate: inputGate,
-                onLevel: onLevel,
-                onFormatChange: onFormatChange
-            ) else {
-                throw NSError(
-                    domain: "com.dante.ramble.audio",
-                    code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "Microphone input returned an invalid audio format."]
-                )
-            }
+                    let engine = AVAudioEngine()
+                    let inputNode = engine.inputNode
+                    guard RambleAudioTapBridge.installTap(
+                        on: inputNode,
+                        bridge: bridge,
+                        inputGate: inputGate,
+                        onLevel: onLevel,
+                        onFormatChange: onFormatChange
+                    ) else {
+                        throw NSError(
+                            domain: "com.dante.ramble.audio",
+                            code: 1,
+                            userInfo: [NSLocalizedDescriptionKey: "Microphone input is switching or returned an invalid audio format."]
+                        )
+                    }
 
-            engine.prepare()
-            try engine.start()
-            s.engine = engine
+                    engine.prepare()
+                    try engine.start()
+                    s.engine = engine
+                }
+                lastStartError = nil
+                break
+            } catch {
+                lastStartError = error
+                if attempt < maxAttempts {
+                    Thread.sleep(forTimeInterval: 0.2)
+                }
+            }
+        }
+        if let lastStartError {
+            throw lastStartError
         }
         return session.currentRoute.inputs.first?.portName
     }

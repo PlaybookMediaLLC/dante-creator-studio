@@ -1,22 +1,9 @@
 import { createFileRoute, Link } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
-import { appUi } from '../components/studioAppContext'
+import { type FormEvent, useEffect, useState } from 'react'
+import { Button, Input, Label } from '@/components/ui'
+import { AuthCardFrame, NoticeBanner, postJson } from '../components/app'
 
-const MIN_RESET_PASSWORD_LENGTH = 12
-
-function extractErrorMessage(payload: unknown, fallback: string): string {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    return fallback
-  }
-  const rec = payload as Record<string, unknown>
-  if (typeof rec.message === 'string' && rec.message.trim()) return rec.message
-  if (rec.error && typeof rec.error === 'object' && !Array.isArray(rec.error)) {
-    const errRec = rec.error as Record<string, unknown>
-    if (typeof errRec.message === 'string' && errRec.message.trim()) return errRec.message
-  }
-  if (typeof rec.error === 'string' && rec.error.trim()) return rec.error
-  return fallback
-}
+const MIN_LEN = 12
 
 export const Route = createFileRoute('/app/reset-password')({
   head: () => ({
@@ -43,143 +30,96 @@ function ResetPasswordPage() {
     const params = new URLSearchParams(window.location.search)
     const queryToken = params.get('token')?.trim() ?? ''
     const queryError = params.get('error')?.trim() ?? ''
-
-    if (queryToken) {
-      setToken(queryToken)
-    }
+    if (queryToken) setToken(queryToken)
     if (queryError) {
-      setErrorMessage('This password reset link is invalid or has expired. Request a new link to continue.')
+      setErrorMessage('This password reset link is invalid or expired. Request a new link.')
     }
-    if (window.location.search) {
-      window.history.replaceState({}, '', '/app/reset-password')
-    }
+    if (window.location.search) window.history.replaceState({}, '', '/app/reset-password')
   }, [])
 
-  const handleSubmit = async (event: React.FormEvent) => {
-    event.preventDefault()
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault()
     setErrorMessage(null)
     setStatusMessage(null)
-
-    if (!token) {
-      setErrorMessage('Missing reset token. Open the link from your password reset email or request a new one.')
-      return
+    if (!token) return setErrorMessage('Missing reset token. Open the link from your reset email.')
+    if (newPassword.length < MIN_LEN) {
+      return setErrorMessage(`New password must be at least ${MIN_LEN} characters long.`)
     }
-    if (newPassword.length < MIN_RESET_PASSWORD_LENGTH) {
-      setErrorMessage(`New password must be at least ${MIN_RESET_PASSWORD_LENGTH} characters long.`)
-      return
-    }
-    if (newPassword !== confirmPassword) {
-      setErrorMessage('Passwords do not match.')
-      return
-    }
+    if (newPassword !== confirmPassword) return setErrorMessage('Passwords do not match.')
 
     setBusy(true)
-    try {
-      const res = await fetch('/api/auth/reset-password', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token, newPassword }),
-      })
-      const payload: unknown = await res.json().catch(() => null)
-      if (!res.ok) {
-        setErrorMessage(
-          extractErrorMessage(
-            payload,
-            'Could not reset password. The reset link may have expired.',
-          ),
-        )
-        return
-      }
-      setCompleted(true)
-      setNewPassword('')
-      setConfirmPassword('')
-      setToken('')
-      setStatusMessage('Password updated. You can now sign in to Dante Studio with your new password.')
-    } catch {
-      setErrorMessage('Network error while resetting password. Please try again.')
-    } finally {
-      setBusy(false)
-    }
+    const res = await postJson(
+      '/api/auth/reset-password',
+      { token, newPassword },
+      { fallbackError: 'Could not reset password. The reset link may have expired.' },
+    )
+    setBusy(false)
+    if (!res.ok) return setErrorMessage(res.error)
+    setCompleted(true)
+    setNewPassword('')
+    setConfirmPassword('')
+    setToken('')
+    setStatusMessage('Password updated. You can now sign in with your new password.')
   }
 
   return (
-    <section style={{ maxWidth: 480, margin: '48px auto 72px', padding: '0 20px' }}>
-      <div style={appUi.card}>
-        <header style={{ display: 'grid', gap: 6 }}>
-          <p className="eyebrow" style={{ margin: 0 }}>
-            Dante for Creators · Account Recovery
-          </p>
-          <h1 style={{ fontSize: 'var(--text-xl)' }}>Choose a New Password</h1>
-          <p className="text-secondary">
-            Enter a strong password of at least {MIN_RESET_PASSWORD_LENGTH} characters to regain access to your Dante Studio workspace.
-          </p>
-        </header>
-
-        {!completed ? (
-          <form onSubmit={handleSubmit} style={{ display: 'grid', gap: 12 }}>
-            <div style={appUi.field}>
-              <label htmlFor="reset-new-password" style={appUi.label}>
-                New password (minimum {MIN_RESET_PASSWORD_LENGTH} characters)
-              </label>
-              <input
-                id="reset-new-password"
-                type="password"
-                required
-                minLength={MIN_RESET_PASSWORD_LENGTH}
-                autoComplete="new-password"
-                placeholder="••••••••••••"
-                style={appUi.input}
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-              />
-            </div>
-
-            <div style={appUi.field}>
-              <label htmlFor="reset-confirm-password" style={appUi.label}>
-                Confirm new password
-              </label>
-              <input
-                id="reset-confirm-password"
-                type="password"
-                required
-                minLength={MIN_RESET_PASSWORD_LENGTH}
-                autoComplete="new-password"
-                placeholder="••••••••••••"
-                style={appUi.input}
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="btn btn-ink btn-block"
-              style={{ height: 38 }}
-              disabled={busy || !token}
-            >
-              {busy ? 'Updating Password…' : 'Update Password'}
-            </button>
-          </form>
-        ) : null}
-
-        {statusMessage && (
-          <p role="status" style={appUi.statusBanner}>
-            {statusMessage}
-          </p>
-        )}
-        {errorMessage && (
-          <p role="alert" style={appUi.errorBanner}>
-            {errorMessage}
-          </p>
-        )}
-
-        <div style={appUi.rowBetween}>
-          <Link to="/app" className="btn btn-raised btn-block" style={{ textAlign: 'center' }}>
+    <AuthCardFrame
+      title="Choose a New Password"
+      description={`Enter a strong password of at least ${MIN_LEN} characters to regain access to your workspace.`}
+      footer={
+        <span>
+          Remembered your password?{' '}
+          <Link to="/app" className="dapp-link">
             Back to Sign In
           </Link>
-        </div>
-      </div>
-    </section>
+        </span>
+      }
+    >
+      {!completed ? (
+        <form onSubmit={handleSubmit} className="grid gap-3.5">
+          <div className="grid gap-1.5">
+            <Label htmlFor="reset-new-password">New password (minimum {MIN_LEN} characters)</Label>
+            <Input
+              id="reset-new-password"
+              type="password"
+              required
+              minLength={MIN_LEN}
+              autoComplete="new-password"
+              placeholder="••••••••••••"
+              className="h-11"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+            />
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor="reset-confirm-password">Confirm new password</Label>
+            <Input
+              id="reset-confirm-password"
+              type="password"
+              required
+              minLength={MIN_LEN}
+              autoComplete="new-password"
+              placeholder="••••••••••••"
+              className="h-11"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+            />
+          </div>
+          <Button type="submit" size="lg" className="w-full" disabled={busy || !token}>
+            {busy ? 'Updating Password…' : 'Update Password'}
+          </Button>
+        </form>
+      ) : null}
+      {statusMessage ? (
+        <NoticeBanner tone="success" role="status">
+          {statusMessage}
+        </NoticeBanner>
+      ) : null}
+      {errorMessage ? (
+        <NoticeBanner tone="error" role="alert">
+          {errorMessage}
+        </NoticeBanner>
+      ) : null}
+    </AuthCardFrame>
   )
 }
