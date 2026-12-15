@@ -3,14 +3,61 @@ set -euo pipefail
 
 # Fast (<3s) pre-commit guardrail check for Dante for Creators.
 # Scans exact staged Git blobs so working-tree edits cannot mask staged secrets,
-# conflict markers, unsafe Swift concurrency/crashes, invalid plists/JSON,
-# workflow script injection, or embedded JS syntax errors.
+# conflict markers, unsafe Swift concurrency/crashes (including INC-008 & INC-009),
+# invalid plists/JSON/pbxproj, workflow script injection, Biome lint violations,
+# or embedded JS syntax errors.
 
-export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
 
+PYTHON_BIN="$(bash "$REPO_ROOT/scripts/resolve-guardrails-python.sh")"
+
 echo "[guardrails] Running fast pre-commit static safety checks on staged files..."
-python3 -B tooling/guardrails/cli.py --quiet-on-pass static --staged-only
+"$PYTHON_BIN" -B tooling/guardrails/cli.py --repo-root "$REPO_ROOT" --quiet-on-pass static --staged-only
+
+# Validate exact staged project.pbxproj syntax with plutil on macOS when staged.
+if command -v plutil >/dev/null 2>&1; then
+  if [ -n "$(git diff --cached --name-only --diff-filter=ACMR -- Textream/Textream.xcodeproj/project.pbxproj)" ]; then
+    echo "[guardrails] Linting staged Textream/Textream.xcodeproj/project.pbxproj with plutil..."
+    git show :Textream/Textream.xcodeproj/project.pbxproj | plutil -lint - >/dev/null
+  fi
+fi
+
+# Run fast Biome lint on staged web TS/TSX files when web/node_modules is present.
+# Runs from $REPO_ROOT/web so web/biome.json is the root config, matching `npm --prefix web run lint`.
+if [ -x "$REPO_ROOT/web/node_modules/.bin/biome" ]; then
+  staged_web_clean=()
+  staged_web_partial=()
+  while IFS= read -r -d '' file; do
+    case "$file" in
+      web/src/routeTree.gen.ts)
+        continue
+        ;;
+      web/src/*.ts|web/src/*.tsx|web/tests/*.ts|web/tests/*.tsx)
+        rel="${file#web/}"
+        if git diff --quiet -- "$file"; then
+          staged_web_clean+=("$rel")
+        else
+          staged_web_partial+=("$file")
+        fi
+        ;;
+    esac
+  done < <(git diff --cached --name-only -z --diff-filter=ACMR)
+
+  if [ "${#staged_web_clean[@]}" -gt 0 ]; then
+    echo "[guardrails] Running Biome lint on ${#staged_web_clean[@]} staged web file(s)..."
+    (cd "$REPO_ROOT/web" && ./node_modules/.bin/biome lint --no-errors-on-unmatched -- "${staged_web_clean[@]}")
+  fi
+
+  if [ "${#staged_web_partial[@]}" -gt 0 ]; then
+    echo "[guardrails] Running Biome lint on ${#staged_web_partial[@]} partially staged web blob(s)..."
+    for file in "${staged_web_partial[@]}"; do
+      rel="${file#web/}"
+      git show ":$file" | (cd "$REPO_ROOT/web" && ./node_modules/.bin/biome lint --no-errors-on-unmatched --stdin-file-path="$rel")
+    done
+  fi
+fi
+
 echo "[guardrails] Pre-commit checks passed."

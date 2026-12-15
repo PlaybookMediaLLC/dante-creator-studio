@@ -329,19 +329,47 @@ def check_swift_safety_and_concurrency(
     ]
     xctest_env_re = re.compile(r"XCTestConfigurationFilePath")
     sync_net_re = re.compile(r"\b(?:Data|String)\s*\(\s*contentsOf\s*:\s*URL\s*\(\s*string\s*:\s*\"https?://")
+    raw_install_tap_re = re.compile(r"\binstallTap\s*\(\s*onBus\s*:")
+    swiftui_single_window_re = re.compile(r"\bWindow\s*\(")
+    terminate_after_last_window_re = re.compile(
+        r"\bfunc\s+applicationShouldTerminateAfterLastWindowClosed\s*\([^)]*\)\s*->\s*Bool\s*\{"
+    )
+    shared_non_swift_exts = frozenset({".m", ".mm", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"})
     totals: dict[str, int] = {k: 0 for k, _, _ in rule_patterns}
     totals["xctest_env_branch"] = 0
 
     if staged_only:
+        staged_all = _list_repo_files(repo_root, staged_only=True)
         candidate_rels = [
             rel
-            for rel in _list_repo_files(repo_root, staged_only=True)
+            for rel in staged_all
             if rel.startswith("Textream/") and rel.endswith(".swift")
+        ]
+        shared_non_swift_rels = [
+            rel
+            for rel in staged_all
+            if rel.startswith("Textream/Shared/") and Path(rel).suffix.lower() in shared_non_swift_exts
         ]
     else:
         candidate_rels = [
             p.relative_to(repo_root).as_posix() for p in sorted(textream_root.rglob("*.swift"))
         ]
+        shared_dir = textream_root / "Shared"
+        shared_non_swift_rels = (
+            [
+                p.relative_to(repo_root).as_posix()
+                for p in sorted(shared_dir.rglob("*"))
+                if p.is_file() and p.suffix.lower() in shared_non_swift_exts
+            ]
+            if shared_dir.is_dir()
+            else []
+        )
+
+    for rel in shared_non_swift_rels:
+        errors.append(
+            f"{rel}: C/C++/Objective-C file in Textream/Shared/ breaks SwiftPM symlinked benchmarks/speech-tracking targets. "
+            "Keep ObjC bridges inside Textream/Textream/ and Textream/TextreamiOS/."
+        )
 
     for rel in candidate_rels:
         rel_inside = rel[len("Textream/") :] if rel.startswith("Textream/") else rel
@@ -398,6 +426,30 @@ def check_swift_safety_and_concurrency(
                 errors.append(
                     f"Textream/{rel_inside}: synchronous network I/O via Data/String(contentsOf: http...) is forbidden."
                 )
+
+            # Enforce INC-009: production Swift must never call raw AVAudioNode.installTap(onBus:) directly
+            # because CoreAudio HAL / Bluetooth HFP transitions throw uncatchable Objective-C NSExceptions.
+            if raw_install_tap_re.search(cleaned):
+                errors.append(
+                    f"Textream/{rel_inside}: raw AVAudioNode.installTap(onBus:) call is forbidden (INC-009). "
+                    "Use AudioInputTapGuard.installTapSafely(...) on macOS or DanteObjCExceptionCatcher.installTap(...) on iOS."
+                )
+
+            # Enforce INC-008: single-window SwiftUI Window(...) scene in TextreamApp.swift MUST implement
+            # applicationShouldTerminateAfterLastWindowClosed returning false so hiding the Studio window never quits the app.
+            if rel_inside == "Textream/TextreamApp.swift" and swiftui_single_window_re.search(cleaned):
+                term_m = terminate_after_last_window_re.search(cleaned)
+                if term_m is None:
+                    errors.append(
+                        f"Textream/{rel_inside}: single-window SwiftUI Window(...) scene MUST implement "
+                        "applicationShouldTerminateAfterLastWindowClosed(_:) returning false (INC-008)."
+                    )
+                else:
+                    body = _extract_brace_block(cleaned, term_m.end() - 1).strip()
+                    if body == "true" or re.search(r"\breturn\s+true\b", body):
+                        errors.append(
+                            f"Textream/{rel_inside}: applicationShouldTerminateAfterLastWindowClosed(_:) MUST NOT return true (INC-008)."
+                        )
 
         if rel_parts and rel_parts[0] in {"Shared", "SharedSynthesis"}:
             cond_stack: list[str] = []
@@ -486,6 +538,22 @@ def check_swift_safety_and_concurrency(
         warnings=warnings,
         metrics={"swift_files_scanned": files_scanned, "ratchet_totals": totals},
     )
+
+
+def _extract_brace_block(text: str, open_brace_index: int) -> str:
+    """Return contents inside balanced `{ ... }` starting at `open_brace_index`."""
+    if open_brace_index < 0 or open_brace_index >= len(text) or text[open_brace_index] != "{":
+        return ""
+    depth = 0
+    for idx in range(open_brace_index, len(text)):
+        ch = text[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_brace_index + 1 : idx]
+    return text[open_brace_index + 1 :]
 
 
 def _strip_swift_comments_preserving_strings(text: str) -> str:
@@ -742,6 +810,19 @@ def _validate_xcode_pbxproj_and_pins(
                             f"{pbx_rel}: macOS AppStore config `{cfg_id}` uses `{plist_val or '<missing>'}` instead of `Info-AppStore.plist` "
                             "(RISK-014: Mac App Store builds must exclude Sparkle SU* Info.plist keys)."
                         )
+                bh_m = re.search(r'\bSWIFT_OBJC_BRIDGING_HEADER\s*=\s*"?([^";]+)"?;', body)
+                if bh_m:
+                    bh_val = bh_m.group(1).strip()
+                    for prefix in ("$(SRCROOT)/", "$(PROJECT_DIR)/"):
+                        if bh_val.startswith(prefix):
+                            bh_val = bh_val[len(prefix) :]
+                            break
+                    if bh_val and "$(" not in bh_val:
+                        bh_rel = f"Textream/{bh_val.lstrip('/')}"
+                        if _read_repo_file_bytes(repo_root, bh_rel, staged_only=staged_only) is None:
+                            errors.append(
+                                f"{pbx_rel}: config `{cfg_id}` references missing SWIFT_OBJC_BRIDGING_HEADER `{bh_val}`."
+                            )
             if matched_macos_appstore == 0:
                 errors.append(
                     f"{pbx_rel}: expected at least one macOS XCBuildConfiguration referencing `Textream/Textream-AppStore.entitlements`, found 0."
