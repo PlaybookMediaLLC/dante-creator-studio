@@ -52,9 +52,10 @@ final class RambleAudioLevelStore {
 // MARK: - Swift 6 Realtime Audio Tap Bridge (Non-MainActor)
 
 /// Holds the active `SFSpeechAudioBufferRecognitionRequest`, recognition task, and
-/// hardware format fingerprint behind a `Synchronization.Mutex` so the CoreAudio
-/// realtime tap callback never crosses onto `@MainActor` (preventing
-/// `_dispatch_assert_queue_fail` under `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`).
+/// hardware format fingerprint behind an `OSAllocatedUnfairLock` (and audio levels
+/// behind `Synchronization.Mutex`) so the CoreAudio realtime tap callback never crosses
+/// onto `@MainActor` (preventing `_dispatch_assert_queue_fail` under
+/// `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`).
 nonisolated final class RambleAudioTapBridge: Sendable {
     nonisolated private struct SpeechState {
         var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
@@ -70,13 +71,13 @@ nonisolated final class RambleAudioTapBridge: Sendable {
         var lastLevelPublishTime: TimeInterval = -TimeInterval.infinity
     }
 
-    private let speechState = Mutex<SpeechState>(SpeechState())
+    private let speechState = OSAllocatedUnfairLock<SpeechState>(uncheckedState: SpeechState())
     private let levelState = Mutex<LevelState>(LevelState())
 
     private static let levelPublishInterval: TimeInterval = 1.0 / 20.0
 
     /// Creates, configures, and starts a speech recognition task while storing both
-    /// request and task inside the mutex so non-Sendable Speech objects never cross domains.
+    /// request and task inside the unfair lock so non-Sendable Speech objects never cross domains.
     @discardableResult
     func startRecognitionTask(
         localeIdentifier: String,
@@ -85,7 +86,7 @@ nonisolated final class RambleAudioTapBridge: Sendable {
         taskHint: SFSpeechRecognitionTaskHint = .dictation,
         resultHandler: @escaping @Sendable (SFSpeechRecognitionResult?, Error?) -> Void
     ) -> Bool {
-        speechState.withLock { s in
+        speechState.withLockUnchecked { s in
             s.recognitionRequest?.endAudio()
             s.recognitionRequest = nil
             s.recognitionTask?.cancel()
@@ -110,7 +111,7 @@ nonisolated final class RambleAudioTapBridge: Sendable {
     /// Signals end-of-audio on the active request while leaving the recognition task
     /// alive so Apple Speech can flush its final punctuation/word revision.
     func endAudioAndClear() {
-        speechState.withLock { s in
+        speechState.withLockUnchecked { s in
             s.recognitionRequest?.endAudio()
             s.recognitionRequest = nil
             s.activeFormatFingerprint = nil
@@ -119,7 +120,7 @@ nonisolated final class RambleAudioTapBridge: Sendable {
 
     /// Immediately ends audio and cancels any active recognition task.
     func cancelRecognitionTask() {
-        speechState.withLock { s in
+        speechState.withLockUnchecked { s in
             s.recognitionRequest?.endAudio()
             s.recognitionRequest = nil
             s.recognitionTask?.cancel()
@@ -142,7 +143,7 @@ nonisolated final class RambleAudioTapBridge: Sendable {
     /// mid-stream sample-rate or channel-count changes (e.g. 48 kHz -> 16 kHz HFP).
     /// Returns `true` if the recognition request must be restarted for a format change.
     func consume(buffer: AVAudioPCMBuffer, incomingFingerprint: AudioFormatFingerprint) -> Bool {
-        speechState.withLock { s in
+        speechState.withLockUnchecked { s in
             guard let request = s.recognitionRequest else { return false }
             if AudioFormatFingerprint.requiresRestart(
                 current: s.activeFormatFingerprint,

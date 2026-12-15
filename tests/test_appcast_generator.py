@@ -527,6 +527,45 @@ class AppcastGeneratorTests(unittest.TestCase):
             self.assertIn("bottom-right floating update card", written)
             self.assertNotIn("DEP0040", written)
 
+    def test_hardware_requirements_arm64_emitted_preserved_and_validated(self):
+        arm64_url = "https://github.com/PlaybookMediaLLC/dante-creator-studio/releases/download/v1.26.0/Dante-for-Creators-macOS-arm64.app.zip"
+        prev_xml = appcast.generate_appcast_xml(
+            version="1.25.0",
+            build_number="250",
+            download_url=DOWNLOAD_URL,
+            byte_length=15_000_000,
+            ed_signature=VALID_SIG,
+            hardware_requirements="arm64",
+        )
+        new_xml = appcast.generate_appcast_xml(
+            version="1.26.0",
+            build_number="260",
+            download_url=arm64_url,
+            byte_length=16_000_000,
+            ed_signature=VALID_SIG,
+            hardware_requirements="arm64",
+            previous_appcast_xml=prev_xml,
+        )
+        items = appcast.validate_appcast_xml(new_xml, expected_archive_size=16_000_000)
+        self.assertEqual(len(items), 2)
+
+        root = ET.fromstring(new_xml)
+        hw_elems = [
+            item.findtext(f"{{{appcast.SPARKLE_NS}}}hardwareRequirements")
+            for item in root.findall("./channel/item")
+        ]
+        self.assertEqual(hw_elems, ["arm64", "arm64"])
+
+        with self.assertRaises(ValueError):
+            appcast.generate_appcast_xml(
+                version="1.26.0",
+                build_number="260",
+                download_url=arm64_url,
+                byte_length=16_000_000,
+                ed_signature=VALID_SIG,
+                hardware_requirements="ppc",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

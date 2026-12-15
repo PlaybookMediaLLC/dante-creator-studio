@@ -111,6 +111,20 @@ describe('Site configuration, navigation & release metadata', () => {
     expect(mapped.version).toBe('1.6.1')
     expect(mapped.sizeLabel).toBe('18.0 MB · Universal macOS')
 
+    const mappedArm64 = mapGitHubRelease({
+      tag_name: 'v1.26.0',
+      html_url: 'https://github.com/PlaybookMediaLLC/dante-creator-studio/releases/tag/v1.26.0',
+      assets: [
+        {
+          name: 'Dante-for-Creators-macOS-arm64.dmg',
+          browser_download_url:
+            'https://github.com/PlaybookMediaLLC/dante-creator-studio/releases/download/v1.26.0/Dante-for-Creators-macOS-arm64.dmg',
+          size: 16 * 1024 * 1024,
+        },
+      ],
+    })
+    expect(mappedArm64.sizeLabel).toBe('16.0 MB · Apple Silicon macOS')
+
     // Reject javascript: or untrusted host URLs
     expect(
       sanitizeGitHubUrl('javascript:alert(1)', FALLBACK_RELEASE.dmgUrl),

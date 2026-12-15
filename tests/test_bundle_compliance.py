@@ -349,6 +349,36 @@ class BundleComplianceTests(unittest.TestCase):
         payload = json.loads(res.stdout)
         self.assertTrue(any("Non-universal Mach-O binary" in e and "ThirdParty" in e for e in payload["errors"]))
 
+    def test_require_arch_arm64_accepts_arm64_only_and_rejects_x86_only(self) -> None:
+        bin_dir = self._install_tool_shims()
+        app_arm = _make_macos_bundle(self.root / "arm64_ok", privacy_plist=self.macos_privacy)
+        (app_arm / "Contents" / "MacOS" / "Dante").write_text("arm64", encoding="utf-8")
+
+        res_ok = self._run_cli(
+            ["--app-bundle", str(app_arm), "--platform", "macos", "--require-arch", "arm64", "--json"],
+            bin_dir=bin_dir,
+        )
+        self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+        payload_ok = json.loads(res_ok.stdout)
+        self.assertTrue(payload_ok["passed"])
+        self.assertIn("macho_archs", payload_ok["checks_run"])
+
+        (app_arm / "Contents" / "MacOS" / "Dante").write_text("x86_64", encoding="utf-8")
+        res_fail = self._run_cli(
+            ["--app-bundle", str(app_arm), "--platform", "macos", "--require-arch", "arm64", "--json"],
+            bin_dir=bin_dir,
+        )
+        self.assertEqual(res_fail.returncode, 1)
+        payload_fail = json.loads(res_fail.stdout)
+        self.assertFalse(payload_fail["passed"])
+        self.assertTrue(any("missing [arm64]" in e for e in payload_fail["errors"]))
+
+        res_empty = self._run_cli(
+            ["--app-bundle", str(app_arm), "--platform", "macos", "--require-arch", "   "],
+            bin_dir=bin_dir,
+        )
+        self.assertEqual(res_empty.returncode, 2)
+
     def test_edge_cases_macho_path_missing_macos_dir_debug_entitlement_and_cli_exit_2(self) -> None:
         bin_dir = self._install_tool_shims()
 

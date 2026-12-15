@@ -22,6 +22,7 @@ import xml.etree.ElementTree as ET
 
 SPARKLE_NS = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 DC_NS = "http://purl.org/dc/elements/1.1/"
+ALLOWED_HARDWARE_REQUIREMENTS = frozenset({"arm64", "x86_64"})
 ET.register_namespace("sparkle", SPARKLE_NS)
 ET.register_namespace("dc", DC_NS)
 
@@ -378,6 +379,7 @@ def build_item_element(
     byte_length: int,
     ed_signature: str,
     minimum_system_version: str = "15.0",
+    hardware_requirements: str | None = None,
     release_notes_url: str = CHANNEL_LINK,
     release_notes: str | None = None,
     filter_mac_public: bool = False,
@@ -389,6 +391,14 @@ def build_item_element(
         raise ValueError(f"Invalid monotonic build number: {build_number!r}")
     if not MIN_MACOS_RE.match(minimum_system_version):
         raise ValueError(f"Invalid minimumSystemVersion: {minimum_system_version!r}")
+    normalized_hw: str | None = None
+    if hardware_requirements is not None:
+        normalized_hw = hardware_requirements.strip()
+        if normalized_hw not in ALLOWED_HARDWARE_REQUIREMENTS:
+            raise ValueError(
+                f"Invalid hardwareRequirements: {hardware_requirements!r} "
+                f"(expected one of {sorted(ALLOWED_HARDWARE_REQUIREMENTS)})"
+            )
     if not is_allowed_https_url(download_url):
         raise ValueError(f"Enclosure URL is not an allowed HTTPS host: {download_url!r}")
     if not is_allowed_release_notes_url(release_notes_url):
@@ -406,6 +416,8 @@ def build_item_element(
     ET.SubElement(item, f"{{{SPARKLE_NS}}}version").text = build_number
     ET.SubElement(item, f"{{{SPARKLE_NS}}}shortVersionString").text = version
     ET.SubElement(item, f"{{{SPARKLE_NS}}}minimumSystemVersion").text = minimum_system_version
+    if normalized_hw is not None:
+        ET.SubElement(item, f"{{{SPARKLE_NS}}}hardwareRequirements").text = normalized_hw
     ET.SubElement(item, f"{{{SPARKLE_NS}}}releaseNotesLink").text = release_notes_url
 
     notes_html = render_safe_release_notes_html(
@@ -467,6 +479,8 @@ def _extract_valid_previous_items(
         build = (item.findtext(f"{{{SPARKLE_NS}}}version") or enclosure.get(f"{{{SPARKLE_NS}}}version") or "").strip()
         short = (item.findtext(f"{{{SPARKLE_NS}}}shortVersionString") or enclosure.get(f"{{{SPARKLE_NS}}}shortVersionString") or "").strip()
         min_macos = (item.findtext(f"{{{SPARKLE_NS}}}minimumSystemVersion") or "15.0").strip()
+        raw_hw = (item.findtext(f"{{{SPARKLE_NS}}}hardwareRequirements") or "").strip()
+        hw_req: str | None = raw_hw if raw_hw else None
         notes_link = (item.findtext(f"{{{SPARKLE_NS}}}releaseNotesLink") or CHANNEL_LINK).strip()
         if not is_allowed_release_notes_url(notes_link):
             notes_link = CHANNEL_LINK
@@ -479,6 +493,7 @@ def _extract_valid_previous_items(
             and BUILD_NUMBER_RE.match(build)
             and SEMVER_RE.match(short)
             and MIN_MACOS_RE.match(min_macos)
+            and (hw_req is None or hw_req in ALLOWED_HARDWARE_REQUIREMENTS)
         ):
             continue
         if build in seen_builds or short in seen_versions:
@@ -493,6 +508,7 @@ def _extract_valid_previous_items(
             byte_length=int(length),
             ed_signature=sig,
             minimum_system_version=min_macos,
+            hardware_requirements=hw_req,
             release_notes_url=notes_link,
             release_notes=None,
             pub_date=_parse_optional_pub_date(item.findtext("pubDate")),
@@ -513,6 +529,7 @@ def generate_appcast_xml(
     byte_length: int,
     ed_signature: str,
     minimum_system_version: str = "15.0",
+    hardware_requirements: str | None = None,
     release_notes_url: str = CHANNEL_LINK,
     release_notes: str | None = None,
     filter_mac_public: bool = False,
@@ -537,6 +554,7 @@ def generate_appcast_xml(
         byte_length=byte_length,
         ed_signature=ed_signature,
         minimum_system_version=minimum_system_version,
+        hardware_requirements=hardware_requirements,
         release_notes_url=release_notes_url,
         release_notes=release_notes,
         filter_mac_public=filter_mac_public,
@@ -585,6 +603,9 @@ def validate_appcast_xml(xml_text: str, *, expected_archive_size: int | None = N
         build = (item.findtext(f"{{{SPARKLE_NS}}}version") or "").strip()
         short = (item.findtext(f"{{{SPARKLE_NS}}}shortVersionString") or "").strip()
         notes_link = (item.findtext(f"{{{SPARKLE_NS}}}releaseNotesLink") or "").strip()
+        hw_req = (item.findtext(f"{{{SPARKLE_NS}}}hardwareRequirements") or "").strip()
+        if hw_req and hw_req not in ALLOWED_HARDWARE_REQUIREMENTS:
+            raise ValueError(f"Item #{index} has invalid sparkle:hardwareRequirements: {hw_req!r}")
         if not is_allowed_https_url(url):
             raise ValueError(f"Item #{index} enclosure URL not allowed: {url!r}")
         if notes_link and not is_allowed_release_notes_url(notes_link):
@@ -672,6 +693,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         byte_length=byte_length,
         ed_signature=args.ed_signature,
         minimum_system_version=args.min_macos,
+        hardware_requirements=args.hardware_requirements,
         release_notes_url=args.release_notes_url,
         release_notes=notes,
         filter_mac_public=args.filter_mac_changelog,
@@ -738,6 +760,12 @@ def main(argv: list[str] | None = None) -> int:
     gen.add_argument("--archive-path", help="Local path to the signed archive to determine exact byte length")
     gen.add_argument("--length", type=int, help="Explicit archive byte length (if --archive-path omitted)")
     gen.add_argument("--min-macos", default="15.0", help="Minimum macOS version (default: 15.0)")
+    gen.add_argument(
+        "--hardware-requirements",
+        default=None,
+        choices=sorted(ALLOWED_HARDWARE_REQUIREMENTS),
+        help="Optional Sparkle 2 hardwareRequirements architecture gate (e.g. arm64)",
+    )
     gen.add_argument("--release-notes-url", default=CHANNEL_LINK, help="URL to full changelog")
     gen.add_argument("--release-notes", help="Inline release notes text")
     gen.add_argument("--release-notes-file", help="Path to a release notes text/markdown file")

@@ -312,14 +312,18 @@ def verify_entitlements(
     return errors
 
 
-def verify_universal_macho(app_bundle: Path) -> list[str]:
-    """Verify every Mach-O binary inside ``app_bundle`` contains both arm64 and x86_64 slices."""
+def verify_macho_archs(
+    app_bundle: Path,
+    required_archs: frozenset[str] = REQUIRED_UNIVERSAL_ARCHS,
+) -> list[str]:
+    """Verify every Mach-O binary inside ``app_bundle`` contains all ``required_archs`` slices."""
     errors: list[str] = []
     file_bin = shutil.which("file")
     lipo_bin = shutil.which("lipo")
     if not file_bin or not lipo_bin:
-        return ["Universal Mach-O check requires both 'file' and 'lipo' tools on PATH."]
+        return ["Mach-O architecture check requires both 'file' and 'lipo' tools on PATH."]
 
+    is_universal = required_archs == REQUIRED_UNIVERSAL_ARCHS
     macho_checked = 0
     for root, _dirs, files in os.walk(app_bundle):
         for fname in sorted(files):
@@ -345,10 +349,11 @@ def verify_universal_macho(app_bundle: Path) -> list[str]:
                 errors.append(f"lipo -archs failed for Mach-O '{rel}': {lipo_proc.stderr.strip()}")
                 continue
             archs = set(lipo_proc.stdout.split())
-            missing = sorted(REQUIRED_UNIVERSAL_ARCHS - archs)
+            missing = sorted(required_archs - archs)
             if missing:
+                label = "Non-universal Mach-O binary" if is_universal else "Mach-O binary missing required architecture"
                 errors.append(
-                    f"Non-universal Mach-O binary '{rel}': found [{', '.join(sorted(archs)) or 'none'}], "
+                    f"{label} '{rel}': found [{', '.join(sorted(archs)) or 'none'}], "
                     f"missing [{', '.join(missing)}]."
                 )
 
@@ -356,6 +361,11 @@ def verify_universal_macho(app_bundle: Path) -> list[str]:
         errors.append(f"No Mach-O binaries found inside '{app_bundle}'.")
 
     return errors
+
+
+def verify_universal_macho(app_bundle: Path) -> list[str]:
+    """Verify every Mach-O binary inside ``app_bundle`` contains both arm64 and x86_64 slices."""
+    return verify_macho_archs(app_bundle, REQUIRED_UNIVERSAL_ARCHS)
 
 
 def verify_embedded_codesign_entitlements(
@@ -414,6 +424,7 @@ def verify_bundle(
     platform: str,
     app_store: bool = False,
     require_universal: bool = False,
+    require_archs: set[str] | None = None,
     require_signed: bool = False,
     entitlements_path: Path | None = None,
     required_privacy_reasons: list[tuple[str, str]] | None = None,
@@ -472,10 +483,14 @@ def verify_bundle(
         errors.extend(e_errs)
         warnings.extend(e_warns)
 
-    # 5. Universal arm64 + x86_64 verification
+    # 5. Mach-O architecture verification (universal arm64 + x86_64 or explicit --require-arch)
+    target_archs: set[str] = set(require_archs or ())
     if require_universal:
-        checks_run.append("universal_macho")
-        errors.extend(verify_universal_macho(app_bundle))
+        target_archs.update(REQUIRED_UNIVERSAL_ARCHS)
+    if target_archs:
+        check_name = "universal_macho" if target_archs == set(REQUIRED_UNIVERSAL_ARCHS) else "macho_archs"
+        checks_run.append(check_name)
+        errors.extend(verify_macho_archs(app_bundle, frozenset(target_archs)))
 
     return ComplianceResult(
         passed=len(errors) == 0,
@@ -499,6 +514,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--require-universal",
         action="store_true",
         help="Verify every Mach-O binary inside the bundle contains both arm64 and x86_64 slices",
+    )
+    parser.add_argument(
+        "--require-arch",
+        action="append",
+        default=[],
+        help="Verify every Mach-O binary inside the bundle contains the given architecture slice (e.g. arm64; repeatable)",
     )
     parser.add_argument(
         "--require-signed",
@@ -532,11 +553,20 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
+    required_archs: set[str] = set()
+    for raw_arch in args.require_arch:
+        clean_arch = raw_arch.strip()
+        if not clean_arch:
+            print("ERROR: --require-arch value must be a non-empty architecture name (e.g. arm64).", file=sys.stderr)
+            return 2
+        required_archs.add(clean_arch)
+
     result = verify_bundle(
         Path(args.app_bundle).resolve(),
         platform=args.platform,
         app_store=args.app_store,
         require_universal=args.require_universal,
+        require_archs=required_archs,
         require_signed=args.require_signed,
         entitlements_path=Path(args.entitlements).resolve() if args.entitlements else None,
         required_privacy_reasons=required_reasons,

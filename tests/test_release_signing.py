@@ -46,6 +46,10 @@ if name == "xcodebuild":
         straggler = app / "Contents/Frameworks/ArmOnly.framework/Versions/A/ArmOnly"
         straggler.parent.mkdir(parents=True, exist_ok=True)
         straggler.write_text("arm64")
+    if os.environ.get("MOCK_X86_ONLY_BIN"):
+        bad_arch = app / "Contents/Frameworks/IntelOnly.framework/Versions/A/IntelOnly"
+        bad_arch.parent.mkdir(parents=True, exist_ok=True)
+        bad_arch.write_text("x86_64")
     if not os.environ.get("MOCK_OMIT_PRIVACY") and os.environ.get("MOCK_PRIVACY_SRC"):
         priv = app / "Contents/Resources/PrivacyInfo.xcprivacy"
         priv.parent.mkdir(parents=True, exist_ok=True)
@@ -223,6 +227,7 @@ class ReleaseSigningTests(unittest.TestCase):
     def test_sparkle_nested_helpers_signed_inside_out_with_hardened_runtime(self):
         result, events = self.run_build(
             REQUIRE_NOTARIZATION="1",
+            BUILD_ARCHS="universal",
             SIGNING_IDENTITY=IDENTITY,
             EXPECTED_MARKETING_VERSION="1.9.0",
             EXPECTED_BUILD_NUMBER="120",
@@ -284,6 +289,7 @@ class ReleaseSigningTests(unittest.TestCase):
     def test_single_arch_macho_rejected_before_signing(self):
         result, events = self.run_build(
             REQUIRE_NOTARIZATION="1",
+            BUILD_ARCHS="universal",
             SIGNING_IDENTITY=IDENTITY,
             MOCK_ARM64_ONLY_BIN="1",
             **APPLE_ID_AUTH,
@@ -291,6 +297,43 @@ class ReleaseSigningTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Non-universal Mach-O binary", result.stderr)
         self.assertFalse(any(e[0] == "codesign" for e in events))
+
+    def test_default_arm64_build_skips_x86_forwards_derived_data_and_notarizes(self):
+        derived_dir = str(self.root / "derived-data")
+        result, events = self.run_build(
+            REQUIRE_NOTARIZATION="1",
+            SIGNING_IDENTITY=IDENTITY,
+            DERIVED_DATA_PATH=derived_dir,
+            EXPECTED_MARKETING_VERSION="1.9.0",
+            EXPECTED_BUILD_NUMBER="120",
+            **API_AUTH,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        archive_events = [e for e in events if e[:2] == ["xcodebuild", "archive"]]
+        self.assertEqual(len(archive_events), 1, "Default arm64 build must only run 1 archive (no x86_64)")
+        self.assertIn("ARCHS=arm64", archive_events[0])
+        self.assertNotIn("ARCHS=x86_64", archive_events[0])
+        self.assertIn("-derivedDataPath", archive_events[0])
+        self.assertIn(derived_dir, archive_events[0])
+        self.assertFalse(any(e[:2] == ["lipo", "-create"] for e in events))
+        self.assertTrue((self.project_dir / "build/release/arm64/Dante.app").is_dir())
+
+    def test_arm64_build_rejects_x86_only_macho_and_invalid_build_archs(self):
+        bad_arch_res, bad_arch_events = self.run_build(
+            REQUIRE_NOTARIZATION="1",
+            SIGNING_IDENTITY=IDENTITY,
+            MOCK_X86_ONLY_BIN="1",
+            **APPLE_ID_AUTH,
+        )
+        self.assertNotEqual(bad_arch_res.returncode, 0)
+        self.assertIn("missing required architecture", bad_arch_res.stderr)
+        self.assertFalse(any(e[0] == "codesign" for e in bad_arch_events))
+
+        self.log.unlink(missing_ok=True)
+        invalid_mode_res, invalid_mode_events = self.run_build(BUILD_ARCHS="x86_64")
+        self.assertNotEqual(invalid_mode_res.returncode, 0)
+        self.assertIn("Unsupported BUILD_ARCHS", invalid_mode_res.stderr)
+        self.assertEqual(invalid_mode_events, [])
 
     def test_missing_privacy_manifest_rejected_before_signing(self):
         result, events = self.run_build(
@@ -444,6 +487,12 @@ class EntitlementAndManifestTests(unittest.TestCase):
         )
         publish_block = workflow.split("  semantic-release:\n", 1)[1]
         self.assertIn("    permissions:\n      contents: write\n      issues: write\n      pull-requests: write\n", publish_block)
+        self.assertIn("    needs: [plan-release, build-macos, build-ios]\n", publish_block)
+        self.assertIn("needs.build-ios.result == 'skipped'", publish_block)
+        self.assertIn("if: needs.build-ios.result == 'success'", publish_block)
+        self.assertIn("BUILD_ARCHS: 'arm64'", workflow)
+        self.assertIn("Dante-for-Creators-macOS-arm64.dmg", workflow)
+        self.assertIn('--hardware-requirements "arm64"', workflow)
 
 
 if __name__ == "__main__":

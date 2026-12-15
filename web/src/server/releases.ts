@@ -62,11 +62,11 @@ export function sanitizeGitHubUrl(raw: string | undefined, fallback: string): st
   return parseAllowedGitHubDownloadUrl(raw) ?? fallback
 }
 
-export function formatMegabytes(bytes: number): string {
+export function formatMegabytes(bytes: number, archLabel = 'Universal macOS'): string {
   if (!Number.isFinite(bytes) || bytes <= 0) {
     return FALLBACK_RELEASE.sizeLabel
   }
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB · Universal macOS`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB · ${archLabel}`
 }
 
 export function mapGitHubRelease(payload: Partial<GitHubReleaseResponse>): ReleaseInfo {
@@ -93,12 +93,17 @@ export function mapGitHubRelease(payload: Partial<GitHubReleaseResponse>): Relea
     FALLBACK_RELEASE.dmgUrl,
   )
 
+  const archLabel =
+    typeof dmgAsset?.name === 'string' && dmgAsset.name.toLowerCase().includes('arm64')
+      ? 'Apple Silicon macOS'
+      : 'Universal macOS'
+
   return {
     version,
     tag: safeTag,
     releaseUrl,
     dmgUrl,
-    sizeLabel: typeof dmgAsset?.size === 'number' ? formatMegabytes(dmgAsset.size) : FALLBACK_RELEASE.sizeLabel,
+    sizeLabel: typeof dmgAsset?.size === 'number' ? formatMegabytes(dmgAsset.size, archLabel) : FALLBACK_RELEASE.sizeLabel,
   }
 }
 

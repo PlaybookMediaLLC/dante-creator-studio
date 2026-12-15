@@ -1,16 +1,21 @@
 #!/bin/bash
 set -euo pipefail
 
-# Local universal macOS build script for Dante for Creators.
+# Local macOS build script for Dante for Creators (defaults to Apple Silicon arm64; set BUILD_ARCHS=universal for arm64+x86_64).
 # For App Store distribution, use `fastlane mac release` or Xcode Archive (TextreamAppStore scheme, AppStore configuration).
 
 SCHEME="Textream"
+BUILD_ARCHS="${BUILD_ARCHS:-arm64}"
+if [ "$BUILD_ARCHS" != "arm64" ] && [ "$BUILD_ARCHS" != "universal" ]; then
+  echo "Unsupported BUILD_ARCHS='$BUILD_ARCHS' (expected 'arm64' or 'universal')." >&2
+  exit 1
+fi
 PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BUILD_DIR="$PROJECT_DIR/build/release"
 ARCHIVE_ARM="$BUILD_DIR/Dante-arm64.xcarchive"
 ARCHIVE_X86="$BUILD_DIR/Dante-x86_64.xcarchive"
 APP_NAME="Dante.app"
-OUTPUT_DIR="$BUILD_DIR/universal"
+OUTPUT_DIR="$BUILD_DIR/$BUILD_ARCHS"
 OUTPUT_APP="$OUTPUT_DIR/$APP_NAME"
 DMG_NAME="Dante-for-Creators.dmg"
 DMG_PATH="$BUILD_DIR/$DMG_NAME"
@@ -56,6 +61,14 @@ ARCHIVE_COMMON_ARGS=(
 if [ -n "${SPM_SOURCE_PACKAGES_DIR:-}" ]; then
   ARCHIVE_COMMON_ARGS+=(-clonedSourcePackagesDirPath "$SPM_SOURCE_PACKAGES_DIR")
 fi
+if [ -n "${DERIVED_DATA_PATH:-}" ]; then
+  # Scrub staged archive product outputs while preserving compiled SwiftPM/object intermediates
+  # so deleted resources or stale Info.plist files from an earlier archive can never leak in.
+  rm -rf \
+    "$DERIVED_DATA_PATH/Build/Intermediates.noindex/ArchiveIntermediates/$SCHEME/InstallationBuildProductsLocation" \
+    "$DERIVED_DATA_PATH/Build/Intermediates.noindex/ArchiveIntermediates/$SCHEME/BuildProductsPath"
+  ARCHIVE_COMMON_ARGS+=(-derivedDataPath "$DERIVED_DATA_PATH")
+fi
 
 echo "🔨 Building for Apple Silicon (arm64)…"
 xcodebuild archive \
@@ -69,48 +82,58 @@ xcodebuild archive \
   DEVELOPMENT_TEAM="" \
   -quiet
 
-echo "🔨 Building for Intel (x86_64)…"
-xcodebuild archive \
-  "${ARCHIVE_COMMON_ARGS[@]}" \
-  -archivePath "$ARCHIVE_X86" \
-  ARCHS=x86_64 \
-  ONLY_ACTIVE_ARCH=NO \
-  SKIP_INSTALL=NO \
-  CODE_SIGNING_ALLOWED=NO \
-  CODE_SIGNING_REQUIRED=NO \
-  DEVELOPMENT_TEAM="" \
-  -quiet
-
 ARM_APP="$ARCHIVE_ARM/Products/Applications/$APP_NAME"
-X86_APP="$ARCHIVE_X86/Products/Applications/$APP_NAME"
 
-echo "🧬 Creating universal binary…"
-cp -R "$ARM_APP" "$OUTPUT_APP"
-
-has_both_architectures() {
+has_architecture() {
   local architectures
   architectures=" $(lipo -archs "$1") "
-  [[ "$architectures" == *" arm64 "* && "$architectures" == *" x86_64 "* ]]
+  [[ "$architectures" == *" $2 "* ]]
 }
 
-# Find all Mach-O binaries and lipo them together
-while IFS= read -r -d '' arm_file; do
-  rel="${arm_file#"$ARM_APP"}"
-  x86_file="$X86_APP$rel"
-  out_file="$OUTPUT_APP$rel"
+has_both_architectures() {
+  has_architecture "$1" "arm64" && has_architecture "$1" "x86_64"
+}
 
-  if [ -f "$x86_file" ]; then
-    file_desc="$(file -b -- "$arm_file")"
-    if [[ "$file_desc" == *"Mach-O"* ]]; then
-      # Swift packages can embed prebuilt frameworks that are already universal.
-      if has_both_architectures "$arm_file"; then
-        continue
+if [ "$BUILD_ARCHS" = "universal" ]; then
+  echo "🔨 Building for Intel (x86_64)…"
+  xcodebuild archive \
+    "${ARCHIVE_COMMON_ARGS[@]}" \
+    -archivePath "$ARCHIVE_X86" \
+    ARCHS=x86_64 \
+    ONLY_ACTIVE_ARCH=NO \
+    SKIP_INSTALL=NO \
+    CODE_SIGNING_ALLOWED=NO \
+    CODE_SIGNING_REQUIRED=NO \
+    DEVELOPMENT_TEAM="" \
+    -quiet
+
+  X86_APP="$ARCHIVE_X86/Products/Applications/$APP_NAME"
+
+  echo "🧬 Creating universal binary…"
+  cp -R "$ARM_APP" "$OUTPUT_APP"
+
+  # Find all Mach-O binaries and lipo them together
+  while IFS= read -r -d '' arm_file; do
+    rel="${arm_file#"$ARM_APP"}"
+    x86_file="$X86_APP$rel"
+    out_file="$OUTPUT_APP$rel"
+
+    if [ -f "$x86_file" ]; then
+      file_desc="$(file -b -- "$arm_file")"
+      if [[ "$file_desc" == *"Mach-O"* ]]; then
+        # Swift packages can embed prebuilt frameworks that are already universal.
+        if has_both_architectures "$arm_file"; then
+          continue
+        fi
+        lipo -create "$arm_file" "$x86_file" -output "$out_file"
+        has_both_architectures "$out_file"
       fi
-      lipo -create "$arm_file" "$x86_file" -output "$out_file"
-      has_both_architectures "$out_file"
     fi
-  fi
-done < <(find "$ARM_APP" -type f -print0)
+  done < <(find "$ARM_APP" -type f -print0)
+else
+  echo "📦 Staging Apple Silicon (arm64) app bundle…"
+  cp -R "$ARM_APP" "$OUTPUT_APP"
+fi
 
 # Strip extended attributes / Finder metadata before signing so codesign & Gatekeeper stay clean
 xattr -cr "$OUTPUT_APP"
@@ -134,15 +157,19 @@ if expected_build and str(info.get("CFBundleVersion", "")) != expected_build:
 PY
 fi
 
-# Run full bundle compliance audit (GPL exclusion, universal Mach-O, PrivacyInfo, entitlements) before signing.
+# Run full bundle compliance audit (GPL exclusion, Mach-O archs, PrivacyInfo, entitlements) before signing.
 # Fail closed when REQUIRE_NOTARIZATION=1 and the compliance script is missing.
 COMPLIANCE_SCRIPT="$PROJECT_DIR/../scripts/verify_bundle_compliance.py"
+COMPLIANCE_ARCH_ARGS=(--require-arch arm64)
+if [ "$BUILD_ARCHS" = "universal" ]; then
+  COMPLIANCE_ARCH_ARGS=(--require-universal)
+fi
 if [ -f "$COMPLIANCE_SCRIPT" ]; then
   echo "🛡️  Verifying bundle compliance…"
   python3 -B "$COMPLIANCE_SCRIPT" \
     --app-bundle "$OUTPUT_APP" \
     --platform macos \
-    --require-universal \
+    "${COMPLIANCE_ARCH_ARGS[@]}" \
     --entitlements "$DEVELOPER_ID_ENTITLEMENTS" \
     --require-privacy-reason NSPrivacyAccessedAPICategoryUserDefaults:CA92.1 \
     --require-privacy-reason NSPrivacyAccessedAPICategorySystemBootTime:35F9.1 \
@@ -167,8 +194,13 @@ else
   while IFS= read -r -d '' out_file; do
     file_desc="$(file -b -- "$out_file")"
     if [[ "$file_desc" == *"Mach-O"* ]]; then
-      if ! has_both_architectures "$out_file"; then
-        echo "ERROR: Non-universal Mach-O binary inside $OUTPUT_APP: $out_file ($(lipo -archs "$out_file" 2>/dev/null || echo unknown))" >&2
+      if [ "$BUILD_ARCHS" = "universal" ]; then
+        if ! has_both_architectures "$out_file"; then
+          echo "ERROR: Non-universal Mach-O binary inside $OUTPUT_APP: $out_file ($(lipo -archs "$out_file" 2>/dev/null || echo unknown))" >&2
+          exit 1
+        fi
+      elif ! has_architecture "$out_file" "arm64"; then
+        echo "ERROR: Mach-O binary missing arm64 inside $OUTPUT_APP: $out_file ($(lipo -archs "$out_file" 2>/dev/null || echo unknown))" >&2
         exit 1
       fi
     fi
@@ -220,7 +252,7 @@ sign_nested_code() {
 }
 
 if [ -n "${SIGNING_IDENTITY:-}" ]; then
-  echo "🖋️  Signing universal app with Developer ID…"
+  echo "🖋️  Signing ${BUILD_ARCHS} app with Developer ID…"
   sign_nested_code "$SIGNING_IDENTITY" --options runtime --timestamp
   codesign \
     --force \
@@ -248,7 +280,7 @@ fi
 
 # Staple the app before packaging it so both downloads work offline.
 if [ -n "${SIGNING_IDENTITY:-}" ] && [ "${#NOTARY_ARGS[@]}" -gt 0 ]; then
-  echo "🍎 Notarizing and stapling the universal app…"
+  echo "🍎 Notarizing and stapling the ${BUILD_ARCHS} app…"
   ditto -c -k --sequesterRsrc --keepParent "$OUTPUT_APP" "$BUILD_DIR/Dante-notary.zip"
   notarize "$BUILD_DIR/Dante-notary.zip"
   xcrun stapler staple "$OUTPUT_APP"

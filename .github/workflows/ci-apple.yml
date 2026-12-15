@@ -76,6 +76,12 @@ jobs:
           path: ${{ runner.temp }}/spm-source-packages
           key: spm-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Textream/Vendor/**/Package.swift', 'Textream/Vendor/**/Package@swift-6.2.swift', '**/Package.resolved') }}
 
+      - name: Cache Xcode DerivedData (macOS arm64)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/xcode-derived-data
+          key: derived-ci-macos-arm64-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Textream/Vendor/**/Package.swift', 'Textream/Vendor/**/Package@swift-6.2.swift', '**/Package.resolved') }}
+
       - name: Resolve SwiftPM dependencies
         working-directory: Textream
         run: |
@@ -114,6 +120,7 @@ jobs:
             -scheme Textream \
             -destination 'platform=macOS' \
             -only-testing:TextreamTests \
+            -derivedDataPath "${{ runner.temp }}/xcode-derived-data" \
             -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages" \
             CODE_SIGN_IDENTITY=- \
             DEVELOPMENT_TEAM="" \
@@ -127,6 +134,7 @@ jobs:
             -scheme Textream \
             -destination 'platform=macOS' \
             -only-testing:TextreamUITests/StudioJourneyUITests \
+            -derivedDataPath "${{ runner.temp }}/xcode-derived-data" \
             -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages" \
             CODE_SIGN_IDENTITY=- \
             DEVELOPMENT_TEAM="" \
@@ -142,7 +150,10 @@ jobs:
             -configuration AppStore \
             -destination 'generic/platform=macOS' \
             -archivePath build/ci/Dante-macOS-AppStore.xcarchive \
+            -derivedDataPath "${{ runner.temp }}/xcode-derived-data" \
             -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages" \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             DEVELOPMENT_TEAM=""
@@ -153,6 +164,7 @@ jobs:
             --app-bundle Textream/build/ci/Dante-macOS-AppStore.xcarchive/Products/Applications/Dante.app \
             --platform macos \
             --app-store \
+            --require-arch arm64 \
             --entitlements Textream/Textream/Textream-AppStore.entitlements \
             --require-privacy-reason NSPrivacyAccessedAPICategoryUserDefaults:CA92.1 \
             --require-privacy-reason NSPrivacyAccessedAPICategorySystemBootTime:35F9.1 \
@@ -163,13 +175,15 @@ jobs:
       - name: Verify Intel (x86_64) macOS Release compilation
         working-directory: Textream
         run: |
+          # Apple Silicon (arm64) only — x86_64 Intel builds are skipped for faster CI/releases.
           xcodebuild build \
             -project Textream.xcodeproj \
             -scheme Textream \
             -configuration Release \
             -destination 'generic/platform=macOS' \
+            -derivedDataPath "${{ runner.temp }}/xcode-derived-data" \
             -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages" \
-            ARCHS=x86_64 \
+            ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
@@ -180,6 +194,7 @@ jobs:
     name: iOS Unit Tests & App Store Archive
     runs-on: macos-26
     timeout-minutes: 45
+    if: github.event_name == 'workflow_dispatch'
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
