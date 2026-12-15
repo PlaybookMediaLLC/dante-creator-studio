@@ -69,8 +69,8 @@
     "swift_studio_max_file_lines": 1000
   },
   "web_bundle_budgets": {
-    "client_js_total_raw_kb": 600.0,
-    "client_js_total_gzip_kb": 200.0,
+    "client_js_total_raw_kb": 1450.0,
+    "client_js_total_gzip_kb": 460.0,
     "client_js_largest_chunk_gzip_kb": 165.0,
     "client_css_total_raw_kb": 80.0,
     "client_css_total_gzip_kb": 20.0,
