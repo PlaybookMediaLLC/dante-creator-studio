@@ -9,6 +9,12 @@ on:
     branches:
       - master
   workflow_dispatch:
+    inputs:
+      include_ios:
+        description: 'Also build, test, and package optional iOS / iPadOS archive'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -227,6 +233,7 @@ jobs:
             -scheme Textream \
             -destination 'platform=macOS' \
             -only-testing:TextreamTests \
+            -derivedDataPath "${{ runner.temp }}/xcode-derived-data" \
             -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages" \
             CODE_SIGN_IDENTITY=- \
             DEVELOPMENT_TEAM="" \
@@ -242,17 +249,32 @@ jobs:
             -configuration AppStore \
             -destination 'generic/platform=macOS' \
             -archivePath build/ci/Dante-macOS-AppStore.xcarchive \
+            -derivedDataPath "${{ runner.temp }}/xcode-derived-data" \
             -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-source-packages" \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             DEVELOPMENT_TEAM=""
 
       - name: Verify Mac App Store archive compliance (Sparkle-free, GPL-free, PrivacyInfo & entitlements)
+        env:
+          EXPECTED_MARKETING_VERSION: ${{ needs.plan-release.outputs.next_version }}
+          EXPECTED_BUILD_NUMBER: ${{ needs.plan-release.outputs.build_number }}
         run: |
+          python3 -B - Textream/build/ci/Dante-macOS-AppStore.xcarchive/Products/Applications/Dante.app/Contents/Info.plist "$EXPECTED_MARKETING_VERSION" "$EXPECTED_BUILD_NUMBER" <<'PY'
+          import pathlib, plistlib, sys
+          info = plistlib.loads(pathlib.Path(sys.argv[1]).read_bytes())
+          if str(info.get("CFBundleShortVersionString", "")) != sys.argv[2]:
+              sys.exit(f"App Store CFBundleShortVersionString mismatch: expected {sys.argv[2]!r}, got {info.get('CFBundleShortVersionString')!r}")
+          if str(info.get("CFBundleVersion", "")) != sys.argv[3]:
+              sys.exit(f"App Store CFBundleVersion mismatch: expected {sys.argv[3]!r}, got {info.get('CFBundleVersion')!r}")
+          PY
           python3 scripts/verify_bundle_compliance.py \
             --app-bundle Textream/build/ci/Dante-macOS-AppStore.xcarchive/Products/Applications/Dante.app \
             --platform macos \
             --app-store \
+            --require-arch arm64 \
             --entitlements Textream/Textream/Textream-AppStore.entitlements \
             --require-privacy-reason NSPrivacyAccessedAPICategoryUserDefaults:CA92.1 \
             --require-privacy-reason NSPrivacyAccessedAPICategorySystemBootTime:35F9.1 \
@@ -263,7 +285,10 @@ jobs:
       - name: Build universal macOS app & DMG
         working-directory: Textream
         env:
+          # Apple Silicon (arm64) only — skips x86_64 archive & lipo for faster releases.
           REQUIRE_NOTARIZATION: '1'
+          BUILD_ARCHS: 'arm64'
+          DERIVED_DATA_PATH: ${{ runner.temp }}/xcode-derived-data
           SPM_SOURCE_PACKAGES_DIR: ${{ runner.temp }}/spm-source-packages
           EXPECTED_MARKETING_VERSION: ${{ needs.plan-release.outputs.next_version }}
           EXPECTED_BUILD_NUMBER: ${{ needs.plan-release.outputs.build_number }}
@@ -279,10 +304,10 @@ jobs:
         run: |
           mkdir -p release-artifacts
           cp Textream/build/release/Dante-for-Creators.dmg \
-            release-artifacts/Dante-for-Creators-macOS-universal.dmg
+            release-artifacts/Dante-for-Creators-macOS-arm64.dmg
           ditto -c -k --sequesterRsrc --keepParent \
-            Textream/build/release/universal/Dante.app \
-            release-artifacts/Dante-for-Creators-macOS-universal.app.zip
+            Textream/build/release/arm64/Dante.app \
+            release-artifacts/Dante-for-Creators-macOS-arm64.app.zip
           ditto -c -k --sequesterRsrc --keepParent \
             Textream/build/ci/Dante-macOS-AppStore.xcarchive \
             release-artifacts/Dante-for-Creators-macOS-AppStore.xcarchive.zip
@@ -304,8 +329,8 @@ jobs:
           BUILD_NUMBER: ${{ needs.plan-release.outputs.build_number }}
         run: |
           set -euo pipefail
-          ARCHIVE="release-artifacts/Dante-for-Creators-macOS-universal.app.zip"
-          BUNDLED_PLIST="Textream/build/release/universal/Dante.app/Contents/Info.plist"
+          ARCHIVE="release-artifacts/Dante-for-Creators-macOS-arm64.app.zip"
+          BUNDLED_PLIST="Textream/build/release/arm64/Dante.app/Contents/Info.plist"
           SIGN_UPDATE="$(find "${{ runner.temp }}/spm-source-packages/artifacts" -type f -name sign_update -perm +111 2>/dev/null | head -n 1 || true)"
           if [ -z "$SIGN_UPDATE" ]; then
             echo "Downloading Sparkle 2.10.1 CLI tools for sign_update…"
@@ -389,10 +414,11 @@ jobs:
             generate
             --version "$NEXT_VERSION"
             --build-number "$BUILD_NUMBER"
-            --download-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${NEXT_VERSION}/Dante-for-Creators-macOS-universal.app.zip"
+            --download-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${NEXT_VERSION}/Dante-for-Creators-macOS-arm64.app.zip"
             --archive-path "$ARCHIVE"
             --ed-signature "$ED_SIG"
             --min-macos "15.0"
+            --hardware-requirements "arm64"
             --release-notes-url "https://creators.usedante.app/changelog#${RELEASE_ANCHOR}"
             --output "release-artifacts/appcast.xml"
           )
@@ -417,6 +443,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 60
     needs: [plan-release]
+    if: github.event_name == 'workflow_dispatch' && inputs.include_ios == true
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -549,7 +576,13 @@ jobs:
       issues: write
       pull-requests: write
     needs: [plan-release, build-macos, build-ios]
-    if: github.ref == 'refs/heads/master' && needs.plan-release.outputs.should_release == 'true'
+    if: >-
+      always() &&
+      github.ref == 'refs/heads/master' &&
+      needs.plan-release.result == 'success' &&
+      needs.plan-release.outputs.should_release == 'true' &&
+      needs.build-macos.result == 'success' &&
+      (needs.build-ios.result == 'success' || needs.build-ios.result == 'skipped')
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -569,6 +602,7 @@ jobs:
           path: release-artifacts
 
       - name: Download iOS artifacts
+        if: needs.build-ios.result == 'success'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ios-release-artifacts

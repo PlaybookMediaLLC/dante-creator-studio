@@ -20,12 +20,12 @@
         "releasedLabels": false,
         "assets": [
           {
-            "path": "release-artifacts/Dante-for-Creators-macOS-universal.dmg",
-            "label": "Dante for Creators — macOS Universal Installer (.dmg)"
+            "path": "release-artifacts/Dante-for-Creators-macOS-arm64.dmg",
+            "label": "Dante for Creators — macOS Apple Silicon Installer (.dmg)"
           },
           {
-            "path": "release-artifacts/Dante-for-Creators-macOS-universal.app.zip",
-            "label": "Dante for Creators — macOS Universal App (.app.zip)"
+            "path": "release-artifacts/Dante-for-Creators-macOS-arm64.app.zip",
+            "label": "Dante for Creators — macOS Apple Silicon App (.app.zip)"
           },
           {
             "path": "release-artifacts/appcast*.xml",
@@ -37,7 +37,7 @@
             "label": "Dante for Creators — macOS App Store Archive (.xcarchive.zip)"
           },
           {
-            "path": "release-artifacts/Dante-for-Creators-iOS-AppStore.xcarchive.zip",
+            "path": "release-artifacts/Dante-for-Creators-iOS-AppStore*.xcarchive.zip",
             "label": "Dante for Creators — iOS & iPadOS App Store Archive (.xcarchive.zip)"
           }
         ]

@@ -338,15 +338,20 @@ class SwiftPMResolutionTests(unittest.TestCase):
         return result, events
 
     def test_build_sh_forwards_spm_source_packages_dir_when_set(self):
-        result, events = self._run_build_sh({"SPM_SOURCE_PACKAGES_DIR": str(self.spm_dir)})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        archives = [e for e in events if e[:2] == ["xcodebuild", "archive"]]
-        self.assertEqual(len(archives), 2)
-        for archive_cmd in archives:
-            self.assertNotIn("", archive_cmd)
-            self.assertIn("-clonedSourcePackagesDirPath", archive_cmd)
-            idx = archive_cmd.index("-clonedSourcePackagesDirPath")
-            self.assertEqual(archive_cmd[idx + 1], str(self.spm_dir))
+        for build_archs, expected_count in ((None, 1), ("universal", 2)):
+            with self.subTest(build_archs=build_archs or "default"):
+                extra = {"SPM_SOURCE_PACKAGES_DIR": str(self.spm_dir)}
+                if build_archs:
+                    extra["BUILD_ARCHS"] = build_archs
+                result, events = self._run_build_sh(extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                archives = [e for e in events if e[:2] == ["xcodebuild", "archive"]]
+                self.assertEqual(len(archives), expected_count)
+                for archive_cmd in archives:
+                    self.assertNotIn("", archive_cmd)
+                    self.assertIn("-clonedSourcePackagesDirPath", archive_cmd)
+                    idx = archive_cmd.index("-clonedSourcePackagesDirPath")
+                    self.assertEqual(archive_cmd[idx + 1], str(self.spm_dir))
 
     def test_build_sh_omits_spm_flag_and_empty_args_when_unset_or_empty(self):
         for label, extra in (("unset", {}), ("empty", {"SPM_SOURCE_PACKAGES_DIR": ""})):
@@ -354,7 +359,7 @@ class SwiftPMResolutionTests(unittest.TestCase):
                 result, events = self._run_build_sh(extra)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 archives = [e for e in events if e[:2] == ["xcodebuild", "archive"]]
-                self.assertEqual(len(archives), 2)
+                self.assertEqual(len(archives), 1)
                 for archive_cmd in archives:
                     self.assertNotIn("-clonedSourcePackagesDirPath", archive_cmd)
                     self.assertNotIn("", archive_cmd)
@@ -538,7 +543,10 @@ class SwiftPMResolutionTests(unittest.TestCase):
             macos_ci_block,
         )
         self.assertIn("scripts/verify_bundle_compliance.py", ci_apple_text)
-        self.assertIn("ARCHS=x86_64", ci_apple_text)
+        self.assertIn("ARCHS=arm64", ci_apple_text)
+        self.assertNotIn("ARCHS=x86_64", ci_apple_text)
+        self.assertIn("BUILD_ARCHS: 'arm64'", release_text)
+        self.assertIn("DERIVED_DATA_PATH: ${{ runner.temp }}/xcode-derived-data", release_text)
         self.assertIn("--package-path Textream/Vendor/DanteSynthesisKit", ci_apple_text)
         self.assertIn("${{ runner.temp }}/spm-cli-dsk-cache", ci_apple_text)
         self.assertIn("Textream/Vendor/DanteSynthesisKit/.build/artifacts", ci_apple_text)
