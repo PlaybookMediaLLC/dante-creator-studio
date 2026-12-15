@@ -83,45 +83,63 @@ struct TakesHistoryView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            headerBar
+        Group {
+            if presentationStyle == .embedded {
+                SettingsCard(palette: palette, cornerRadius: DanteRadius.mediaSurface, elevated: true) {
+                    VStack(spacing: 0) {
+                        headerBar
+                        SettingsRowDivider(palette: palette)
 
-            Rectangle()
-                .fill(palette.borderSubtle)
-                .frame(height: 1)
+                        if store.isReadOnlyFutureVersion {
+                            futureVersionWarningView
+                        } else if displayedEntries.isEmpty {
+                            emptyStateView
+                        } else {
+                            LazyVStack(spacing: 10) {
+                                ForEach(displayedEntries) { entry in
+                                    takeCard(for: entry)
+                                }
+                            }
+                            .padding(DanteSpacing.spaceLG)
+                        }
 
-            if store.isReadOnlyFutureVersion {
-                futureVersionWarningView
-            } else if displayedEntries.isEmpty {
-                emptyStateView
-            } else {
-                ScrollView(.vertical, showsIndicators: true) {
-                    LazyVStack(spacing: 8) {
-                        ForEach(displayedEntries) { entry in
-                            takeCard(for: entry)
+                        if !store.isReadOnlyFutureVersion, scope == .thisScript, let scriptID, !displayedEntries.isEmpty {
+                            SettingsRowDivider(palette: palette)
+                            footerBar(scriptID: scriptID, count: displayedEntries.count)
                         }
                     }
-                    .padding(12)
                 }
-                .frame(maxHeight: presentationStyle == .embedded ? .infinity : 380)
-            }
+            } else {
+                VStack(spacing: 0) {
+                    headerBar
 
-            if !store.isReadOnlyFutureVersion, scope == .thisScript, let scriptID, !displayedEntries.isEmpty {
-                Rectangle()
-                    .fill(palette.borderSubtle)
-                    .frame(height: 1)
-                footerBar(scriptID: scriptID, count: displayedEntries.count)
+                    SettingsRowDivider(palette: palette)
+
+                    if store.isReadOnlyFutureVersion {
+                        futureVersionWarningView
+                    } else if displayedEntries.isEmpty {
+                        emptyStateView
+                    } else {
+                        ScrollView(.vertical, showsIndicators: true) {
+                            LazyVStack(spacing: 8) {
+                                ForEach(displayedEntries) { entry in
+                                    takeCard(for: entry)
+                                }
+                            }
+                            .padding(12)
+                        }
+                        .frame(maxHeight: 380)
+                    }
+
+                    if !store.isReadOnlyFutureVersion, scope == .thisScript, let scriptID, !displayedEntries.isEmpty {
+                        SettingsRowDivider(palette: palette)
+                        footerBar(scriptID: scriptID, count: displayedEntries.count)
+                    }
+                }
+                .frame(width: 396, alignment: .top)
+                .background(palette.elevatedSurface)
             }
         }
-        .frame(
-            width: presentationStyle == .popover ? 396 : nil,
-            alignment: .top
-        )
-        .frame(
-            maxWidth: presentationStyle == .embedded ? .infinity : nil,
-            maxHeight: presentationStyle == .embedded ? .infinity : nil
-        )
-        .background(palette.canvasBackground)
         .onAppear {
             store.refreshSidecarAvailability()
         }
@@ -141,61 +159,43 @@ struct TakesHistoryView: View {
     // MARK: - Header
 
     private var headerBar: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                HStack(spacing: 6) {
+                HStack(spacing: 7) {
                     Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(palette.accent)
-                    Text("Takes History")
                         .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.accentText)
+                    Text("Takes")
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
                 }
 
                 Spacer(minLength: 8)
 
-                // Export Frame Rate Menu (24 / 25 / 30 / 60 fps)
-                Menu {
-                    ForEach(TakeExportFormat.supportedFrameRates, id: \.self) { fps in
-                        Button {
-                            settings.takeExportFrameRate = fps
-                        } label: {
-                            HStack {
-                                Text("\(fps) fps")
-                                if settings.takeExportFrameRate == fps {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text("\(settings.takeExportFrameRate) fps")
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(palette.textSecondary)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(palette.textTertiary)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .contentShape(Rectangle())
+                // Export Frame Rate Selector (24 / 25 / 30 / 60 fps) — clean popover pill on macOS 26
+                let fpsOptions = TakeExportFormat.supportedFrameRates.map { fps in
+                    StudioPopoverActionOption(
+                        id: "\(fps)",
+                        title: "\(fps) fps",
+                        isSelected: settings.takeExportFrameRate == fps
+                    )
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
+                StudioPopoverDropdownPill(
+                    title: "\(settings.takeExportFrameRate) fps",
+                    options: fpsOptions,
+                    palette: palette
+                ) { selectedID in
+                    if let fps = Int(selectedID) {
+                        settings.takeExportFrameRate = fps
+                    }
+                }
                 .accessibilityLabel("Export frame rate")
                 .accessibilityValue("\(settings.takeExportFrameRate) frames per second")
                 .help("Timecode frame rate for FCPXML, DaVinci EDL, and Premiere CSV exports")
             }
 
             if scriptID != nil {
-                HStack(spacing: 4) {
+                HStack(spacing: 3) {
                     ForEach(Scope.allCases) { option in
                         let isSelected = scope == option
                         let count = option == .thisScript
@@ -206,21 +206,27 @@ struct TakesHistoryView: View {
                         } label: {
                             HStack(spacing: 5) {
                                 Text(option.label)
-                                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
                                     .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
                                 Text("\(count)")
-                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                                     .foregroundStyle(isSelected ? palette.textPrimary : palette.textTertiary)
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
+                            .padding(.vertical, 5.5)
                             .background(
-                                isSelected ? palette.surface : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                isSelected ? palette.activeTabBackground : Color.clear,
+                                in: RoundedRectangle(cornerRadius: DanteRadius.controlSmall, style: .continuous)
                             )
                             .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                RoundedRectangle(cornerRadius: DanteRadius.controlSmall, style: .continuous)
                                     .strokeBorder(isSelected ? palette.borderSubtle : Color.clear, lineWidth: 1)
+                            )
+                            .shadow(
+                                color: (isSelected && !palette.isDark) ? Color.black.opacity(0.05) : .clear,
+                                radius: 1.5,
+                                x: 0,
+                                y: 1
                             )
                         }
                         .buttonStyle(.plain)
@@ -229,52 +235,35 @@ struct TakesHistoryView: View {
                     }
                 }
                 .padding(3)
-                .background(palette.sidebarBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: DanteRadius.button, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: DanteRadius.button, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                )
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, presentationStyle == .embedded ? DanteSpacing.spaceLG : 12)
+        .padding(.vertical, presentationStyle == .embedded ? 13 : 10)
     }
 
     // MARK: - Empty & Read-Only States
 
     private var futureVersionWarningView: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 22, weight: .regular))
-                .foregroundStyle(palette.statusWarning)
-            Text("Takes History requires a newer version of Dante")
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(palette.textPrimary)
-                .multilineTextAlignment(.center)
-            Text("Your saved takes file was created by a newer release and is opened read-only to protect your data. Update Dante for Creators to browse or save new takes.")
-                .font(.system(size: 11))
-                .foregroundStyle(palette.textSecondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 32)
-        .frame(maxWidth: .infinity)
+        DanteEmptyState(
+            icon: "exclamationmark.triangle",
+            title: "Takes History requires a newer version of Dante",
+            message: "Your saved takes file was created by a newer release and is opened read-only to protect your data. Update Dante for Creators to browse or save new takes.",
+            palette: palette
+        )
     }
 
     private var emptyStateView: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "waveform.and.magnifyingglass")
-                .font(.system(size: 22, weight: .regular))
-                .foregroundStyle(palette.textTertiary)
-            Text(scope == .thisScript ? "No takes saved for this script" : "No saved takes yet")
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(palette.textPrimary)
-            Text("Complete a teleprompter read or drop a marker to save timestamped captions and NLE markers here.")
-                .font(.system(size: 11))
-                .foregroundStyle(palette.textSecondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 32)
-        .frame(maxWidth: .infinity)
+        DanteEmptyState(
+            icon: "waveform.and.magnifyingglass",
+            title: scope == .thisScript ? "No takes saved for this script" : "No saved takes yet",
+            message: "Complete a teleprompter read or drop a marker to save timestamped captions, transcripts, and NLE markers here.",
+            palette: palette
+        )
     }
 
     // MARK: - Take Card

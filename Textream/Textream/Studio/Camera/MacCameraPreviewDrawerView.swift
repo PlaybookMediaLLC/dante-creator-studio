@@ -483,7 +483,14 @@ struct FilmStageFramingPreflightCard: View {
 
                 Spacer(minLength: 8)
 
-                Button(isPreviewOpen ? "Stop Preview" : "Check Framing") {
+                DanteStudioButton(
+                    isPreviewOpen ? "Stop Preview" : "Check Framing",
+                    icon: isPreviewOpen ? "stop.fill" : "video",
+                    style: isPreviewOpen ? .danger : .secondary,
+                    compact: true,
+                    isDisabled: isPrompterActive || (!isPreviewOpen && isFramingDisabled),
+                    palette: palette
+                ) {
                     if isPreviewOpen {
                         coordinator.stop(owner: .filmPreflight, reason: .userToggledOff)
                     } else {
@@ -493,9 +500,6 @@ struct FilmStageFramingPreflightCard: View {
                         )
                     }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(isPrompterActive || (!isPreviewOpen && isFramingDisabled))
                 .accessibilityIdentifier("macFilmCheckFramingButton")
                 .help("Toggle live camera framing preview (⌥⌘K)")
             }
@@ -521,10 +525,10 @@ struct FilmStageFramingPreflightCard: View {
 
                         filmStateOverlay
                     }
-                    .frame(width: 240, height: 135)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .frame(width: 280, height: 158)
+                    .clipShape(RoundedRectangle(cornerRadius: DanteRadius.card, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        RoundedRectangle(cornerRadius: DanteRadius.card, style: .continuous)
                             .strokeBorder(palette.borderStrong, lineWidth: 1)
                     )
 
@@ -566,45 +570,58 @@ struct FilmStageFramingPreflightCard: View {
                 }
             }
 
-            Divider()
+            SettingsRowDivider(palette: palette)
 
             HStack(spacing: 10) {
-                Toggle(isOn: $settings.framingPreviewAutoCheckOnPreRoll) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text("Open framing check during pre-roll countdown")
-                        .font(.caption.weight(.medium))
+                        .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(palette.textPrimary)
+                    if settings.framingPreviewAutoCheckOnPreRoll && settings.preRollCountdown.isEnabled {
+                        Text(
+                            settings.framingPreviewAutoHideAfterPreRoll
+                                ? "Auto-releases camera when take starts"
+                                : "Stays docked while reading"
+                        )
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.textSecondary)
+                    }
                 }
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .disabled(isPrompterActive)
-                .accessibilityIdentifier("macFilmPreRollFramingToggle")
 
                 Spacer()
 
                 if settings.framingPreviewAutoCheckOnPreRoll && !settings.preRollCountdown.isEnabled {
-                    Button("Enable 3s Pre-Roll") {
+                    DanteStudioButton(
+                        "Enable 3s Pre-Roll",
+                        style: .secondary,
+                        compact: true,
+                        palette: palette
+                    ) {
                         settings.preRollCountdown = .threeSeconds
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
                     .accessibilityIdentifier("macFilmEnableThreeSecondPreRollButton")
-                } else if settings.framingPreviewAutoCheckOnPreRoll {
-                    Text(
-                        settings.framingPreviewAutoHideAfterPreRoll
-                            ? "Auto-releases camera when take starts"
-                            : "Stays docked while reading"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(palette.textSecondary)
                 }
+
+                Toggle("", isOn: $settings.framingPreviewAutoCheckOnPreRoll)
+                    .labelsHidden()
+                    .toggleStyle(SettingsSwitchToggleStyle(palette: palette))
+                    .disabled(isPrompterActive)
+                    .accessibilityLabel("Open framing check during pre-roll countdown")
+                    .accessibilityIdentifier("macFilmPreRollFramingToggle")
             }
         }
-        .padding(14)
+        .padding(DanteSpacing.spaceLG)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(palette.settingsCardBackground, in: RoundedRectangle(cornerRadius: DanteRadius.mediaSurface, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: DanteRadius.mediaSurface, style: .continuous)
                 .strokeBorder(palette.borderSubtle, lineWidth: 1)
+        )
+        .shadow(
+            color: palette.isDark ? .clear : Color.black.opacity(0.04),
+            radius: 8,
+            x: 0,
+            y: 2
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("macFilmFramingPreflightCard")

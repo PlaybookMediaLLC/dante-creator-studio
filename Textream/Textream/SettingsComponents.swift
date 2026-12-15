@@ -116,7 +116,15 @@ extension SettingsSection where Trailing == EmptyView {
 
 struct SettingsCard<Content: View>: View {
     let palette: DantePalette
+    var cornerRadius: CGFloat = DanteRadius.card
+    var elevated: Bool = false
     @ViewBuilder let content: () -> Content
+
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    private var strokeWidth: CGFloat {
+        colorSchemeContrast == .increased ? 1.5 : 1
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -125,11 +133,20 @@ struct SettingsCard<Content: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             palette.settingsCardBackground,
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(
+                    colorSchemeContrast == .increased ? palette.borderStrong : palette.borderSubtle,
+                    lineWidth: strokeWidth
+                )
+        )
+        .shadow(
+            color: (elevated && !palette.isDark) ? Color.black.opacity(0.045) : .clear,
+            radius: elevated ? 8 : 0,
+            x: 0,
+            y: elevated ? 2 : 0
         )
     }
 }

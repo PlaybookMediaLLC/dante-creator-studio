@@ -58,15 +58,21 @@ struct TableReadStudioPanel: View {
             )
             .frame(minHeight: 160, maxHeight: 340)
         }
-        .padding(14)
+        .padding(DanteSpacing.spaceLG)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.elevatedSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(palette.settingsCardBackground, in: RoundedRectangle(cornerRadius: DanteRadius.mediaSurface, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: DanteRadius.mediaSurface, style: .continuous)
                 .strokeBorder(
                     colorSchemeContrast == .increased ? palette.borderStrong : palette.borderSubtle,
                     lineWidth: colorSchemeContrast == .increased ? 1.5 : 1
                 )
+        )
+        .shadow(
+            color: palette.isDark ? .clear : Color.black.opacity(0.04),
+            radius: 8,
+            x: 0,
+            y: 2
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tableReadStudioPanel")

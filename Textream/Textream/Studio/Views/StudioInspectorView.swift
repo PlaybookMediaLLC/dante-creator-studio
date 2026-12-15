@@ -3,10 +3,11 @@
 //  Dante for Creators
 //
 //  Collapsible right-hand Script Inspector (`#146` Phase 4 / D12, D13, UX-1, UX-5):
-//  - Houses per-script metadata (Preset, Language, Target WPM & runtime budget, Project,
-//    Tags, RTL-safe Hook variants summary, and linked local Markdown file status)
-//  - Guards library-only writes cleanly when viewing an external `.dante` document (`COR-9`)
-//  - Wrapped as a dedicated VoiceOver landmark (`macStudioInspectorLandmark`)
+//  - Uses shared `SettingsSection`, `SettingsCard`, `StudioInspectorRow`, `SettingsRowDivider`,
+//    `StudioPopoverDropdownPill`, and `DanteStudioButton` so Inspector matches Settings 1:1
+//  - Houses per-script metadata (Packaging mirror, Publish Readiness, Preset, Language,
+//    Target WPM & runtime budget, Project, Tags, RTL-safe Hook variants, Linked Markdown)
+//  - Zero duplicated global preferences (`AGENTS.md §3`); preserves `⌥⌘I` & `macStudioInspectorLandmark`
 //
 
 import SwiftUI
@@ -42,6 +43,7 @@ struct StudioInspectorView: View {
     var onOpenApprovalDashboard: (@MainActor () -> Void)? = nil
     var refreshRevision: Int = 0
 
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var newTagDraft = ""
     @State private var readinessApprovedCount: Int = 0
     @State private var readinessTotalGates: Int = 8
@@ -49,45 +51,29 @@ struct StudioInspectorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Label("Script Inspector", systemImage: "sidebar.right")
-                    .font(.caption.weight(.semibold))
+            HStack(spacing: DanteSpacing.spaceSM) {
+                Text("Script Inspector")
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
                 Spacer()
-                Button {
-                    onClose()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.textTertiary)
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Close Script Inspector")
-                .help("Hide Inspector (⌥⌘I)")
+                DanteStudioIconButton(systemImage: "xmark", size: 24, palette: palette, action: onClose)
+                    .accessibilityLabel("Close Script Inspector")
+                    .help("Hide Inspector (⌥⌘I)")
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(palette.surface)
+            .frame(height: 42)
+            .background(palette.settingsCanvasBackground)
 
-            Rectangle().fill(palette.borderSubtle).frame(height: 1)
+            SettingsRowDivider(palette: palette)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: DanteSpacing.spaceLG) {
                     if isExternalFile {
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "doc.badge.gearshape")
-                                .foregroundStyle(palette.accentText)
-                            Text("Editing external file\(externalFileName.map { " (\($0))" } ?? ""). Project, tags, packaging, and library-only metadata are disabled until imported into your library.")
-                                .font(.caption)
-                                .foregroundStyle(palette.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(10)
-                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                        DanteInlineNotice(
+                            icon: "doc.badge.gearshape",
+                            message: "Editing external file\(externalFileName.map { " (\($0))" } ?? ""). Project, tags, packaging, and library-only metadata are disabled until imported into your library.",
+                            tone: .accent,
+                            palette: palette
                         )
                     } else if let packagingSnapshot {
                         PackagingInspectorCard(
@@ -105,186 +91,170 @@ struct StudioInspectorView: View {
                     }
 
                     if !isExternalFile, activeScript != nil, thumbnailStore != nil {
-                        inspectorCard(title: "Publish Readiness") {
-                            VStack(alignment: .leading, spacing: 8) {
+                        SettingsSection(title: "Publish Readiness", palette: palette) {
+                            VStack(alignment: .leading, spacing: DanteSpacing.spaceSM) {
                                 HStack(spacing: 6) {
                                     let icon: String = readinessLockStatus.isLockedValid
                                         ? "checkmark.shield.fill"
                                         : (readinessLockStatus.isStale ? "exclamationmark.shield.fill" : "checklist")
                                     let tint: Color = readinessLockStatus.isLockedValid
                                         ? palette.statusSuccess
-                                        : (readinessLockStatus.isStale ? palette.statusWarning : palette.accentText)
+                                        : (readinessLockStatus.isStale ? palette.statusWarningText : palette.accentText)
                                     Image(systemName: icon)
+                                        .font(.system(size: 12.5, weight: .semibold))
                                         .foregroundStyle(tint)
                                     Text("\(readinessApprovedCount)/\(readinessTotalGates) Approved")
-                                        .font(.caption.weight(.semibold))
+                                        .font(.system(size: 12, weight: .semibold))
                                         .foregroundStyle(palette.textPrimary)
                                     Spacer()
                                     if let onOpenApprovalDashboard {
-                                        Button("Review") {
-                                            onOpenApprovalDashboard()
-                                        }
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.mini)
+                                        DanteStudioButton(
+                                            "Review",
+                                            style: .secondary,
+                                            compact: true,
+                                            palette: palette,
+                                            action: onOpenApprovalDashboard
+                                        )
                                         .accessibilityIdentifier("macInspectorOpenApprovalButton")
                                     }
                                 }
                                 if readinessLockStatus.isLockedValid {
                                     Text("Revision locked (SHA-256 verified).")
-                                        .font(.caption2)
+                                        .font(.system(size: 11))
                                         .foregroundStyle(palette.statusSuccess)
                                 } else if readinessLockStatus.isStale {
                                     Text("Script or assets changed since last lock — re-review in Approval Dashboard.")
-                                        .font(.caption2)
-                                        .foregroundStyle(palette.statusWarning)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(palette.statusWarningText)
                                 }
                             }
+                            .padding(DanteSpacing.spaceMD)
                         }
                     }
 
-                    // Format Preset & Pacing
-                    inspectorCard(title: "Format & Pacing") {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Text("Preset")
-                                    .font(.caption)
-                                    .foregroundStyle(palette.textSecondary)
-                                Spacer()
-                                Menu {
-                                    ForEach(CreatorPreset.all) { preset in
-                                        Button {
-                                            onApplyPreset(preset)
-                                        } label: {
-                                            Label(preset.name, systemImage: preset.systemImage)
-                                        }
-                                    }
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: activePreset?.systemImage ?? "sparkles")
-                                            .font(.system(size: 11))
-                                        Text(activePreset?.shortName ?? "Custom")
-                                            .font(.caption.weight(.semibold))
-                                        Image(systemName: "chevron.up.chevron.down")
-                                            .font(.system(size: 8, weight: .semibold))
-                                            .foregroundStyle(palette.textTertiary)
-                                    }
-                                    .foregroundStyle(palette.accentText)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3.5)
-                                    .contentShape(Rectangle())
-                                }
-                                .menuStyle(.borderlessButton)
-                                .menuIndicator(.hidden)
-                                .fixedSize()
-                                .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
-                                .disabled(isExternalFile)
-                                .accessibilityLabel("Format preset: \(activePreset?.name ?? "Custom")")
+                    // Script & Pacing section (grouped SettingsCard rows)
+                    SettingsSection(title: "Script", palette: palette) {
+                        StudioInspectorRow(label: "Language", palette: palette) {
+                            Text(ScriptLanguageVariants.localizedDisplayName(for: activeScript?.localeIdentifier, fallbackLocale: speechLocale))
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(1)
+                        }
+
+                        SettingsRowDivider(palette: palette)
+
+                        StudioInspectorRow(label: "Preset", palette: palette) {
+                            let presetOptions = CreatorPreset.all.map { preset in
+                                StudioPopoverActionOption(
+                                    id: preset.id.rawValue,
+                                    title: preset.name,
+                                    systemImage: preset.systemImage,
+                                    isSelected: activePreset?.id == preset.id
+                                )
                             }
-
-                            HStack {
-                                Text("Target Pace")
-                                    .font(.caption)
-                                    .foregroundStyle(palette.textSecondary)
-                                Spacer()
-                                HStack(spacing: 6) {
-                                    Button {
-                                        onUpdateTargetWPM(max(ScriptMetrics.minWPM, targetWPM - 5))
-                                    } label: {
-                                        Image(systemName: "minus.circle")
-                                            .font(.system(size: 13))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("Decrease target words per minute")
-                                    .disabled(isExternalFile || targetWPM <= ScriptMetrics.minWPM)
-
-                                    Text("\(targetWPM) WPM")
-                                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(palette.textPrimary)
-                                        .frame(minWidth: 64)
-
-                                    Button {
-                                        onUpdateTargetWPM(min(ScriptMetrics.maxWPM, targetWPM + 5))
-                                    } label: {
-                                        Image(systemName: "plus.circle")
-                                            .font(.system(size: 13))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("Increase target words per minute")
-                                    .disabled(isExternalFile || targetWPM >= ScriptMetrics.maxWPM)
+                            StudioPopoverDropdownPill(
+                                title: activePreset?.shortName ?? "Custom",
+                                icon: activePreset?.systemImage ?? "sparkles",
+                                accentText: true,
+                                isDisabled: isExternalFile,
+                                options: presetOptions,
+                                palette: palette
+                            ) { selectedID in
+                                if let preset = CreatorPreset.all.first(where: { $0.id.rawValue == selectedID }) {
+                                    onApplyPreset(preset)
                                 }
                             }
+                            .accessibilityLabel("Format preset: \(activePreset?.name ?? "Custom")")
+                        }
 
-                            HStack {
-                                Text("Estimated Read")
-                                    .font(.caption)
-                                    .foregroundStyle(palette.textSecondary)
-                                Spacer()
-                                Text(metrics.summaryLabel)
-                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(palette.textPrimary)
-                            }
+                        SettingsRowDivider(palette: palette)
 
-                            HStack {
-                                Text("Language")
-                                    .font(.caption)
-                                    .foregroundStyle(palette.textSecondary)
-                                Spacer()
-                                Text(ScriptLanguageVariants.localizedDisplayName(for: activeScript?.localeIdentifier, fallbackLocale: speechLocale))
-                                    .font(.caption.weight(.medium))
+                        StudioInspectorRow(label: "Target Pace", palette: palette) {
+                            HStack(spacing: 6) {
+                                DanteStudioIconButton(
+                                    systemImage: "minus",
+                                    isDisabled: isExternalFile || targetWPM <= ScriptMetrics.minWPM,
+                                    size: 22,
+                                    palette: palette
+                                ) {
+                                    onUpdateTargetWPM(max(ScriptMetrics.minWPM, targetWPM - 5))
+                                }
+                                .accessibilityLabel("Decrease target words per minute")
+
+                                Text("\(targetWPM) WPM")
+                                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                                     .foregroundStyle(palette.textPrimary)
-                                    .lineLimit(1)
+                                    .frame(minWidth: 58)
+
+                                DanteStudioIconButton(
+                                    systemImage: "plus",
+                                    isDisabled: isExternalFile || targetWPM >= ScriptMetrics.maxWPM,
+                                    size: 22,
+                                    palette: palette
+                                ) {
+                                    onUpdateTargetWPM(min(ScriptMetrics.maxWPM, targetWPM + 5))
+                                }
+                                .accessibilityLabel("Increase target words per minute")
                             }
+                        }
+
+                        SettingsRowDivider(palette: palette)
+
+                        StudioInspectorRow(label: "Length", palette: palette) {
+                            Text(metrics.summaryLabel)
+                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                     }
 
                     // Project & Tags
                     if let script = activeScript, !isExternalFile {
-                        inspectorCard(title: "Project & Tags") {
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack {
-                                    Text("Project")
-                                        .font(.caption)
-                                        .foregroundStyle(palette.textSecondary)
-                                    Spacer()
-                                    let currentFolder = folders.first(where: { $0.id == script.folderID })
-                                    Menu {
-                                        Button("Unfiled") { onAssignFolder(nil) }
-                                        if !folders.isEmpty {
-                                            Divider()
-                                            ForEach(folders) { folder in
-                                                Button(folder.name) { onAssignFolder(folder.id) }
-                                            }
-                                        }
-                                    } label: {
-                                        HStack(spacing: 4) {
-                                            Text(currentFolder?.name ?? "Unfiled")
-                                                .font(.caption.weight(.semibold))
-                                                .foregroundStyle(palette.textPrimary)
-                                                .lineLimit(1)
-                                            Image(systemName: "chevron.up.chevron.down")
-                                                .font(.system(size: 8, weight: .semibold))
-                                                .foregroundStyle(palette.textTertiary)
-                                        }
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 3.5)
-                                        .contentShape(Rectangle())
-                                    }
-                                    .menuStyle(.borderlessButton)
-                                    .menuIndicator(.hidden)
-                                    .fixedSize()
-                                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 1))
-                                    .accessibilityLabel("Project: \(currentFolder?.name ?? "Unfiled")")
-                                }
+                        SettingsSection(title: "Project & Tags", palette: palette) {
+                            let currentFolder = folders.first(where: { $0.id == script.folderID })
+                            let projectOptions: [StudioPopoverActionOption] = [
+                                StudioPopoverActionOption(
+                                    id: "unfiled",
+                                    title: "Unfiled",
+                                    systemImage: "tray",
+                                    isSelected: currentFolder == nil
+                                )
+                            ] + folders.enumerated().map { idx, folder in
+                                StudioPopoverActionOption(
+                                    id: folder.id.uuidString,
+                                    title: folder.name,
+                                    systemImage: folder.iconName,
+                                    isSelected: currentFolder?.id == folder.id,
+                                    isDividerAbove: idx == 0
+                                )
+                            }
 
+                            StudioInspectorRow(label: "Project", palette: palette) {
+                                StudioPopoverDropdownPill(
+                                    title: currentFolder?.name ?? "Unfiled",
+                                    options: projectOptions,
+                                    palette: palette
+                                ) { selectedID in
+                                    if selectedID == "unfiled" {
+                                        onAssignFolder(nil)
+                                    } else if let uuid = UUID(uuidString: selectedID) {
+                                        onAssignFolder(uuid)
+                                    }
+                                }
+                                .accessibilityLabel("Project: \(currentFolder?.name ?? "Unfiled")")
+                            }
+
+                            SettingsRowDivider(palette: palette)
+
+                            VStack(alignment: .leading, spacing: DanteSpacing.spaceSM) {
                                 if !script.tags.isEmpty {
                                     ScrollView(.horizontal, showsIndicators: false) {
                                         HStack(spacing: 6) {
                                             ForEach(script.tags, id: \.self) { tag in
                                                 HStack(spacing: 4) {
                                                     Text("#\(tag)")
-                                                        .font(.caption)
+                                                        .font(.system(size: 11.5))
                                                         .foregroundStyle(palette.textPrimary)
                                                         .fixedSize()
                                                     Button {
@@ -297,9 +267,10 @@ struct StudioInspectorView: View {
                                                     .buttonStyle(.plain)
                                                     .accessibilityLabel("Remove tag \(tag)")
                                                 }
-                                                .padding(.horizontal, 7)
+                                                .padding(.horizontal, 8)
                                                 .padding(.vertical, 3)
-                                                .background(palette.elevatedSurface, in: Capsule())
+                                                .background(palette.surface, in: Capsule())
+                                                .overlay(Capsule().strokeBorder(palette.borderSubtle, lineWidth: 1))
                                             }
                                         }
                                     }
@@ -324,28 +295,33 @@ struct StudioInspectorView: View {
                                     }
                                 }
                             }
+                            .padding(DanteSpacing.spaceMD)
                         }
                     }
 
                     // Hooks (RTL-safe per UX-5)
                     if !hookVariants.isEmpty {
-                        inspectorCard(title: "Opening Hooks (\(hookVariants.count))") {
-                            VStack(alignment: .leading, spacing: 8) {
+                        SettingsSection(title: "Opening Hooks (\(hookVariants.count))", palette: palette) {
+                            VStack(alignment: .leading, spacing: 0) {
                                 ForEach(Array(hookVariants.enumerated()), id: \.offset) { index, hookText in
+                                    if index > 0 {
+                                        SettingsRowDivider(palette: palette)
+                                    }
                                     let trimmed = hookText.trimmingCharacters(in: .whitespacesAndNewlines)
                                     let isRTL = PromptTextDirection.inferred(from: trimmed) == .rightToLeft
-                                    VStack(alignment: .leading, spacing: 2) {
+                                    VStack(alignment: .leading, spacing: 3) {
                                         Text("Hook \(index + 1)")
-                                            .font(.caption.weight(.semibold))
+                                            .font(.system(size: 11, weight: .semibold))
                                             .foregroundStyle(palette.accentText)
                                         Text(trimmed.isEmpty ? "Empty hook" : trimmed)
-                                            .font(.caption)
+                                            .font(.system(size: 12))
                                             .foregroundStyle(palette.textSecondary)
                                             .lineLimit(2)
                                             .multilineTextAlignment(.leading)
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                             .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
                                     }
+                                    .padding(DanteSpacing.spaceMD)
                                 }
                             }
                         }
@@ -353,15 +329,17 @@ struct StudioInspectorView: View {
 
                     // Local Markdown Link
                     if !isExternalFile {
-                        inspectorCard(title: "Local File Sync") {
+                        SettingsSection(title: "Local File Sync", palette: palette) {
                             HStack(spacing: 8) {
                                 Image(systemName: linkedFileName != nil ? "link.circle.fill" : "doc.text")
+                                    .font(.system(size: 13, weight: .medium))
                                     .foregroundStyle(linkedFileName != nil ? palette.statusSuccess : palette.textTertiary)
                                 Text(linkedFileName ?? "Not linked to a local .md file")
-                                    .font(.caption)
+                                    .font(.system(size: 12))
                                     .foregroundStyle(palette.textSecondary)
                                     .lineLimit(1)
-                                Spacer()
+                                    .truncationMode(.middle)
+                                Spacer(minLength: 4)
                                 DanteStudioButton(
                                     linkedFileName != nil ? "Manage" : "Link…",
                                     style: .secondary,
@@ -371,17 +349,23 @@ struct StudioInspectorView: View {
                                     onOpenLinkMarkdown()
                                 }
                             }
+                            .padding(DanteSpacing.spaceMD)
                         }
                     }
                 }
                 .padding(14)
             }
         }
-        .frame(width: 268)
-        .background(palette.sidebarBackground)
-        .overlay(alignment: .leading) {
-            Rectangle().fill(palette.borderSubtle).frame(width: 1)
-        }
+        .frame(width: DanteLayout.inspectorWidth)
+        .background(palette.settingsCanvasBackground)
+        .clipShape(RoundedRectangle(cornerRadius: DanteRadius.documentSurface, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DanteRadius.documentSurface, style: .continuous)
+                .strokeBorder(
+                    colorSchemeContrast == .increased ? palette.borderStrong : palette.borderSubtle,
+                    lineWidth: colorSchemeContrast == .increased ? 1.5 : 1
+                )
+        )
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Script Inspector")
         .accessibilityIdentifier("macStudioInspectorLandmark")
@@ -414,24 +398,5 @@ struct StudioInspectorView: View {
         guard !trimmed.isEmpty else { return }
         onAddTag(trimmed)
         newTagDraft = ""
-    }
-
-    private func inspectorCard<Content: View>(
-        title: String,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(palette.textSecondary)
-            content()
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
-        }
     }
 }

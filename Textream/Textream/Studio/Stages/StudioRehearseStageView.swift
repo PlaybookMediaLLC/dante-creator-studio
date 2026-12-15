@@ -3,9 +3,10 @@
 //  Dante for Creators
 //
 //  Stage 2 ("Rehearse") of the unified macOS Studio workflow (`#146` Phase 4 / D10, D29, UX-5, UX-6):
-//  - Plain-English Speakability check ("Reads smoothly aloud" / "N lines are hard to say") with RTL-safe excerpt
-//  - Table Read Aloud (`⌥⌘L`), Pronunciations (`⇧⌘P`), Rehearsal Studio, Speaking Pace Calibration (30s),
-//    and Voiceover Studio (`⌥⌘V`)
+//  - Uses shared `SettingsSection`, `SettingsCard`, `SettingsRowDivider`, `StudioStageHeader`,
+//    and `StudioActionDock` on `palette.settingsCanvasBackground`
+//  - Preserves Table Read (`⌥⌘L`), Speakability, Practice Rehearsal, Pronunciations (`⇧⌘P`),
+//    Speaking Pace Calibration (30s), Voiceover Studio (`⌥⌘V`), and all accessibility IDs
 //
 
 import SwiftUI
@@ -45,226 +46,258 @@ struct StudioRehearseStageView: View {
     var onCritiquePacingWithAI: (() -> Void)? = nil
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(alignment: .center, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Rehearse")
-                            .font(.title2.weight(.bold))
-                            .foregroundStyle(palette.textPrimary)
-                        Text("Check how \"\(scriptTitle)\" sounds out loud, tune tricky pronunciations, and dial in your natural pace before rolling.")
-                            .font(.callout)
+        VStack(spacing: 0) {
+            ScrollView(.vertical, showsIndicators: true) {
+                HStack {
+                    Spacer(minLength: 0)
+                    VStack(alignment: .leading, spacing: DanteSpacing.spaceXL) {
+                        StudioStageHeader(
+                            title: "Rehearse",
+                            subtitle: scriptTitle,
+                            palette: palette
+                        ) {
+                            SettingsStatusPill(
+                                label: settings.listeningMode.label,
+                                color: settings.listeningMode == .classic ? palette.accent : palette.statusSuccess,
+                                palette: palette
+                            )
+                        }
+
+                        if !isExternalFile, let packagingSnapshot, packagingSnapshot.hasContent {
+                            PackagingReferenceBanner(
+                                snapshot: packagingSnapshot,
+                                style: .preShootCard,
+                                thumbnailStore: thumbnailStore,
+                                hydrationRevision: thumbnailHydrationRevision,
+                                palette: palette,
+                                compact: false,
+                                onRequestHydrateThumbnail: onRequestHydrateThumbnail,
+                                onAction: onEditPackaging,
+                                actionLabel: "Edit"
+                            )
+                            .accessibilityIdentifier("macRehearsePackagingBanner")
+                        }
+
+                        // Embedded Primary Home for Audio Table Read (`#45`, `AGENTS.md §6.1`)
+                        TableReadStudioPanel(
+                            tableRead: tableRead,
+                            pages: pages,
+                            activeHook: activeHook,
+                            localeIdentifier: localeIdentifier,
+                            canStart: hasPlayableContent,
+                            primaryButtonAccessibilityID: "macRehearseTableReadButton",
+                            preferredProvider: $settings.preferredSynthesisProvider,
+                            selectedKokoroVoiceID: $settings.synthesisVoiceID,
+                            selectedAppleVoiceID: $settings.appleSynthesisVoiceID,
+                            onStartRequested: onStartTableRead,
+                            onRereadFromHere: onRereadFromHere,
+                            onEditInWrite: onEditInWriteAt,
+                            onVoiceChanged: onVoicePreferenceChanged
+                        )
+
+                        // Plain-English Speakability Section (`D29`)
+                        SettingsSection(title: "Speakability", palette: palette) {
+                            VStack(alignment: .leading, spacing: DanteSpacing.spaceMD) {
+                                ViewThatFits(in: .horizontal) {
+                                    HStack(spacing: DanteSpacing.spaceMD) {
+                                        speakabilityHeaderSummary
+                                        Spacer(minLength: DanteSpacing.spaceSM)
+                                        speakabilityActionButtons
+                                    }
+
+                                    VStack(alignment: .leading, spacing: DanteSpacing.spaceSM) {
+                                        speakabilityHeaderSummary
+                                        HStack(spacing: DanteSpacing.spaceSM) {
+                                            speakabilityActionButtons
+                                            Spacer(minLength: 0)
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(DanteSpacing.spaceLG)
+                        }
+
+                        // Rehearsal Tools Section (grouped SettingsCard rows; zero duplicate Table Read card `SIMP-5`)
+                        SettingsSection(
+                            title: "Rehearsal Tools",
+                            subtitle: "Dial in pacing, pronunciations, and voiceover guides before rolling.",
+                            palette: palette
+                        ) {
+                            rehearsalToolRow(
+                                icon: "mic.and.signal.meter",
+                                title: "Practice Rehearsal",
+                                subtitle: "Speak aloud against live mic feedback for turn-by-turn shadowing without saving a take.",
+                                shortcut: nil,
+                                buttonTitle: "Open Studio",
+                                isDisabled: !hasPlayableContent,
+                                accessibilityID: "macRehearseStudioButton",
+                                action: onOpenRehearsalStudio
+                            )
+
+                            SettingsRowDivider(palette: palette)
+
+                            rehearsalToolRow(
+                                icon: "character.phonetic",
+                                title: "Pronunciations",
+                                subtitle: "Add phonetic guides for names, brands, and technical terms so Table Read stays crisp.",
+                                shortcut: "⇧⌘P",
+                                buttonTitle: "Edit Dictionary",
+                                isDisabled: false,
+                                accessibilityID: "macRehearsePronunciationsButton",
+                                action: onOpenPronunciations
+                            )
+
+                            SettingsRowDivider(palette: palette)
+
+                            rehearsalToolRow(
+                                icon: "speedometer",
+                                title: "Speaking Pace Calibration",
+                                subtitle: hasCalibratedPace
+                                    ? "Calibrated baseline: \(calibratedWPM ?? 150) WPM. Recalibrate anytime to update pacing presets."
+                                    : "Read a 30-second sample aloud so Dante tailors scroll speed and runtime budgets to your voice.",
+                                shortcut: "30s",
+                                buttonTitle: hasCalibratedPace ? "Recalibrate" : "Calibrate (30s)",
+                                isDisabled: false,
+                                accessibilityID: "macRehearsePaceCalibrationButton",
+                                action: onOpenPaceCalibration
+                            )
+
+                            SettingsRowDivider(palette: palette)
+
+                            rehearsalToolRow(
+                                icon: "waveform.and.mic",
+                                title: "Voiceover Studio",
+                                subtitle: "Generate clean spoken narration or timing guide tracks directly from your script pages.",
+                                shortcut: "⌥⌘V",
+                                buttonTitle: "Open Voiceover",
+                                isDisabled: !hasPlayableContent,
+                                accessibilityID: "macRehearseVoiceoverButton",
+                                action: onOpenVoiceoverStudio
+                            )
+                        }
+                    }
+                    .frame(maxWidth: DanteLayout.stageContentMaxWidth, alignment: .leading)
+                    .padding(.horizontal, DanteSpacing.space2XL)
+                    .padding(.top, DanteSpacing.space2XL)
+                    .padding(.bottom, DanteSpacing.spaceXL)
+                    Spacer(minLength: 0)
+                }
+            }
+
+            // Aligned Bottom Action Dock
+            HStack {
+                Spacer(minLength: 0)
+                StudioActionDock(palette: palette, maxWidth: DanteLayout.stageContentMaxWidth) {
+                    HStack(spacing: DanteSpacing.spaceSM) {
+                        Text(hasCalibratedPace ? "\(calibratedWPM ?? 150) WPM baseline" : "150 WPM default")
+                            .font(DanteTypography.metadataMono)
                             .foregroundStyle(palette.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(1)
+
+                        Text("·")
+                            .foregroundStyle(palette.textTertiary)
+
+                        Text(speakabilitySummary)
+                            .font(DanteTypography.metadata)
+                            .foregroundStyle(hardLineCount == 0 ? palette.statusSuccess : palette.statusWarningText)
+                            .lineLimit(1)
                     }
-                    Spacer()
+
+                    Spacer(minLength: DanteSpacing.spaceSM)
+
                     DanteStudioButton(
-                        "Ready to Film →",
+                        "Edit Script",
+                        icon: "pencil.line",
+                        style: .secondary,
+                        compact: true,
+                        palette: palette,
+                        action: onReturnToWrite
+                    )
+                    .accessibilityIdentifier("macRehearseBackToWriteButton")
+                    .help("Return to Write stage (⌘1)")
+
+                    DanteStudioButton(
+                        "Ready to Film",
                         icon: "play.fill",
+                        shortcutBadge: "⌘3",
                         style: .primary,
+                        compact: true,
                         isDisabled: !hasPlayableContent,
-                        palette: palette
-                    ) {
-                        onAdvanceToFilm()
-                    }
+                        palette: palette,
+                        action: onAdvanceToFilm
+                    )
                     .accessibilityIdentifier("macRehearseAdvanceToFilmButton")
                     .help("Go to Film stage (⌘3)")
                 }
-
-                if !isExternalFile, let packagingSnapshot, packagingSnapshot.hasContent {
-                    PackagingReferenceBanner(
-                        snapshot: packagingSnapshot,
-                        style: .preShootCard,
-                        thumbnailStore: thumbnailStore,
-                        hydrationRevision: thumbnailHydrationRevision,
-                        palette: palette,
-                        compact: false,
-                        onRequestHydrateThumbnail: onRequestHydrateThumbnail,
-                        onAction: onEditPackaging,
-                        actionLabel: "Edit"
-                    )
-                    .accessibilityIdentifier("macRehearsePackagingBanner")
-                }
-
-                // Embedded Primary Home for Audio Table Read (`#45`, `AGENTS.md §6.1`)
-                TableReadStudioPanel(
-                    tableRead: tableRead,
-                    pages: pages,
-                    activeHook: activeHook,
-                    localeIdentifier: localeIdentifier,
-                    canStart: hasPlayableContent,
-                    primaryButtonAccessibilityID: "macRehearseTableReadButton",
-                    preferredProvider: $settings.preferredSynthesisProvider,
-                    selectedKokoroVoiceID: $settings.synthesisVoiceID,
-                    selectedAppleVoiceID: $settings.appleSynthesisVoiceID,
-                    onStartRequested: onStartTableRead,
-                    onRereadFromHere: onRereadFromHere,
-                    onEditInWrite: onEditInWriteAt,
-                    onVoiceChanged: onVoicePreferenceChanged
-                )
-
-                // Plain-English Speakability card (`D29`)
-                VStack(alignment: .leading, spacing: 10) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 10) {
-                            speakabilityHeaderSummary
-                            Spacer(minLength: 8)
-                            speakabilityActionButtons
-                        }
-
-                        VStack(alignment: .leading, spacing: 10) {
-                            speakabilityHeaderSummary
-                            HStack(spacing: 8) {
-                                speakabilityActionButtons
-                                Spacer(minLength: 0)
-                            }
-                        }
-                    }
-                }
-                .padding(14)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
-
-                // Rehearsal tools grid (Table Read lives above in `TableReadStudioPanel`; zero duplicate card `SIMP-5`)
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                    toolCard(
-                        icon: "mic.and.signal.meter",
-                        title: "Practice Rehearsal",
-                        shortcut: nil,
-                        detail: "Speak aloud against live mic feedback for turn-by-turn shadowing and pause coaching without saving a take.",
-                        buttonTitle: "Open Rehearsal Studio",
-                        isDisabled: !hasPlayableContent,
-                        accessibilityID: "macRehearseStudioButton",
-                        action: onOpenRehearsalStudio
-                    )
-
-                    toolCard(
-                        icon: "character.phonetic",
-                        title: "Pronunciations",
-                        shortcut: "⇧⌘P",
-                        detail: "Add phonetic guides for names, brands, and technical jargon so Table Read and takes stay crisp.",
-                        buttonTitle: "Edit Pronunciations",
-                        isDisabled: false,
-                        accessibilityID: "macRehearsePronunciationsButton",
-                        action: onOpenPronunciations
-                    )
-
-                    toolCard(
-                        icon: "speedometer",
-                        title: "Speaking Pace Calibration",
-                        shortcut: "30s",
-                        detail: hasCalibratedPace
-                            ? "Calibrated baseline: \(calibratedWPM ?? 150) WPM. Recalibrate anytime to update your pacing presets."
-                            : "Read a 30-second sample aloud so Dante tailors Classic scroll speed and duration budgets to your voice.",
-                        buttonTitle: hasCalibratedPace ? "Recalibrate Pace" : "Calibrate Pace (30s)",
-                        isDisabled: false,
-                        accessibilityID: "macRehearsePaceCalibrationButton",
-                        action: onOpenPaceCalibration
-                    )
-
-                    toolCard(
-                        icon: "waveform.and.mic",
-                        title: "Voiceover Studio",
-                        shortcut: "⌥⌘V",
-                        detail: "Generate clean spoken narration or timing guide tracks directly from your script pages.",
-                        buttonTitle: "Open Voiceover Studio",
-                        isDisabled: !hasPlayableContent,
-                        accessibilityID: "macRehearseVoiceoverButton",
-                        action: onOpenVoiceoverStudio
-                    )
-
-                    toolCard(
-                        icon: "pencil.line",
-                        title: "Back to Script Editor",
-                        shortcut: "⌘1",
-                        detail: isExternalFile
-                            ? "Return to your external .dante script to revise wording or split pages."
-                            : "Return to Write to tighten phrasing, adjust stage cues, or add opening hooks.",
-                        buttonTitle: "Edit Script",
-                        isDisabled: false,
-                        accessibilityID: "macRehearseBackToWriteButton",
-                        action: onReturnToWrite
-                    )
-                }
+                Spacer(minLength: 0)
             }
-            .padding(22)
+            .padding(.horizontal, DanteSpacing.space2XL)
+            .padding(.top, DanteSpacing.spaceSM)
+            .padding(.bottom, DanteSpacing.spaceMD)
         }
-        .background(palette.canvasBackground)
+        .background(palette.settingsCanvasBackground)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Rehearse stage")
         .accessibilityIdentifier("macStudioRehearseStage")
     }
 
-    private func toolCard(
+    private func rehearsalToolRow(
         icon: String,
         title: String,
+        subtitle: String,
         shortcut: String?,
-        detail: String,
         buttonTitle: String,
         isDisabled: Bool,
         accessibilityID: String,
         action: @escaping () -> Void
     ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(palette.accentText)
-                Text(title)
-                    .font(.headline)
-                    .foregroundStyle(palette.textPrimary)
-                Spacer()
+        SettingsRow(
+            title: title,
+            subtitle: subtitle,
+            icon: icon,
+            iconColor: palette.accentText,
+            palette: palette
+        ) {
+            HStack(spacing: DanteSpacing.spaceSM) {
                 if let shortcut {
-                    Text(shortcut)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(palette.textSecondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(palette.elevatedSurface, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    DanteKeycapBadge(label: shortcut, palette: palette)
                 }
+                DanteStudioButton(
+                    buttonTitle,
+                    style: .secondary,
+                    compact: true,
+                    isDisabled: isDisabled,
+                    palette: palette,
+                    action: action
+                )
+                .accessibilityIdentifier(accessibilityID)
             }
-
-            Text(detail)
-                .font(.caption)
-                .foregroundStyle(palette.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Spacer(minLength: 4)
-
-            DanteStudioButton(
-                buttonTitle,
-                style: .secondary,
-                compact: true,
-                isDisabled: isDisabled,
-                palette: palette,
-                action: action
-            )
-            .accessibilityIdentifier(accessibilityID)
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, minHeight: 132, alignment: .topLeading)
-        .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-        )
     }
 
     private var speakabilityHeaderSummary: some View {
         HStack(spacing: 10) {
-            Image(systemName: hardLineCount == 0 ? "checkmark.seal.fill" : "text.badge.checkmark")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(hardLineCount == 0 ? palette.statusSuccess : palette.statusWarningText)
+            ZStack {
+                RoundedRectangle(cornerRadius: DanteRadius.button, style: .continuous)
+                    .fill(palette.surface)
+                    .frame(width: 34, height: 34)
+                RoundedRectangle(cornerRadius: DanteRadius.button, style: .continuous)
+                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                    .frame(width: 34, height: 34)
+                Image(systemName: hardLineCount == 0 ? "checkmark.seal.fill" : "text.badge.checkmark")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(hardLineCount == 0 ? palette.statusSuccess : palette.statusWarningText)
+            }
+            .accessibilityHidden(true)
+
             VStack(alignment: .leading, spacing: 2) {
                 Text(speakabilitySummary)
-                    .font(.headline)
+                    .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
-                Text("Speakability checks long sentences, dense clauses, and unconfigured terms before you film.")
-                    .font(.caption)
+                Text("Checks long sentences, dense clauses, and unconfigured terms before you film.")
+                    .font(.system(size: 12))
                     .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
