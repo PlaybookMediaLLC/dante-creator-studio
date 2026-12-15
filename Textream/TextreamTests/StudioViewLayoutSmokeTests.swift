@@ -647,8 +647,17 @@ final class StudioViewLayoutSmokeTests: XCTestCase {
     }
 
     func testRedesignedStageBarReviewAndInspectorLayoutCleanlyAtCompactWidths() {
-        let store = TakeHistoryStore(directoryURL: FileManager.default.temporaryDirectory.appendingPathComponent("dante-review-smoke-\(UUID().uuidString)", isDirectory: true))
-        let settings = NotchSettings.shared
+        let suiteName = "dante.test.redesigned.smoke.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dante-review-smoke-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = TakeHistoryStore(
+            persistence: TakeHistoryPersistence(baseDirectoryURL: tempDir),
+            pruneOrphansOnLaunch: false
+        )
+        let settings = NotchSettings(defaults: defaults, notifyServices: false)
         let longFolder = DanteFolder(name: "Playbook Quarterly Investor Deep-Dive Series 2026")
         let script = DanteScript(title: "Why profitable businesses run out of cash", pages: ["Sample text [Pause]"], folderID: longFolder.id)
 
@@ -657,31 +666,33 @@ final class StudioViewLayoutSmokeTests: XCTestCase {
 
             // Stage bar with active prompter at compact 600pt stage width
             let stageBar = StudioStageBarView(
+                scriptTitle: script.displayTitle,
                 activeStage: .film,
                 isInLibrary: false,
                 isSidebarVisible: true,
                 isInspectorVisible: false,
                 isPrompterActive: true,
-                scriptTitle: script.displayTitle,
                 availableWidth: 600,
                 palette: palette,
-                onSelectStage: { _ in },
                 onToggleSidebar: {},
-                onToggleInspector: {},
+                onSelectStage: { _ in },
+                onStopPrompter: {},
                 onNewBlankScript: {},
+                onNewFromTemplate: { _ in },
                 onImportFile: {},
                 onOpenRamble: {},
                 onOpenCommandPalette: {},
-                onStopPrompter: {}
+                onToggleInspector: {}
             )
             assertViewLaysOut(stageBar, size: NSSize(width: 600, height: DanteLayout.stageBarHeight))
 
             // Review stage with Gemini actions enabled at compact 556pt stage width
             let reviewStage = StudioReviewStageView(
+                takeHistoryStore: store,
+                settings: settings,
                 scriptID: script.id,
                 scriptTitle: script.displayTitle,
-                store: store,
-                settings: settings,
+                latestTakeRecord: nil,
                 palette: palette,
                 onRequestExport: { _, _, _, _, _ in },
                 onFilmAnotherTake: {},
@@ -709,9 +720,9 @@ final class StudioViewLayoutSmokeTests: XCTestCase {
                 onAssignFolder: { _ in },
                 onAddTag: { _ in },
                 onRemoveTag: { _ in },
-                onLinkLocalFile: {},
-                onOpenPackagingEditor: {},
-                onClose: {}
+                onOpenLinkMarkdown: {},
+                onClose: {},
+                onEditPackaging: {}
             )
             assertViewLaysOut(inspector, size: NSSize(width: DanteLayout.inspectorWidth, height: 700))
         }

@@ -76,7 +76,7 @@ final class StageCueLayoutManager: NSLayoutManager {
                         // and strictly within lineRect vertically so adjacent/wrapped lines never overlap or clip dirty rects.
                         let targetHeight: CGFloat
                         if let typographicLineHeight {
-                            targetHeight = min(lineRect.height, max(typographicLineHeight + 2, usedRect.height))
+                            targetHeight = min(lineRect.height, min(usedRect.height, typographicLineHeight + 2))
                         } else {
                             targetHeight = min(lineRect.height, usedRect.height)
                         }
@@ -1079,7 +1079,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
                 sanitizedRange = nil
             }
 
-            let effectiveIncreaseContrast = lastIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            let effectiveIncreaseContrast = parent.increasedContrastOverride ?? (lastIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
             let appearanceSignature = "\(String(describing: lastColorScheme))|\(effectiveIncreaseContrast)"
             let rangeChanged = sanitizedRange != appliedPlaybackRange
             let appearanceChanged = sanitizedRange != nil && lastPlaybackAppearanceSignature != appearanceSignature
@@ -1159,10 +1159,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
                 needsHighlightingAfterMarkedText = true
                 return
             }
-            if let oldHover = hoveredDiagnosticRange, let layoutManager = textView.layoutManager {
-                layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: oldHover)
-                hoveredDiagnosticRange = nil
-            }
+            clearHoveredRange(on: textView)
             applyHighlighting(textView, fullDocument: true)
             applyDiagnosticUnderlines(
                 on: textView,
