@@ -1,6 +1,49 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { appUi, useStudioAppContext } from '../components/studioAppContext'
+import {
+  type ButtonHTMLAttributes,
+  Fragment,
+  type InputHTMLAttributes,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
+import { Badge, Button, Input, Label } from '@/components/ui'
+import {
+  asObj,
+  b64UrlToBuffer,
+  bool,
+  bufferToB64Url,
+  CheckIcon,
+  ClockIcon,
+  ConfirmDialog,
+  CopyButton,
+  DeviceIcon,
+  Disclosure,
+  DownloadIcon,
+  EmptyState,
+  formatUserAgent,
+  formatUtcShort,
+  getJson,
+  NoticeBanner,
+  PageHeader,
+  PasskeyIcon,
+  patchJson,
+  postJson,
+  SectionBlock,
+  SectionRow,
+  SettingsGroup,
+  ShieldLockIcon,
+  SkeletonRows,
+  StatusPill,
+  SurfaceCard,
+  str,
+  ToggleSwitch,
+  TrashIcon,
+} from '../components/app'
+import { useStudioAppContext } from '../components/studioAppContext'
+import { getSecurityPageData } from '../server/appSession'
 
 interface PasskeyItem {
   id: string
@@ -9,49 +52,85 @@ interface PasskeyItem {
   createdAt?: string
 }
 
-interface ActiveSignInItem {
+interface SignInItem {
   token: string
   id: string
   userEmail?: string
   userAgent?: string
   ipAddress?: string
+  stamp?: string
   current?: boolean
 }
 
-function asObj(v: unknown): Record<string, unknown> | null {
-  return typeof v === 'object' && v !== null && !Array.isArray(v)
-    ? (v as Record<string, unknown>)
-    : null
+type Banner = { tone: 'info' | 'success' | 'error'; text: string }
+type ConfirmKind = { kind: 'pk'; id: string; name: string } | { kind: 'other' | 'all' } | null
+type BtnProps = ButtonHTMLAttributes<HTMLButtonElement> & {
+  v?: 'primary' | 'secondary' | 'danger' | 'ghost'
+  sm?: boolean
+}
+type InpProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'onChange'> & {
+  onVal: (v: string) => void
+  cls?: string
 }
 
-function postJson(url: string, body: Record<string, unknown>) {
-  return fetch(url, {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-}
+const OTP_IDX = [0, 1, 2, 3, 4, 5] as const
+const EMPTY_OTP = ['', '', '', '', '', '']
+const AUTH = '/api/auth'
 
-function b64UrlToBuffer(value: string): ArrayBuffer {
-  const normalized = value.replace(/-/g, '+').replace(/_/g, '/')
-  const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=')
-  const binary = atob(padded)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i)
+const BTN_V = { primary: 'default', secondary: 'secondary', danger: 'destructive-outline', ghost: 'ghost' } as const
+const Btn = ({ v = 'secondary', sm, ...p }: BtnProps) => (
+  <Button variant={BTN_V[v]} size={sm ? 'sm' : 'default'} {...p} />
+)
+const Inp = ({ onVal, cls = '', ...p }: InpProps) => (
+  <Input
+    aria-label={p['aria-label'] ?? p.placeholder}
+    {...p}
+    className={cls}
+    onChange={(e) => onVal(e.target.value)}
+  />
+)
+const Flex = ({ children, title }: { children: ReactNode; title?: string }) => (
+  <span className="dapp-flex dapp-gap-2" title={title}>{children}</span>
+)
+const Stack = ({ children }: { children: ReactNode }) => <div className="dapp-stack-sm">{children}</div>
+const Row = (p: Omit<Parameters<typeof SectionRow>[0], 'layout'>) => <SectionRow layout="inline" {...p} />
+const post = (p: string, b: unknown, fallbackError: string) => postJson(`${AUTH}${p}`, b, { fallbackError })
+
+function parseSignIns(multi: unknown, sessions: unknown, curId?: string): SignInItem[] {
+  const out: SignInItem[] = []
+  const add = (r: Record<string, unknown> | null, email?: string) => {
+    const token = str(r, 'token')
+    if (!r || !token) return
+    out.push({
+      id: str(r, 'id') ?? token,
+      token,
+      userEmail: email,
+      userAgent: str(r, 'userAgent'),
+      ipAddress: str(r, 'ipAddress'),
+      stamp: str(r, 'updatedAt', 'updated_at', 'createdAt', 'created_at'),
+      current: Boolean(curId && r.id === curId),
+    })
   }
-  return bytes.buffer
+  if (Array.isArray(multi)) for (const raw of multi) add(asObj(asObj(raw)?.session), str(asObj(asObj(raw)?.user), 'email'))
+  if (!out.length && Array.isArray(sessions)) for (const raw of sessions) add(asObj(raw))
+  return out.sort((a, b) => Number(Boolean(b.current)) - Number(Boolean(a.current)))
 }
 
-function bufferToB64Url(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer)
-  let binary = ''
-  for (const b of bytes) binary += String.fromCharCode(b)
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+function parsePasskeys(rawList: unknown): PasskeyItem[] {
+  return Array.isArray(rawList)
+    ? rawList.flatMap((raw) => {
+        const r = asObj(raw)
+        const id = str(r, 'id')
+        return id
+          ? [{ id, name: str(r, 'name') ?? 'Passkey', deviceType: str(r, 'deviceType'), createdAt: str(r, 'createdAt') }]
+          : []
+      })
+    : []
 }
 
 export const Route = createFileRoute('/app/security')({
+  staleTime: 0,
+  loader: () => getSecurityPageData(),
   head: () => ({
     meta: [
       { title: 'Security, Passkeys & NDA Shield — Dante for Creators' },
@@ -62,774 +141,677 @@ export const Route = createFileRoute('/app/security')({
 })
 
 function SecurityAndNdaPage() {
+  const initial = Route.useLoaderData()
   const { activeOrg, session, refreshSession, signOut } = useStudioAppContext()
   const orgId = activeOrg?.id ?? null
 
-  // Enterprise NDA Local-Only Policy
-  const [enforceLocalOnlyMedia, setEnforceLocalOnlyMedia] = useState(true)
-  const [allowHostedAi, setAllowHostedAi] = useState(true)
-  const [ndaSaving, setNdaSaving] = useState(false)
+  const [loading, setLoading] = useState(!initial.hydrated)
+  const [busy, setBusy] = useState('')
+  const [status, setStatus] = useState<Banner | null>(null)
+  const notify = (tone: Banner['tone'], text: string) => setStatus({ tone, text })
+  const fail = (err: string | null) => notify('error', err ?? 'Request failed.')
+  const run = async (tag: string, fn: () => Promise<void>) => {
+    setBusy(tag)
+    setStatus(null)
+    try {
+      await fn()
+    } finally {
+      setBusy('')
+    }
+  }
 
-  // RFC 8628 Native Device Code Approval
-  const [deviceCode, setDeviceCode] = useState('')
-  const [deviceBusy, setDeviceBusy] = useState(false)
-
-  // Passkeys
-  const [passkeys, setPasskeys] = useState<PasskeyItem[]>([])
-  const [passkeyLabel, setPasskeyLabel] = useState('MacBook Touch ID')
-
-  // 2FA TOTP
-  const [totpEnabled, setTotpEnabled] = useState(Boolean(session?.user.twoFactorEnabled))
-  const [totpPassword, setTotpPassword] = useState('')
+  const [localOnly, setLocalOnly] = useState(() =>
+    initial.hydrated ? (bool(asObj(initial.ndaData), 'enforce_local_only_media') ?? true) : true,
+  )
+  const [hostedAi, setHostedAi] = useState(() =>
+    initial.hydrated ? (bool(asObj(initial.ndaData), 'allow_hosted_ai') ?? true) : true,
+  )
+  const [ndaSynced, setNdaSynced] = useState(false)
+  const [otp, setOtp] = useState<string[]>(EMPTY_OTP)
+  const [passkeys, setPasskeys] = useState<PasskeyItem[]>(() =>
+    initial.hydrated ? parsePasskeys(initial.passkeysData) : [],
+  )
+  const [pkLabel, setPkLabel] = useState('MacBook Touch ID')
+  const [totpOn, setTotpOn] = useState(Boolean(session?.user.twoFactorEnabled))
+  const [totpPw, setTotpPw] = useState('')
   const [totpUri, setTotpUri] = useState<string | null>(null)
-  const [backupCodes, setBackupCodes] = useState<string[]>([])
-  const [totpVerifyCode, setTotpVerifyCode] = useState('')
+  const [backups, setBackups] = useState<string[]>([])
+  const [totpCode, setTotpCode] = useState('')
+  const [signIns, setSignIns] = useState<SignInItem[]>(() =>
+    initial.hydrated
+      ? parseSignIns(initial.multiSessionsData, initial.sessionsData, session?.session.id)
+      : [],
+  )
+  const [confirm, setConfirm] = useState<ConfirmKind>(null)
+  const [delPw, setDelPw] = useState('')
+  const [delConfirm, setDelConfirm] = useState('')
 
-  // Active sign-ins & multi-session accounts
-  const [activeSignIns, setActiveSignIns] = useState<ActiveSignInItem[]>([])
-  const [deletePassword, setDeletePassword] = useState('')
-  const [deleteConfirm, setDeleteConfirm] = useState('')
-  const [deleteBusy, setDeleteBusy] = useState(false)
-  const [statusMsg, setStatusMsg] = useState<string | null>(null)
+  const userId = session?.user.id ?? null
+  const otpRefs = useRef<Array<HTMLInputElement | null>>([])
+  const epochRef = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
+  const lastOrgRef = useRef<string | null>(orgId)
+  const lastUserRef = useRef<string | null>(userId)
+  const hydratedOrgRef = useRef<string | null | undefined>(
+    initial.hydrated ? initial.orgId : undefined,
+  )
 
-  const loadEpochRef = useRef(0)
-  const loadAbortRef = useRef<AbortController | null>(null)
-  const lastOrgIdRef = useRef<string | null>(orgId)
+  useEffect(() => setTotpOn(Boolean(session?.user.twoFactorEnabled)), [session?.user.twoFactorEnabled])
 
   useEffect(() => {
-    setTotpEnabled(Boolean(session?.user.twoFactorEnabled))
-  }, [session?.user.twoFactorEnabled])
+    if (lastUserRef.current === userId) return
+    lastUserRef.current = userId
+    setTotpUri(null)
+    setBackups([])
+    setTotpPw('')
+    setTotpCode('')
+    setDelPw('')
+    setDelConfirm('')
+  }, [userId])
 
   useEffect(() => {
-    if (lastOrgIdRef.current === orgId) return
-    lastOrgIdRef.current = orgId
-    setEnforceLocalOnlyMedia(true)
-    setAllowHostedAi(true)
-    setStatusMsg(null)
+    if (typeof window === 'undefined') return
+    const p = new URLSearchParams(window.location.search)
+    const c = (p.get('user_code') ?? p.get('code') ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6)
+    if (c) setOtp(OTP_IDX.map((i) => c[i] ?? ''))
+  }, [])
+
+  useEffect(() => {
+    if (lastOrgRef.current === orgId) return
+    lastOrgRef.current = orgId
+    setLocalOnly(true)
+    setHostedAi(true)
+    setNdaSynced(false)
+    setStatus(null)
   }, [orgId])
 
-  const loadSecurityState = useCallback(async () => {
-    const epoch = ++loadEpochRef.current
-    loadAbortRef.current?.abort()
-    const controller = new AbortController()
-    loadAbortRef.current = controller
-
-    const ndaPromise = orgId
-      ? fetch(`/api/v1/orgs/${encodeURIComponent(orgId)}/security`, {
-          credentials: 'include',
-          cache: 'no-store',
-          signal: controller.signal,
-        })
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null)
-      : Promise.resolve(null)
-
-    const [ndaRes, pkRes, sessionsRes, multiRes] = await Promise.all([
-      ndaPromise,
-      fetch('/api/auth/passkey/list-user-passkeys', {
-        credentials: 'include',
-        cache: 'no-store',
-        signal: controller.signal,
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
-      fetch('/api/auth/list-sessions', {
-        credentials: 'include',
-        cache: 'no-store',
-        signal: controller.signal,
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
-      fetch('/api/auth/multi-session/list-device-sessions', {
-        credentials: 'include',
-        cache: 'no-store',
-        signal: controller.signal,
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
+  const loadState = useCallback(async () => {
+    const epoch = ++epochRef.current
+    abortRef.current?.abort()
+    const ac = new AbortController()
+    abortRef.current = ac
+    const o = { signal: ac.signal }
+    const [ndaRes, pkRes, sessRes, multiRes] = await Promise.all([
+      orgId ? getJson(`/api/v1/orgs/${encodeURIComponent(orgId)}/security`, o) : Promise.resolve(null),
+      getJson(`${AUTH}/passkey/list-user-passkeys`, o),
+      getJson(`${AUTH}/list-sessions`, o),
+      getJson(`${AUTH}/multi-session/list-device-sessions`, o),
     ])
-
-    if (epoch !== loadEpochRef.current || controller.signal.aborted) {
-      return
-    }
-
-    const ndaObj = asObj(ndaRes)
-    if (ndaObj) {
-      if (typeof ndaObj.enforce_local_only_media === 'boolean') {
-        setEnforceLocalOnlyMedia(ndaObj.enforce_local_only_media)
-      }
-      if (typeof ndaObj.allow_hosted_ai === 'boolean') {
-        setAllowHostedAi(ndaObj.allow_hosted_ai)
-      }
-    } else {
-      setEnforceLocalOnlyMedia(true)
-      setAllowHostedAi(true)
-    }
-
-    const pkArr = Array.isArray(pkRes) ? pkRes : []
-    setPasskeys(
-      pkArr
-        .map((p) => asObj(p))
-        .filter((p): p is Record<string, unknown> => p !== null && typeof p.id === 'string')
-        .map((p) => ({
-          id: String(p.id),
-          name: typeof p.name === 'string' ? p.name : 'Passkey',
-          deviceType: typeof p.deviceType === 'string' ? p.deviceType : undefined,
-          createdAt: typeof p.createdAt === 'string' ? p.createdAt : undefined,
-        })),
-    )
-
-    const merged: ActiveSignInItem[] = []
-    const multiArr = Array.isArray(multiRes) ? multiRes : []
-    for (const item of multiArr) {
-      const rec = asObj(item)
-      const sess = asObj(rec?.session)
-      const usr = asObj(rec?.user)
-      if (!sess || typeof sess.token !== 'string') continue
-      merged.push({
-        id: String(sess.id ?? sess.token),
-        token: sess.token,
-        userEmail: typeof usr?.email === 'string' ? usr.email : undefined,
-        userAgent: typeof sess.userAgent === 'string' ? sess.userAgent : undefined,
-        ipAddress: typeof sess.ipAddress === 'string' ? sess.ipAddress : undefined,
-        current: sess.id === session?.session.id,
-      })
-    }
-    if (merged.length === 0 && Array.isArray(sessionsRes)) {
-      for (const item of sessionsRes) {
-        const rec = asObj(item)
-        if (!rec || typeof rec.token !== 'string') continue
-        merged.push({
-          id: String(rec.id ?? rec.token),
-          token: rec.token,
-          userAgent: typeof rec.userAgent === 'string' ? rec.userAgent : undefined,
-          ipAddress: typeof rec.ipAddress === 'string' ? rec.ipAddress : undefined,
-          current: rec.id === session?.session.id,
-        })
-      }
-    }
-    setActiveSignIns(merged)
+    if (epoch !== epochRef.current || ac.signal.aborted) return
+    const nda = ndaRes?.ok ? asObj(ndaRes.data) : null
+    setLocalOnly(bool(nda, 'enforce_local_only_media') ?? true)
+    setHostedAi(bool(nda, 'allow_hosted_ai') ?? true)
+    setPasskeys(pkRes.ok ? parsePasskeys(pkRes.data) : [])
+    setSignIns(parseSignIns(multiRes.ok ? multiRes.data : null, sessRes.ok ? sessRes.data : null, session?.session.id))
+    setLoading(false)
   }, [orgId, session?.session.id])
 
   useEffect(() => {
-    void loadSecurityState()
+    if (hydratedOrgRef.current !== undefined && hydratedOrgRef.current === orgId) return
+    hydratedOrgRef.current = undefined
+    setLoading(true)
+    void loadState()
     return () => {
-      loadEpochRef.current += 1
-      loadAbortRef.current?.abort()
+      epochRef.current += 1
+      abortRef.current?.abort()
     }
-  }, [loadSecurityState])
+  }, [loadState, orgId])
 
-  const saveNdaPolicy = async (nextLocalOnly: boolean, nextHostedAi: boolean) => {
-    if (!orgId) {
-      setStatusMsg('Select or create an organization before updating Enterprise NDA policy.')
+  const saveNda = (nextLocal: boolean, nextAi: boolean) => {
+    if (!orgId) return notify('info', 'Select a workspace first.')
+    const ep = epochRef.current
+    const prev = [localOnly, hostedAi] as const
+    setNdaSynced(false)
+    setLocalOnly(nextLocal)
+    setHostedAi(nextAi)
+    void run('nda', async () => {
+      const res = await patchJson(
+        `/api/v1/orgs/${encodeURIComponent(orgId)}/security`,
+        { enforce_local_only_media: nextLocal, allow_hosted_ai: nextAi },
+        { fallbackError: 'Admin role required to update NDA policy.' },
+      )
+      if (epochRef.current !== ep) return
+      if (res.ok) {
+        setNdaSynced(true)
+        notify('success', 'NDA policy synced to Mac & iOS apps.')
+      } else {
+        setLocalOnly(prev[0])
+        setHostedAi(prev[1])
+        fail(res.error)
+      }
+    })
+  }
+
+  const patchOtp = (fn: (c: string, i: number) => string) => setOtp((p) => p.map(fn))
+
+  const applyCode = (idx: number, raw: string, paste = false) => {
+    if (!paste && raw === '') return patchOtp((c, i) => (i === idx ? '' : c))
+    const clean = raw.toUpperCase().replace(/[^A-Z0-9]/g, '')
+    if (!clean) return
+    if (!paste && clean.length <= 2) {
+      if (raw.length === 2 && clean.length === 1 && otp[idx] === clean) return
+      const ch = clean.length === 2 && otp[idx] && clean.startsWith(otp[idx]) ? (clean[1] ?? '') : (clean[0] ?? '')
+      patchOtp((c, i) => (i === idx ? ch : c))
+      if (idx < 5) otpRefs.current[idx + 1]?.focus()
       return
     }
-    const prevLocalOnly = enforceLocalOnlyMedia
-    const prevHostedAi = allowHostedAi
-    setNdaSaving(true)
-    setStatusMsg(null)
-    setEnforceLocalOnlyMedia(nextLocalOnly)
-    setAllowHostedAi(nextHostedAi)
-    try {
-      const res = await fetch(`/api/v1/orgs/${encodeURIComponent(orgId)}/security`, {
-        method: 'PATCH',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          enforce_local_only_media: nextLocalOnly,
-          allow_hosted_ai: nextHostedAi,
-        }),
-      })
-      if (res.ok) {
-        setStatusMsg('Enterprise NDA Local-Only Policy saved and synced to Mac & iOS apps.')
-      } else {
-        setEnforceLocalOnlyMedia(prevLocalOnly)
-        setAllowHostedAi(prevHostedAi)
-        setStatusMsg('Could not update NDA policy. Organization admin role required.')
+    const start = clean.length >= 6 ? 0 : idx
+    patchOtp((c, i) => (i >= start && i - start < clean.length ? (clean[i - start] ?? '') : c))
+    otpRefs.current[Math.min(5, start + clean.length)]?.focus()
+  }
+
+  const onOtpKey = (i: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    const k = e.key
+    const move = k === 'ArrowLeft' ? -1 : k === 'ArrowRight' ? 1 : 0
+    if (move && i + move >= 0 && i + move < 6) {
+      e.preventDefault()
+      otpRefs.current[i + move]?.focus()
+    } else if (k === 'Backspace') {
+      e.preventDefault()
+      const t = otp[i] ? i : i - 1
+      if (t >= 0) {
+        patchOtp((c, j) => (j === t ? '' : c))
+        if (!otp[i]) otpRefs.current[t]?.focus()
       }
-    } catch {
-      setEnforceLocalOnlyMedia(prevLocalOnly)
-      setAllowHostedAi(prevHostedAi)
-      setStatusMsg('Network error while saving Enterprise NDA policy.')
-    } finally {
-      setNdaSaving(false)
+    } else if (k === 'Enter' && !busy && otp.join('').length === 6) {
+      e.preventDefault()
+      decideDevice('approve')
     }
   }
 
-  const handleDeviceDecision = async (action: 'approve' | 'deny') => {
-    const clean = deviceCode.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '')
-    if (clean.length < 6) {
-      setStatusMsg('Enter the 6-character code displayed on Dante Mac or iOS Studio Remote.')
-      return
-    }
-    setDeviceBusy(true)
-    setStatusMsg(null)
-    try {
-      const claimRes = await fetch(
-        `/api/auth/device?user_code=${encodeURIComponent(clean)}`,
-        {
-          method: 'GET',
-          credentials: 'include',
-          cache: 'no-store',
-        },
-      )
-      if (!claimRes.ok) {
-        setStatusMsg(`Device code ${clean} was not found or has expired.`)
-        return
-      }
-      const res = await fetch(`/api/auth/device/${action}`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userCode: clean }),
-      })
-      if (res.ok) {
-        setDeviceCode('')
-        setStatusMsg(
-          action === 'approve'
-            ? `Device code ${clean} approved. Your Dante Mac/iOS app is now signed in.`
-            : `Device code ${clean} denied.`,
-        )
-      } else {
-        setStatusMsg(`Could not ${action} device code ${clean}. Confirm it has not expired.`)
-      }
-    } catch {
-      setStatusMsg(`Network error while trying to ${action} device code ${clean}.`)
-    } finally {
-      setDeviceBusy(false)
-    }
+  const decideDevice = (action: 'approve' | 'deny') => {
+    const clean = otp.join('').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '')
+    if (clean.length < 6) return notify('error', 'Enter the 6-character code from Dante Mac or iOS Studio Remote.')
+    void run('dev', async () => {
+      const claim = await getJson(`${AUTH}/device?user_code=${encodeURIComponent(clean)}`, { fallbackError: `Code ${clean} not found or expired.` })
+      if (!claim.ok) return fail(claim.error)
+      const res = await post(`/device/${action}`, { userCode: clean }, `Could not ${action} ${clean}.`)
+      if (!res.ok) return fail(res.error)
+      setOtp(EMPTY_OTP)
+      notify(action === 'approve' ? 'success' : 'info', `Device ${clean} ${action === 'approve' ? 'approved' : 'denied'}.`)
+    })
   }
 
-  const handleRegisterPasskey = async (event: React.FormEvent) => {
-    event.preventDefault()
-    setStatusMsg(null)
-    if (typeof window === 'undefined' || !('PublicKeyCredential' in window)) {
-      setStatusMsg('This browser does not support WebAuthn Passkeys.')
-      return
-    }
-    try {
-      const label = passkeyLabel.trim() || 'Passkey'
-      const optRes = await fetch(
-        `/api/auth/passkey/generate-register-options?name=${encodeURIComponent(label)}`,
-        {
-          method: 'GET',
-          credentials: 'include',
-          cache: 'no-store',
-        },
-      )
-      const opts: unknown = await optRes.json().catch(() => null)
-      const rec = asObj(opts)
-      const userObj = asObj(rec?.user)
-      if (!optRes.ok || typeof rec?.challenge !== 'string' || typeof userObj?.id !== 'string') {
-        setStatusMsg('Could not initialize Passkey registration.')
-        return
-      }
-      const credential = await navigator.credentials.create({
-        publicKey: {
-          challenge: b64UrlToBuffer(rec.challenge),
-          rp: {
-            name: typeof asObj(rec.rp)?.name === 'string' ? String(asObj(rec.rp)?.name) : 'Dante for Creators',
-            id: typeof asObj(rec.rp)?.id === 'string' ? String(asObj(rec.rp)?.id) : undefined,
+  const registerPasskey = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (typeof window === 'undefined' || !('PublicKeyCredential' in window)) return notify('error', 'Passkeys unsupported in this browser.')
+    void run('pk', async () => {
+      try {
+        const name = pkLabel.trim() || 'Passkey'
+        const opt = await getJson(`${AUTH}/passkey/generate-register-options?name=${encodeURIComponent(name)}`, { fallbackError: 'Could not start Passkey setup.' })
+        const rec = asObj(opt.data)
+        const usr = asObj(rec?.user)
+        const ch = str(rec, 'challenge')
+        const uid = str(usr, 'id')
+        if (!opt.ok || !ch || !uid) return fail(opt.error)
+        const rp = asObj(rec?.rp)
+        const cred = await navigator.credentials.create({
+          publicKey: {
+            challenge: b64UrlToBuffer(ch),
+            rp: { name: str(rp, 'name') ?? 'Dante for Creators', id: str(rp, 'id') },
+            user: {
+              id: b64UrlToBuffer(uid),
+              name: str(usr, 'name') ?? session?.user.email ?? 'creator',
+              displayName: str(usr, 'displayName') ?? session?.user.name ?? 'Creator',
+            },
+            pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+            authenticatorSelection: { residentKey: 'preferred', userVerification: 'required' },
           },
-          user: {
-            id: b64UrlToBuffer(userObj.id),
-            name: String(userObj.name ?? session?.user.email ?? 'creator'),
-            displayName: String(userObj.displayName ?? session?.user.name ?? 'Creator'),
-          },
-          pubKeyCredParams: [
-            { type: 'public-key', alg: -7 },
-            { type: 'public-key', alg: -257 },
-          ],
-          authenticatorSelection: { residentKey: 'preferred', userVerification: 'required' },
-        },
-      })
-      if (!(credential instanceof PublicKeyCredential)) {
-        setStatusMsg('Passkey registration was cancelled.')
-        return
-      }
-      const resp = credential.response as AuthenticatorAttestationResponse
-      const verifyRes = await fetch('/api/auth/passkey/verify-registration', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: label,
-          response: {
-            id: credential.id,
-            rawId: bufferToB64Url(credential.rawId),
-            type: credential.type,
+        })
+        if (!(cred instanceof PublicKeyCredential)) return notify('info', 'Passkey setup cancelled.')
+        const r = cred.response as AuthenticatorAttestationResponse
+        const vr = await post(
+          '/passkey/verify-registration',
+          {
+            name,
             response: {
-              attestationObject: bufferToB64Url(resp.attestationObject),
-              clientDataJSON: bufferToB64Url(resp.clientDataJSON),
+              id: cred.id,
+              rawId: bufferToB64Url(cred.rawId),
+              type: cred.type,
+              response: { attestationObject: bufferToB64Url(r.attestationObject), clientDataJSON: bufferToB64Url(r.clientDataJSON) },
             },
           },
-        }),
-      })
-      if (verifyRes.ok) {
-        setStatusMsg('Passkey registered for Touch ID / Face ID / YubiKey sign-in.')
-        await loadSecurityState()
-      } else {
-        setStatusMsg('Passkey verification failed.')
+          'Passkey verification failed.',
+        )
+        if (!vr.ok) return fail(vr.error)
+        notify('success', 'Passkey registered.')
+        await loadState()
+      } catch (err: unknown) {
+        notify('error', err instanceof Error ? err.message : 'Passkey setup cancelled.')
       }
-    } catch (err: unknown) {
-      setStatusMsg(err instanceof Error ? err.message : 'Passkey registration cancelled.')
+    })
+  }
+
+  const clearTotp = () => {
+    setTotpUri(null)
+    setBackups([])
+    setTotpCode('')
+  }
+
+  const totpSubmit = (path: string, body: unknown, fb: string, onOk: (d: unknown) => Promise<void> | void) => (e: React.FormEvent) => {
+    e.preventDefault()
+    void run('totp', async () => {
+      const res = await post(path, body, fb)
+      if (!res.ok) return fail(res.error)
+      await onOk(res.data)
+    })
+  }
+
+  const enableTotp = totpSubmit('/two-factor/enable', { password: totpPw }, 'Verify your password.', (d) => {
+    const rec = asObj(d)
+    const uri = str(rec, 'totpURI')
+    if (!uri) return fail('Could not start 2FA.')
+    setTotpUri(uri)
+    setBackups(Array.isArray(rec?.backupCodes) ? rec.backupCodes.map(String) : [])
+    setTotpPw('')
+    notify('info', 'Save the URI & backup codes, then verify a 6-digit code.')
+  })
+
+  const verifyTotp = totpSubmit('/two-factor/verify-totp', { code: totpCode.trim() }, 'Invalid 6-digit code.', async () => {
+    setTotpOn(true)
+    clearTotp()
+    notify('success', 'TOTP 2FA enabled.')
+    await refreshSession()
+  })
+
+  const disableTotp = totpSubmit('/two-factor/disable', { password: totpPw }, 'Verify your password.', async () => {
+    setTotpOn(false)
+    setTotpPw('')
+    clearTotp()
+    notify('info', 'TOTP 2FA disabled.')
+    await refreshSession()
+  })
+
+  const downloadBackups = () => {
+    if (typeof window === 'undefined' || !backups.length) return
+    const url = URL.createObjectURL(new Blob([[`Dante 2FA Backup Codes (${session?.user.email ?? 'Creator'})`, '', ...backups].join('\n')], { type: 'text/plain;charset=utf-8' }))
+    Object.assign(document.createElement('a'), { href: url, download: 'dante-2fa-backup-codes.txt' }).click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
+  const runConfirm = async () => {
+    if (!confirm) return
+    const [path, body, fb] =
+      confirm.kind === 'pk'
+        ? ['/passkey/delete-passkey', { id: confirm.id }, 'Could not remove Passkey.']
+        : confirm.kind === 'other'
+          ? ['/revoke-other-sessions', {}, 'Could not sign out other devices.']
+          : ['/revoke-sessions', {}, 'Could not sign out all devices.']
+    const res = await post(path, body, fb)
+    if (!res.ok) throw new Error(res.error ?? fb)
+    setConfirm(null)
+    if (confirm.kind === 'pk') {
+      setPasskeys((p) => p.filter((k) => k.id !== confirm.id))
+      notify('success', `Passkey "${confirm.name}" removed.`)
+    } else if (confirm.kind === 'other') {
+      notify('success', 'Signed out other devices.')
+      await loadState()
+    } else {
+      await signOut()
+      await refreshSession()
     }
   }
 
-  const handleDeletePasskey = async (id: string) => {
-    try {
-      const res = await fetch('/api/auth/passkey/delete-passkey', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id }),
-      })
-      if (res.ok) {
-        setPasskeys((prev) => prev.filter((p) => p.id !== id))
-        setStatusMsg('Passkey removed.')
-      } else {
-        setStatusMsg('Could not remove Passkey.')
-      }
-    } catch {
-      setStatusMsg('Network error while removing Passkey.')
-    }
+  const deleteAccount = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (delConfirm !== 'DELETE') return
+    void run('del', async () => {
+      const res = await post('/delete-user', { password: delPw || undefined, callbackURL: '/app' }, 'Verify password or sign in again.')
+      if (!res.ok) return fail(res.error)
+      setDelPw('')
+      setDelConfirm('')
+      await refreshSession()
+    })
   }
 
-  const handleEnableTotp = async (event: React.FormEvent) => {
-    event.preventDefault()
-    setStatusMsg(null)
-    try {
-      const res = await fetch('/api/auth/two-factor/enable', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: totpPassword }),
-      })
-      const payload: unknown = await res.json().catch(() => null)
-      const rec = asObj(payload)
-      if (res.ok && typeof rec?.totpURI === 'string') {
-        setTotpUri(rec.totpURI)
-        setBackupCodes(Array.isArray(rec.backupCodes) ? rec.backupCodes.map(String) : [])
-        setTotpPassword('')
-        setStatusMsg('Add the TOTP URI to your authenticator app, then confirm a 6-digit code below.')
-      } else {
-        setStatusMsg('Could not enable 2FA TOTP. Verify your current password.')
-      }
-    } catch {
-      setStatusMsg('Network error while setting up 2FA TOTP.')
-    }
-  }
+  const posture: ReadonlyArray<[string, boolean, string, string, string?]> = [
+    ['Email Verified', Boolean(session?.user.emailVerified), 'Verified', 'Pending'],
+    ['Enterprise NDA Shield', localOnly, 'Local-Only Active', 'Review', '#nda-policy'],
+    ['Passkeys', passkeys.length > 0, `${passkeys.length} registered`, 'Add Passkey', '#passkeys'],
+    ['TOTP 2FA', totpOn, 'Enabled', 'Set up 2FA', '#two-factor'],
+  ]
+  const activeCount = posture.filter(([, ok]) => ok).length
 
-  const handleVerifyTotp = async (event: React.FormEvent) => {
-    event.preventDefault()
-    try {
-      const res = await fetch('/api/auth/two-factor/verify-totp', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: totpVerifyCode.trim() }),
-      })
-      if (res.ok) {
-        setTotpEnabled(true)
-        setTotpUri(null)
-        setTotpVerifyCode('')
-        setStatusMsg('Two-Factor Authentication (TOTP) is now active.')
-        await refreshSession()
-      } else {
-        setStatusMsg('Invalid 6-digit TOTP code.')
-      }
-    } catch {
-      setStatusMsg('Network error while verifying 2FA TOTP code.')
-    }
-  }
+  const ndaRows = [
+    [
+      'nda-local-only',
+      'Enforce Local-Only Media',
+      'Keep filmed Takes and media buffers strictly on local Mac & iOS storage.',
+      ['macOS & iOS Studio Remote · Zero Cloud Media Upload', 'Logged to Immutable Audit Stream'],
+      localOnly,
+      localOnly ? 'Enforced' : 'Off',
+      (v: boolean) => saveNda(v, hostedAi),
+    ],
+    [
+      'nda-hosted-ai',
+      'Allow Hosted AI',
+      'Disable for on-device workflows or BYOK keys with zero hosted AI transit.',
+      ['Disable for Offline ASR + BYOK Only', 'Logged to Immutable Audit Stream'],
+      hostedAi,
+      hostedAi ? 'Allowed' : 'Off',
+      (v: boolean) => saveNda(localOnly, v),
+    ],
+  ] as const
 
-  const handleSwitchAccount = async (sessionToken: string) => {
-    try {
-      const res = await fetch('/api/auth/multi-session/set-active', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionToken }),
-      })
-      if (res.ok) {
-        setStatusMsg('Switched active account.')
-        await refreshSession()
-        await loadSecurityState()
-      } else {
-        setStatusMsg('Could not switch active account.')
-      }
-    } catch {
-      setStatusMsg('Network error while switching active account.')
-    }
-  }
-
-  const handleRevokeSignIn = async (token: string) => {
-    try {
-      const res = await postJson('/api/auth/revoke-session', { token })
-      if (res.ok) {
-        setActiveSignIns((prev) => prev.filter((s) => s.token !== token))
-        setStatusMsg('Device sign-in revoked.')
-      } else {
-        setStatusMsg('Could not revoke device sign-in.')
-      }
-    } catch {
-      setStatusMsg('Network error revoking device sign-in.')
-    }
-  }
-
-  const handleRevokeAllDevices = async () => {
-    setStatusMsg(null)
-    try {
-      const res = await postJson('/api/auth/revoke-sessions', {})
-      if (res.ok) {
-        await signOut()
-        await refreshSession()
-      } else {
-        setStatusMsg('Could not sign out all devices.')
-      }
-    } catch {
-      setStatusMsg('Network error signing out all devices.')
-    }
-  }
-
-  const handleDeleteAccount = async (event: React.FormEvent) => {
-    event.preventDefault()
-    if (deleteConfirm !== 'DELETE') return
-    setDeleteBusy(true)
-    setStatusMsg(null)
-    try {
-      const res = await postJson('/api/auth/delete-user', {
-        password: deletePassword || undefined,
-        callbackURL: '/app',
-      })
-      if (res.ok) {
-        setDeletePassword('')
-        setDeleteConfirm('')
-        await refreshSession()
-      } else {
-        setStatusMsg('Could not delete cloud account. Verify password or sign in again.')
-      }
-    } catch {
-      setStatusMsg('Network error deleting cloud account.')
-    } finally {
-      setDeleteBusy(false)
-    }
-  }
+  const rows: SignInItem[] = signIns.length
+    ? signIns
+    : [{ id: session?.session.id ?? 'current', token: '', userEmail: session?.user.email, userAgent: session?.session.userAgent ?? '', ipAddress: session?.session.ipAddress ?? undefined, current: true }]
+  const otherCount = signIns.filter((s) => !s.current).length
+  const dlg =
+    confirm?.kind === 'pk'
+      ? ['Remove Passkey', `Remove "${confirm.name}" from your account?`, 'Remove Passkey']
+      : confirm?.kind === 'other'
+        ? ['Sign out other devices', 'Revokes all sign-ins except this device.', 'Sign out other devices']
+        : ['Sign out all devices', 'Revokes every active sign-in, including this browser.', 'Sign out all devices']
 
   return (
-    <div style={appUi.stack}>
-      <header style={appUi.card}>
-        <div style={appUi.rowBetween}>
-          <div>
-            <p className="eyebrow" style={{ margin: 0 }}>
-              Security, Device Auth &amp; Enterprise NDA Shield
-            </p>
-            <h1 style={{ fontSize: 'var(--text-xl)', marginTop: 4 }}>
-              Account &amp; Workspace Protection
-            </h1>
-          </div>
-          <span className={enforceLocalOnlyMedia ? 'badge badge-green' : 'badge'}>
-            {enforceLocalOnlyMedia ? 'NDA Local-Only Media Enforced' : 'Cloud Media Allowed'}
-          </span>
-        </div>
-        {statusMsg && (
-          <p role="status" style={appUi.statusBanner}>
-            {statusMsg}
-          </p>
-        )}
-      </header>
+    <div className="dapp-stack">
+      <PageHeader
+        eyebrow="Security, Device Auth & NDA Shield"
+        title="Account & Workspace Protection"
+        description="Local-only media policy, Mac & iOS Studio Remote pairing, and phishing-resistant credentials."
+        badge={<StatusPill tone={localOnly ? 'green' : 'amber'} dot>{localOnly ? 'NDA Local-Only Active' : 'Cloud Media Allowed'}</StatusPill>}
+      />
 
-      <section style={appUi.card}>
-        <h2 style={{ fontSize: 'var(--text-lg)' }}>Enterprise NDA Local-Only Policy</h2>
-        <p className="text-secondary">
-          Enforced authoritatively across macOS, iOS Studio Remote, and web portals for {activeOrg?.name ?? 'your workspace'}.
-        </p>
+      {status ? <NoticeBanner tone={status.tone}>{status.text}</NoticeBanner> : null}
 
-        <label className="well" style={{ ...appUi.rowBetween, cursor: 'pointer' }}>
-          <div>
-            <strong>Enforce Local-Only Media (<code>enforce_local_only_media</code>)</strong>
-            <p className="text-secondary" style={{ fontSize: 'var(--text-xs)' }}>
-              Keeps all filmed Takes, audio recordings, and video buffers strictly on local Mac/iOS storage.
-            </p>
-          </div>
-          <input
-            type="checkbox"
-            disabled={ndaSaving || !orgId}
-            checked={enforceLocalOnlyMedia}
-            onChange={(e) => void saveNdaPolicy(e.target.checked, allowHostedAi)}
-          />
-        </label>
-
-        <label className="well" style={{ ...appUi.rowBetween, cursor: 'pointer' }}>
-          <div>
-            <strong>Allow Hosted AI (<code>allow_hosted_ai</code>)</strong>
-            <p className="text-secondary" style={{ fontSize: 'var(--text-xs)' }}>
-              Disable to require strict on-device workflows or BYOK keys with zero Dante hosted AI transit.
-            </p>
-          </div>
-          <input
-            type="checkbox"
-            disabled={ndaSaving || !orgId}
-            checked={allowHostedAi}
-            onChange={(e) => void saveNdaPolicy(enforceLocalOnlyMedia, e.target.checked)}
-          />
-        </label>
-      </section>
-
-      <section id="device-auth" style={appUi.card}>
-        <h2 style={{ fontSize: 'var(--text-lg)' }}>
-          Mac &amp; iOS Native App Device Authorization (RFC 8628)
-        </h2>
-        <p className="text-secondary">
-          Enter the 6-character authorization code shown inside Dante on macOS or iOS Studio Remote to approve native sign-in.
-        </p>
-        <div style={appUi.row}>
-          <input
-            type="text"
-            maxLength={9}
-            placeholder="e.g. K7M-4PX"
-            aria-label="6-character native app device code"
-            className="mono"
-            style={{ ...appUi.input, maxWidth: 220, textTransform: 'uppercase', letterSpacing: '0.12em' }}
-            value={deviceCode}
-            onChange={(e) => setDeviceCode(e.target.value.toUpperCase())}
-          />
-          <button
-            type="button"
-            className="btn btn-ink"
-            disabled={deviceBusy}
-            onClick={() => void handleDeviceDecision('approve')}
-          >
-            Approve Device
-          </button>
-          <button
-            type="button"
-            className="btn btn-muted"
-            disabled={deviceBusy}
-            onClick={() => void handleDeviceDecision('deny')}
-          >
-            Deny
-          </button>
-        </div>
-      </section>
-
-      <div className="grid grid-2">
-        <section style={appUi.card}>
-          <h2 style={{ fontSize: 'var(--text-lg)' }}>
-            Passkeys (Touch ID / Face ID / YubiKey)
-          </h2>
-          <form onSubmit={handleRegisterPasskey} style={appUi.row}>
-            <input
-              type="text"
-              required
-              placeholder="Passkey label"
-              aria-label="Passkey label"
-              style={{ ...appUi.input, flex: 1 }}
-              value={passkeyLabel}
-              onChange={(e) => setPasskeyLabel(e.target.value)}
-            />
-            <button type="submit" className="btn btn-ink">
-              Register Passkey
-            </button>
-          </form>
-          {passkeys.length === 0 ? (
-            <p className="text-secondary" style={{ fontSize: 'var(--text-xs)' }}>
-              No Passkeys registered yet. Add Touch ID, Face ID, or a hardware YubiKey for phishing-resistant sign-in.
-            </p>
-          ) : (
-            <div style={{ display: 'grid', gap: 8 }}>
-              {passkeys.map((pk) => (
-                <div key={pk.id} className="well" style={appUi.rowBetween}>
-                  <div>
-                    <strong>{pk.name}</strong>
-                    {pk.deviceType && (
-                      <div className="text-secondary" style={{ fontSize: 'var(--text-2xs)' }}>
-                        {pk.deviceType}
-                      </div>
-                    )}
+      {loading ? (
+        <SkeletonRows rows={4} />
+      ) : (
+        <>
+          <SettingsGroup>
+            <Row
+              label={<Flex><ShieldLockIcon />Security Posture</Flex>}
+              description={activeCount === 4 ? 'All core protections active.' : 'Complete remaining checks to harden your account.'}
+            >
+              <StatusPill tone={activeCount === 4 ? 'green' : activeCount >= 2 ? 'blue' : 'amber'} dot>
+                {activeCount} of 4 protections active
+              </StatusPill>
+            </Row>
+            <SectionRow layout="stacked">
+              <div className="dapp-posture-grid">
+                {posture.map(([label, ok, okLabel, offLabel, href]) => (
+                  <div key={label} className="dapp-posture-item">
+                    <Label>{label}</Label>
+                    <div>
+                      {ok ? (
+                        <StatusPill tone="green" dot>{okLabel}</StatusPill>
+                      ) : href === '#nda-policy' ? (
+                        <a href={href} className="dapp-link"><StatusPill tone="amber" dot>{offLabel}</StatusPill></a>
+                      ) : href ? (
+                        <a href={href} className="dapp-link dapp-muted">{offLabel}</a>
+                      ) : (
+                        <StatusPill tone="amber" dot>{offLabel}</StatusPill>
+                      )}
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-xs btn-muted"
-                    onClick={() => void handleDeletePasskey(pk.id)}
-                  >
-                    Remove
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section id="two-factor" style={appUi.card}>
-          <div style={appUi.rowBetween}>
-            <h2 style={{ fontSize: 'var(--text-lg)' }}>
-              Two-Factor Authentication (TOTP)
-            </h2>
-            <span className={totpEnabled ? 'badge badge-green' : 'badge'}>
-              {totpEnabled ? '2FA Enabled' : 'Not Enabled'}
-            </span>
-          </div>
-          {!totpUri ? (
-            <form onSubmit={handleEnableTotp} style={{ display: 'grid', gap: 10 }}>
-              <input
-                type="password"
-                required
-                placeholder="Confirm account password"
-                aria-label="Account password for 2FA setup"
-                style={appUi.input}
-                value={totpPassword}
-                onChange={(e) => setTotpPassword(e.target.value)}
-              />
-              <button type="submit" className="btn btn-raised">
-                {totpEnabled ? 'Rotate TOTP Secret & Backup Codes' : 'Set Up 2FA Authenticator'}
-              </button>
-            </form>
-          ) : (
-            <form onSubmit={handleVerifyTotp} style={{ display: 'grid', gap: 10 }}>
-              <div className="well" style={{ display: 'grid', gap: 6 }}>
-                <span style={appUi.label}>Authenticator Setup URI</span>
-                <code className="mono" style={{ wordBreak: 'break-all', fontSize: 'var(--text-2xs)' }}>
-                  {totpUri}
-                </code>
-                {backupCodes.length > 0 && (
-                  <p className="mono" style={{ fontSize: 'var(--text-2xs)' }}>
-                    Backup codes: {backupCodes.join(' · ')}
-                  </p>
-                )}
+                ))}
               </div>
-              <div style={appUi.row}>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  required
-                  placeholder="6-digit code"
-                  aria-label="Verify TOTP code"
-                  className="mono"
-                  style={{ ...appUi.input, flex: 1 }}
-                  value={totpVerifyCode}
-                  onChange={(e) => setTotpVerifyCode(e.target.value)}
-                />
-                <button type="submit" className="btn btn-ink">
-                  Verify &amp; Activate
-                </button>
-              </div>
-            </form>
-          )}
-        </section>
-      </div>
+            </SectionRow>
+          </SettingsGroup>
 
-      <section style={appUi.card}>
-        <div style={appUi.rowBetween}>
-          <h2 style={{ fontSize: 'var(--text-lg)' }}>
-            Active Sign-Ins &amp; Multi-Account Switcher
-          </h2>
-          <div style={appUi.row}>
-            <button
-              type="button"
-              className="btn btn-xs btn-muted"
-              onClick={async () => {
-                try {
-                  const res = await postJson('/api/auth/revoke-other-sessions', {})
-                  if (res.ok) {
-                    setStatusMsg('Signed out all other devices.')
-                    await loadSecurityState()
-                  } else {
-                    setStatusMsg('Could not sign out other devices.')
+          <SectionBlock
+            id="nda-policy"
+            title="Enterprise NDA Local-Only Policy"
+            description={`Enforced across macOS, iOS Studio Remote, and web for ${activeOrg?.name ?? 'your workspace'}.`}
+            actions={busy === 'nda' ? <StatusPill tone="blue" dot>Saving…</StatusPill> : ndaSynced ? <StatusPill tone="green"><CheckIcon />Saved</StatusPill> : null}
+          >
+            <SettingsGroup>
+              {ndaRows.map(([id, label, desc, badges, checked, stateText, onChange]) => (
+                <Row
+                  key={id}
+                  label={label}
+                  description={
+                    <Stack>
+                      <span>{desc}</span>
+                      <div className="dapp-row">{badges.map((b) => <Badge key={b} variant="secondary" className="font-mono text-[11px]">{b}</Badge>)}</div>
+                    </Stack>
                   }
-                } catch {
-                  setStatusMsg('Network error signing out other devices.')
-                }
-              }}
-            >
-              Sign Out Other Devices
-            </button>
-            <button
-              type="button"
-              className="btn btn-xs btn-muted"
-              onClick={() => void handleRevokeAllDevices()}
-            >
-              Sign Out All Devices
-            </button>
-          </div>
-        </div>
-        {activeSignIns.length === 0 ? (
-          <p className="text-secondary" style={{ fontSize: 'var(--text-xs)' }}>
-            Current browser sign-in is active ({session?.user.email}).
-          </p>
-        ) : (
-          <div style={{ display: 'grid', gap: 8 }}>
-            {activeSignIns.map((item) => (
-              <div key={item.id} className="well" style={appUi.rowBetween}>
-                <div>
-                  <strong>{item.userEmail ?? session?.user.email}</strong>{' '}
-                  {item.current && <span className="badge badge-green">Current</span>}
-                  <div className="text-secondary mono" style={{ fontSize: 'var(--text-2xs)' }}>
-                    {item.ipAddress ?? 'Local'} · {(item.userAgent ?? 'Browser').slice(0, 64)}
+                >
+                  <ToggleSwitch id={id} checked={checked} disabled={busy === 'nda' || !orgId} ariaLabel={label} stateText={stateText} onChange={onChange} />
+                </Row>
+              ))}
+            </SettingsGroup>
+          </SectionBlock>
+
+          <SectionBlock id="device-auth" title="Mac & iOS Native App Device Authorization (RFC 8628)" description="Enter the 6-character code shown in Dante on macOS or iOS Studio Remote.">
+            <SurfaceCard>
+              <Stack>
+                <div className="dapp-row dapp-gap-3">
+                  <div className="dapp-otp-group" role="group" aria-label="6-character device authorization code">
+                    {OTP_IDX.map((i) => (
+                      <Fragment key={i}>
+                        {i === 3 ? <span className="dapp-otp-sep" aria-hidden="true">–</span> : null}
+                        <input
+                          ref={(el) => { otpRefs.current[i] = el }}
+                          type="text"
+                          autoCapitalize="characters"
+                          spellCheck={false}
+                          autoComplete={i === 0 ? 'one-time-code' : 'off'}
+                          maxLength={i === 0 ? 9 : 2}
+                          aria-label={`Device code character ${i + 1} of 6`}
+                          className="dapp-otp-cell"
+                          value={otp[i]}
+                          onFocus={(e) => e.currentTarget.select()}
+                          onChange={(e) => applyCode(i, e.target.value)}
+                          onPaste={(e) => {
+                            const t = e.clipboardData.getData('text')
+                            if (t) { e.preventDefault(); applyCode(i, t, true) }
+                          }}
+                          onKeyDown={(e) => onOtpKey(i, e)}
+                        />
+                      </Fragment>
+                    ))}
+                  </div>
+                  <div className="dapp-row">
+                    <Btn v="primary" disabled={busy === 'dev'} onClick={() => decideDevice('approve')}>
+                      {busy === 'dev' ? 'Authorizing…' : 'Approve Device'}
+                    </Btn>
+                    <Btn disabled={busy === 'dev'} onClick={() => decideDevice('deny')}>Deny</Btn>
                   </div>
                 </div>
-                <div style={appUi.row}>
-                  {!item.current && (
-                    <button
-                      type="button"
-                      className="btn btn-xs btn-raised"
-                      onClick={() => void handleSwitchAccount(item.token)}
-                    >
-                      Switch
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn btn-xs btn-muted"
-                    onClick={() => void handleRevokeSignIn(item.token)}
-                  >
-                    Revoke
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+                <p className="dapp-muted dapp-flex dapp-gap-2">
+                  <DeviceIcon />
+                  Dante macOS or iOS Studio Remote → Settings → Connections → Sign in with Device Code
+                </p>
+              </Stack>
+            </SurfaceCard>
+          </SectionBlock>
 
-      <section style={appUi.card}>
-        <h2 style={{ fontSize: 'var(--text-lg)', color: 'var(--red-ink)' }}>
-          Danger Zone · Delete Cloud Account
-        </h2>
-        <p className="text-secondary">
-          Permanently deletes your Dante cloud account and active sign-ins. Local Mac and iOS Scripts stored on disk are never deleted.
-        </p>
-        <form onSubmit={handleDeleteAccount} style={{ display: 'grid', gap: 10 }}>
-          <div style={appUi.row}>
-            <input
-              type="password"
-              placeholder="Account password (if set)"
-              aria-label="Password to delete cloud account"
-              style={{ ...appUi.input, flex: 1, minWidth: 180 }}
-              value={deletePassword}
-              onChange={(e) => setDeletePassword(e.target.value)}
-            />
-            <input
-              type="text"
-              required
-              placeholder="Type DELETE to confirm"
-              aria-label="Type DELETE to confirm account deletion"
-              style={{ ...appUi.input, flex: 1, minWidth: 180 }}
-              value={deleteConfirm}
-              onChange={(e) => setDeleteConfirm(e.target.value)}
-            />
-            <button
-              type="submit"
-              className="btn btn-muted"
-              style={{ color: 'var(--red-ink)' }}
-              disabled={deleteBusy || deleteConfirm !== 'DELETE'}
-            >
-              Delete Cloud Account
-            </button>
+          <div className="dapp-grid-2">
+            <SurfaceCard id="passkeys">
+              <div className="dapp-row-between">
+                <Flex><PasskeyIcon /><h2 className="dapp-section-title">Passkeys</h2></Flex>
+                <StatusPill tone={passkeys.length ? 'green' : 'neutral'} dot={passkeys.length > 0}>
+                  {passkeys.length ? `${passkeys.length} registered` : 'None'}
+                </StatusPill>
+              </div>
+              <p className="dapp-muted">Touch ID, Face ID, or YubiKey sign-in.</p>
+              <form onSubmit={registerPasskey} className="dapp-row">
+                <Inp required placeholder="Passkey label" cls="flex-1 min-w-0" value={pkLabel} onVal={setPkLabel} />
+                <Btn type="submit" v="primary" disabled={busy === 'pk'}>{busy === 'pk' ? 'Registering…' : 'Register Passkey'}</Btn>
+              </form>
+              {!passkeys.length ? (
+                <EmptyState icon={<PasskeyIcon />} title="No Passkeys yet" description="Add Touch ID, Face ID, or a YubiKey." />
+              ) : (
+                <SettingsGroup>
+                  {passkeys.map((pk) => (
+                    <Row
+                      key={pk.id}
+                      label={<Flex><DeviceIcon />{pk.name}</Flex>}
+                      description={pk.createdAt ? `Added ${formatUtcShort(pk.createdAt)}${pk.deviceType ? ` · ${pk.deviceType}` : ''}` : (pk.deviceType ?? 'Passkey')}
+                    >
+                      <Btn v="danger" sm aria-label={`Remove passkey ${pk.name}`} onClick={() => setConfirm({ kind: 'pk', id: pk.id, name: pk.name })}><TrashIcon />Remove</Btn>
+                    </Row>
+                  ))}
+                </SettingsGroup>
+              )}
+            </SurfaceCard>
+
+            <SurfaceCard id="two-factor">
+              <div className="dapp-row-between">
+                <Flex><ShieldLockIcon /><h2 className="dapp-section-title">Two-Factor Authentication (TOTP)</h2></Flex>
+                <StatusPill tone={totpOn ? 'green' : totpUri ? 'blue' : 'neutral'} dot>
+                  {totpOn ? 'Enabled' : totpUri ? 'Setup' : 'Not enabled'}
+                </StatusPill>
+              </div>
+              {totpUri ? (
+                <form onSubmit={verifyTotp} className="dapp-stack-sm">
+                  <div className="dapp-field">
+                    <div className="dapp-between dapp-gap-2"><Label>Authenticator URI</Label><CopyButton value={totpUri} label="Copy URI" /></div>
+                    <div className="dapp-code-well">{totpUri}</div>
+                  </div>
+                  {backups.length > 0 ? (
+                    <div className="dapp-field">
+                      <div className="dapp-between dapp-gap-2">
+                        <Label>Backup Codes</Label>
+                        <div className="dapp-row">
+                          <CopyButton value={backups.join('\n')} label="Copy All" />
+                          <Btn sm onClick={downloadBackups}><DownloadIcon />Download .txt</Btn>
+                        </div>
+                      </div>
+                      <div className="dapp-backup-grid">{backups.map((c) => <code key={c} className="dapp-backup-code">{c}</code>)}</div>
+                    </div>
+                  ) : null}
+                  <div className="dapp-row">
+                    <Inp
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      required
+                      placeholder="6-digit code"
+                      cls="font-mono flex-1 min-w-0"
+                      value={totpCode}
+                      onVal={(v) => setTotpCode(v.replace(/\D/g, '').slice(0, 6))}
+                    />
+                    <Btn type="submit" v="primary" disabled={busy === 'totp'}>{busy === 'totp' ? 'Verifying…' : 'Verify & Activate'}</Btn>
+                    <Btn v="ghost" sm disabled={busy === 'totp'} onClick={clearTotp}>Cancel</Btn>
+                  </div>
+                </form>
+              ) : totpOn ? (
+                <Stack>
+                  <p className="dapp-muted">Authenticator codes protect sign-ins and security changes.</p>
+                  <SettingsGroup>
+                    <Disclosure title="Disable 2FA Authenticator" summary="Password required">
+                      <form onSubmit={disableTotp} className="dapp-stack-sm">
+                        <Inp type="password" required placeholder="Current password" value={totpPw} onVal={setTotpPw} />
+                        <div><Btn type="submit" v="danger" sm disabled={busy === 'totp' || !totpPw}>{busy === 'totp' ? 'Disabling…' : 'Disable 2FA'}</Btn></div>
+                      </form>
+                    </Disclosure>
+                  </SettingsGroup>
+                </Stack>
+              ) : (
+                <form onSubmit={enableTotp} className="dapp-stack-sm">
+                  <p className="dapp-muted">Require a 6-digit authenticator code at sign-in.</p>
+                  <Inp type="password" required placeholder="Current password" value={totpPw} onVal={setTotpPw} />
+                  <div><Btn type="submit" disabled={busy === 'totp'}>{busy === 'totp' ? 'Starting…' : 'Set Up 2FA Authenticator'}</Btn></div>
+                </form>
+              )}
+            </SurfaceCard>
           </div>
-        </form>
-      </section>
+
+          <SectionBlock title="Active Sign-Ins" description="Review devices, switch studio accounts, or revoke remote access.">
+            <SettingsGroup>
+              {rows.map((item) => {
+                const uaLabel = formatUserAgent(item.userAgent ?? '').label
+                return (
+                  <Row
+                    key={item.id}
+                    label={
+                      <span className="dapp-row">
+                        <DeviceIcon />
+                        {uaLabel}
+                        {item.current ? <StatusPill tone="green" dot>This device</StatusPill> : null}
+                      </span>
+                    }
+                    description={
+                      <span className="dapp-row dapp-mono-sm tabular">
+                        <span>{item.userEmail ?? session?.user.email ?? 'Studio account'}</span>
+                        {item.ipAddress ? <><span>·</span><span>{item.ipAddress}</span></> : null}
+                        {item.stamp ? <><span>·</span><Flex title={item.stamp}><ClockIcon />{formatUtcShort(item.stamp)}</Flex></> : null}
+                      </span>
+                    }
+                  >
+                    {!item.current ? (
+                      <>
+                        <Btn
+                          sm
+                          disabled={busy === 'sess'}
+                          aria-label={`Switch to ${item.userEmail ?? uaLabel}`}
+                          onClick={() => void run('sess', async () => {
+                            const r = await post('/multi-session/set-active', { sessionToken: item.token }, 'Could not switch account.')
+                            if (!r.ok) return fail(r.error)
+                            notify('success', 'Switched active account.')
+                            await refreshSession()
+                            await loadState()
+                          })}
+                        >
+                          Switch
+                        </Btn>
+                        <Btn
+                          v="ghost"
+                          sm
+                          disabled={busy === 'sess'}
+                          aria-label={`Sign out ${uaLabel}`}
+                          onClick={() => void run('sess', async () => {
+                            const r = await post('/revoke-session', { token: item.token }, 'Could not sign out device.')
+                            if (!r.ok) return fail(r.error)
+                            setSignIns((p) => p.filter((s) => s.token !== item.token))
+                            notify('success', 'Device signed out.')
+                          })}
+                        >
+                          Sign out
+                        </Btn>
+                      </>
+                    ) : <span className="dapp-muted">Active now</span>}
+                  </Row>
+                )
+              })}
+              <Row description={otherCount ? `${otherCount} other active ${otherCount === 1 ? 'device' : 'devices'}.` : 'Only this device is signed in.'}>
+                <Btn sm onClick={() => setConfirm({ kind: 'other' })}>Sign out other devices</Btn>
+                <Btn v="danger" sm onClick={() => setConfirm({ kind: 'all' })}>Sign out all devices</Btn>
+              </Row>
+            </SettingsGroup>
+          </SectionBlock>
+
+          <SectionBlock title="Danger Zone">
+            <SurfaceCard tone="danger">
+              <Stack>
+                <div className="dapp-row-between">
+                  <h3 className="dapp-section-title">Delete Cloud Account</h3>
+                  <StatusPill tone="red">Permanent</StatusPill>
+                </div>
+                <div className="dapp-callout">
+                  <strong>Local studio files remain untouched</strong>
+                  <span>Deletes your cloud account and sign-ins. Local macOS &amp; iOS Scripts and Takes on disk are never deleted.</span>
+                </div>
+              </Stack>
+              <form onSubmit={deleteAccount} className="dapp-stack-sm">
+                <div className="dapp-grid-2">
+                  <Inp type="password" placeholder="Account password (if set)" value={delPw} onVal={setDelPw} />
+                  <Inp required placeholder="Type DELETE to confirm" cls="mono" value={delConfirm} onVal={setDelConfirm} />
+                </div>
+                <div>
+                  <Btn type="submit" v="danger" disabled={busy === 'del' || delConfirm !== 'DELETE'}>
+                    <TrashIcon />
+                    {busy === 'del' ? 'Deleting…' : 'Delete Cloud Account'}
+                  </Btn>
+                </div>
+              </form>
+            </SurfaceCard>
+          </SectionBlock>
+        </>
+      )}
+
+      <ConfirmDialog
+        open={confirm !== null}
+        title={dlg[0] ?? ''}
+        description={dlg[1] ?? ''}
+        confirmLabel={dlg[2] ?? 'Confirm'}
+        tone="danger"
+        onConfirm={runConfirm}
+        onCancel={() => setConfirm(null)}
+      />
     </div>
   )
 }

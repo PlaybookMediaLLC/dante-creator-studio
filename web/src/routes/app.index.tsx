@@ -1,6 +1,25 @@
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
-import { appUi, useStudioAppContext } from '../components/studioAppContext'
+import { useEffect, useRef, useState } from 'react'
+import { Button, Input } from '@/components/ui'
+import {
+  arr,
+  asObj,
+  DirectorIcon,
+  getJson,
+  num,
+  PackageIcon,
+  PageHeader,
+  ScriptsIcon,
+  SectionBlock,
+  SectionRow,
+  SettingsGroup,
+  StatCard,
+  StatusPill,
+  SurfaceCard,
+  str,
+} from '../components/app'
+import { useStudioAppContext } from '../components/studioAppContext'
+import { getOverviewPageData } from '../server/appSession'
 
 interface DashboardSummary {
   scriptCount: number
@@ -24,13 +43,46 @@ const DEFAULT_SUMMARY: DashboardSummary = {
   aiImageLimit: 3,
 }
 
-function asObj(v: unknown): Record<string, unknown> | null {
-  return typeof v === 'object' && v !== null && !Array.isArray(v)
-    ? (v as Record<string, unknown>)
-    : null
+function parseOverviewSummary(syncData: unknown, reviewData: unknown, aiData: unknown): DashboardSummary {
+  const syncObj = asObj(syncData)
+  const scripts = arr(syncObj, 'records', 'scripts', 'items')
+  const reviews = Array.isArray(reviewData) ? reviewData : arr(asObj(reviewData), 'reviews')
+  const pendingApprovals = reviews.filter((item) => {
+    const rec = asObj(item)
+    if (!rec || rec.revoked === true || (rec.revokedAt ?? rec.revoked_at)) return false
+    const lock = rec.lockStatus ?? rec.lock_status ?? rec.status
+    return lock !== 'lockedValid' && lock !== 'approved_locked' && rec.locked !== true
+  }).length
+
+  const liveRooms = arr(syncObj, 'liveDirectorRooms')
+    .map((r) => asObj(r))
+    .filter((r): r is Record<string, unknown> => Boolean(str(r, 'roomId')))
+    .map((r) => ({
+      roomId: str(r, 'roomId') ?? '',
+      scriptTitle: str(r, 'scriptTitle'),
+      producers: num(r, 'authenticatedProducers'),
+    }))
+
+  const aiObj = asObj(aiData)
+  const quota = asObj(aiObj?.quota)
+  const genQuota = asObj(quota?.generate)
+  const imgQuota = asObj(quota?.image)
+
+  return {
+    scriptCount: scripts.length,
+    pendingApprovals,
+    liveRooms,
+    aiTier: str(quota, 'tier') ?? str(aiObj, 'tier') ?? 'free',
+    aiGenerateUsed: num(genQuota, 'used') ?? num(quota, 'generateUsed') ?? 0,
+    aiGenerateLimit: num(genQuota, 'limit') ?? num(quota, 'generateLimit') ?? 25,
+    aiImageUsed: num(imgQuota, 'used') ?? num(quota, 'imageUsed') ?? 0,
+    aiImageLimit: num(imgQuota, 'limit') ?? num(quota, 'imageLimit') ?? 3,
+  }
 }
 
 export const Route = createFileRoute('/app/')({
+  staleTime: 0,
+  loader: () => getOverviewPageData(),
   head: () => ({
     meta: [
       { title: 'Studio Overview — Dante for Creators' },
@@ -41,285 +93,237 @@ export const Route = createFileRoute('/app/')({
 })
 
 function StudioOverviewPage() {
+  const initial = Route.useLoaderData()
   const { activeOrg, session } = useStudioAppContext()
   const navigate = useNavigate()
-  const [summary, setSummary] = useState<DashboardSummary>(DEFAULT_SUMMARY)
+  const [summary, setSummary] = useState<DashboardSummary>(() =>
+    initial.hydrated
+      ? parseOverviewSummary(initial.syncData, initial.reviewData, initial.aiData)
+      : DEFAULT_SUMMARY,
+  )
+  const hydratedOrgRef = useRef<string | null | undefined>(
+    initial.hydrated ? initial.orgId : undefined,
+  )
   const [directorRoomInput, setDirectorRoomInput] = useState('')
   const [handoffTokenInput, setHandoffTokenInput] = useState('')
 
   useEffect(() => {
+    const targetOrg = activeOrg?.id ?? null
+    if (hydratedOrgRef.current !== undefined && hydratedOrgRef.current === targetOrg) return
+    hydratedOrgRef.current = undefined
+
     let active = true
-    const controller = new AbortController()
+    const ctrl = new AbortController()
     setSummary(DEFAULT_SUMMARY)
-    const orgQuery = activeOrg?.id ? `?orgId=${encodeURIComponent(activeOrg.id)}` : ''
+    const orgQuery = targetOrg ? `?orgId=${encodeURIComponent(targetOrg)}` : ''
 
-    Promise.all([
-      fetch(`/api/v1/sync${orgQuery}`, {
-        credentials: 'include',
-        cache: 'no-store',
-        signal: controller.signal,
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
-      fetch(`/api/v1/reviews${orgQuery}`, {
-        credentials: 'include',
-        cache: 'no-store',
-        signal: controller.signal,
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
-      fetch('/api/v1/ai/status', {
-        credentials: 'include',
-        cache: 'no-store',
-        signal: controller.signal,
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
-    ]).then(([syncData, reviewData, aiData]) => {
-      if (!active || controller.signal.aborted) return
-      const syncObj = asObj(syncData)
-      const scripts = Array.isArray(syncObj?.records)
-        ? syncObj.records
-        : Array.isArray(syncObj?.scripts)
-          ? syncObj.scripts
-          : Array.isArray(syncObj?.items)
-            ? syncObj.items
-            : []
-      const reviewObj = asObj(reviewData)
-      const reviews = Array.isArray(reviewObj?.reviews)
-        ? reviewObj.reviews
-        : Array.isArray(reviewData)
-          ? reviewData
-          : []
-      const pendingApprovals = reviews.filter((item) => {
-        const rec = asObj(item)
-        if (!rec) return false
-        if (rec.revoked === true || Boolean(rec.revokedAt ?? rec.revoked_at)) return false
-        const lockStatus = rec.lockStatus ?? rec.lock_status ?? rec.status
-        return lockStatus !== 'lockedValid' && lockStatus !== 'approved_locked' && rec.locked !== true
-      }).length
-      const roomsRaw = Array.isArray(syncObj?.liveDirectorRooms)
-        ? syncObj.liveDirectorRooms
-        : []
-      const liveRooms = roomsRaw
-        .map((r) => asObj(r))
-        .filter((r): r is Record<string, unknown> => r !== null && typeof r.roomId === 'string')
-        .map((r) => ({
-          roomId: String(r.roomId),
-          scriptTitle: typeof r.scriptTitle === 'string' ? r.scriptTitle : undefined,
-          producers: typeof r.authenticatedProducers === 'number' ? r.authenticatedProducers : undefined,
-        }))
-
-      const aiObj = asObj(aiData)
-      const quota = asObj(aiObj?.quota)
-      const genQuota = asObj(quota?.generate)
-      const imgQuota = asObj(quota?.image)
-      const aiTier =
-        typeof quota?.tier === 'string'
-          ? quota.tier
-          : typeof aiObj?.tier === 'string'
-            ? aiObj.tier
-            : 'free'
-      setSummary({
-        scriptCount: scripts.length,
-        pendingApprovals,
-        liveRooms,
-        aiTier,
-        aiGenerateUsed:
-          typeof genQuota?.used === 'number'
-            ? genQuota.used
-            : typeof quota?.generateUsed === 'number'
-              ? quota.generateUsed
-              : 0,
-        aiGenerateLimit:
-          typeof genQuota?.limit === 'number'
-            ? genQuota.limit
-            : typeof quota?.generateLimit === 'number'
-              ? quota.generateLimit
-              : 25,
-        aiImageUsed:
-          typeof imgQuota?.used === 'number'
-            ? imgQuota.used
-            : typeof quota?.imageUsed === 'number'
-              ? quota.imageUsed
-              : 0,
-        aiImageLimit:
-          typeof imgQuota?.limit === 'number'
-            ? imgQuota.limit
-            : typeof quota?.imageLimit === 'number'
-              ? quota.imageLimit
-              : 3,
-      })
+    void Promise.all([
+      getJson(`/api/v1/sync${orgQuery}`, { signal: ctrl.signal }),
+      getJson(`/api/v1/reviews${orgQuery}`, { signal: ctrl.signal }),
+      getJson('/api/v1/ai/status', { signal: ctrl.signal }),
+    ]).then(([syncRes, reviewRes, aiRes]) => {
+      if (!active || ctrl.signal.aborted) return
+      setSummary(
+        parseOverviewSummary(
+          syncRes.ok ? syncRes.data : null,
+          reviewRes.ok ? reviewRes.data : null,
+          aiRes.ok ? aiRes.data : null,
+        ),
+      )
     })
 
     return () => {
       active = false
-      controller.abort()
+      ctrl.abort()
     }
   }, [activeOrg?.id])
 
   const openDirectorRoom = (event: React.FormEvent) => {
     event.preventDefault()
     const clean = directorRoomInput.trim()
-    if (!clean) return
-    void navigate({ href: `/director/${encodeURIComponent(clean)}` })
+    if (clean) void navigate({ href: `/director/${encodeURIComponent(clean)}` })
   }
 
   const openHandoffPack = (event: React.FormEvent) => {
     event.preventDefault()
     const clean = handoffTokenInput.trim()
-    if (!clean) return
-    void navigate({ href: `/handoff/${encodeURIComponent(clean)}` })
+    if (clean) void navigate({ href: `/handoff/${encodeURIComponent(clean)}` })
   }
 
+  const remainingText = Math.max(0, summary.aiGenerateLimit - summary.aiGenerateUsed)
+
   return (
-    <div style={appUi.stack}>
-      <header style={appUi.card}>
-        <div style={appUi.rowBetween}>
-          <div>
-            <p className="eyebrow" style={{ margin: 0 }}>
-              {activeOrg ? `${activeOrg.name} · Workspace Overview` : 'Studio Overview'}
-            </p>
-            <h1 style={{ fontSize: 'var(--text-xl)', marginTop: 4 }}>
-              Welcome back, {session?.user.name ?? 'Creator'}
-            </h1>
-          </div>
-          <span className="badge badge-green">
-            AI Quota Healthy · {summary.aiGenerateLimit - summary.aiGenerateUsed} text left · 0 charged on retries
-          </span>
-        </div>
-      </header>
+    <div className="dapp-stack">
+      <PageHeader
+        eyebrow={activeOrg ? `${activeOrg.name} · Workspace Overview` : 'Studio Overview'}
+        title={`Welcome back, ${session?.user.name ?? 'Creator'}`}
+        description="Monitor synced Scripts, pending client approvals, live Director Console rooms, and monthly AI quotas."
+        badge={
+          <StatusPill tone="green" dot>
+            AI Quota Healthy · {remainingText} text left · 0 charged on retries
+          </StatusPill>
+        }
+        actions={
+          <Button asChild>
+            <Link to="/app/studio">
+              <ScriptsIcon />
+              <span>Write &amp; Sync Script</span>
+            </Link>
+          </Button>
+        }
+      />
 
-      <div className="grid grid-4">
-        <article style={appUi.card}>
-          <span className="eyebrow" style={{ margin: 0 }}>
-            Active Scripts
-          </span>
-          <div className="tabular" style={{ fontSize: 'var(--text-2xl)', fontWeight: 500 }}>
-            {summary.scriptCount}
-          </div>
-          <Link to="/app/studio" className="btn btn-sm btn-raised">
-            Open Scripts Studio
-          </Link>
-        </article>
-
-        <article style={appUi.card}>
-          <span className="eyebrow" style={{ margin: 0 }}>
-            Pending SHA-256 Approvals
-          </span>
-          <div className="tabular" style={{ fontSize: 'var(--text-2xl)', fontWeight: 500 }}>
-            {summary.pendingApprovals}
-          </div>
-          <Link to="/app/studio" className="btn btn-sm btn-raised">
-            Manage Client Links
-          </Link>
-        </article>
-
-        <article style={appUi.card}>
-          <span className="eyebrow" style={{ margin: 0 }}>
-            Live Director Console Rooms
-          </span>
-          <div className="tabular" style={{ fontSize: 'var(--text-2xl)', fontWeight: 500 }}>
-            {summary.liveRooms.length}
-          </div>
-          <span className="text-secondary" style={{ fontSize: 'var(--text-xs)' }}>
-            6-digit PIN + IFB cues
-          </span>
-        </article>
-
-        <article style={appUi.card}>
-          <span className="eyebrow" style={{ margin: 0 }}>
-            Monthly AI Quota ({summary.aiTier})
-          </span>
-          <div className="tabular" style={{ fontSize: 'var(--text-lg)', fontWeight: 500 }}>
-            {summary.aiGenerateUsed}/{summary.aiGenerateLimit} text · {summary.aiImageUsed}/{summary.aiImageLimit} img
-          </div>
-          <Link to="/app/billing" className="btn btn-sm btn-raised">
-            Billing &amp; AI Quotas
-          </Link>
-        </article>
+      <div className="dapp-grid-4">
+        <StatCard
+          label="Active Scripts"
+          value={summary.scriptCount}
+          meta="Synced to Mac & iOS Studio Remote"
+          action={
+            <Button variant="secondary" size="sm" asChild>
+              <Link to="/app/studio">Open Scripts Studio</Link>
+            </Button>
+          }
+        />
+        <StatCard
+          label="Pending SHA-256 Approvals"
+          value={summary.pendingApprovals}
+          meta="Client review & sign-off links"
+          action={
+            <Button variant="secondary" size="sm" asChild>
+              <Link to="/app/studio">Manage Client Links</Link>
+            </Button>
+          }
+        />
+        <StatCard
+          label="Live Director Console Rooms"
+          value={summary.liveRooms.length}
+          meta="6-digit PIN + IFB producer cues"
+        />
+        <StatCard
+          label={`Monthly AI Quota (${summary.aiTier})`}
+          value={`${summary.aiGenerateUsed}/${summary.aiGenerateLimit}`}
+          meta={`text runs · ${summary.aiImageUsed}/${summary.aiImageLimit} img`}
+          action={
+            <Button variant="secondary" size="sm" asChild>
+              <Link to="/app/billing">Billing &amp; AI Quotas</Link>
+            </Button>
+          }
+        />
       </div>
 
-      <div className="grid grid-2">
-        <section style={appUi.card}>
-          <h2 style={{ fontSize: 'var(--text-lg)' }}>Join Remote Director Console</h2>
-          <p className="text-secondary">
+      <div className="dapp-grid-2">
+        <SurfaceCard>
+          <div className="dapp-row-between">
+            <div className="dapp-row">
+              <DirectorIcon />
+              <h2 className="dapp-section-title">Join Remote Director Console</h2>
+            </div>
+            {summary.liveRooms.length > 0 ? (
+              <StatusPill tone="green" dot>
+                {summary.liveRooms.length} live
+              </StatusPill>
+            ) : null}
+          </div>
+          <p className="dapp-muted">
             Connect from any browser to send non-jumpy staged Script edits, IFB producer cues, and Good Take / Retake markers.
           </p>
-          {summary.liveRooms.length > 0 && (
-            <ul style={{ listStyle: 'none', padding: 0, display: 'grid', gap: 6 }}>
+          {summary.liveRooms.length > 0 ? (
+            <div className="dapp-stack-sm">
               {summary.liveRooms.map((room) => (
-                <li key={room.roomId} style={appUi.rowBetween}>
-                  <span className="mono">{room.roomId}</span>
-                  <Link
-                    to="/director/$roomId"
-                    params={{ roomId: room.roomId }}
-                    className="btn btn-xs btn-ink"
-                  >
-                    Open Director Console
-                  </Link>
-                </li>
+                <div key={room.roomId} className="dapp-callout">
+                  <div className="dapp-row-between">
+                    <span className="mono">
+                      <strong>{room.roomId}</strong>
+                      {room.scriptTitle ? ` · ${room.scriptTitle}` : ''}
+                    </span>
+                    <Button size="sm" asChild>
+                      <Link to="/director/$roomId" params={{ roomId: room.roomId }}>
+                        Open Director Console
+                      </Link>
+                    </Button>
+                  </div>
+                </div>
               ))}
-            </ul>
-          )}
-          <form onSubmit={openDirectorRoom} style={appUi.row}>
-            <input
+            </div>
+          ) : null}
+          <form onSubmit={openDirectorRoom} className="dapp-row">
+            <Input
               type="text"
               placeholder="Room ID (e.g. room_a9f2c1)"
               aria-label="Director Console room ID"
-              className="mono"
-              style={{ ...appUi.input, flex: 1, minWidth: 180 }}
+              className="font-mono flex-1 min-w-[180px]"
               value={directorRoomInput}
               onChange={(e) => setDirectorRoomInput(e.target.value)}
             />
-            <button type="submit" className="btn btn-ink">
-              Launch Console
-            </button>
+            <Button type="submit">Launch Console</Button>
           </form>
-        </section>
+        </SurfaceCard>
 
-        <section style={appUi.card}>
-          <h2 style={{ fontSize: 'var(--text-lg)' }}>Zero-Drift Editor Handoff Pack</h2>
-          <p className="text-secondary">
+        <SurfaceCard>
+          <div className="dapp-row">
+            <PackageIcon />
+            <h2 className="dapp-section-title">Zero-Drift Editor Handoff Pack</h2>
+          </div>
+          <p className="dapp-muted">
             Open an Editor Handoff token to download rational-timebase FCPXML, EDL, Premiere CSV, SRT, and VTT files.
           </p>
-          <form onSubmit={openHandoffPack} style={appUi.row}>
-            <input
+          <form onSubmit={openHandoffPack} className="dapp-row">
+            <Input
               type="text"
               placeholder="Handoff token"
               aria-label="Editor handoff token"
-              className="mono"
-              style={{ ...appUi.input, flex: 1, minWidth: 180 }}
+              className="font-mono flex-1 min-w-[180px]"
               value={handoffTokenInput}
               onChange={(e) => setHandoffTokenInput(e.target.value)}
             />
-            <button type="submit" className="btn btn-raised">
-              Open Pack
-            </button>
+            <Button type="submit" variant="secondary">Open Pack</Button>
           </form>
-        </section>
+        </SurfaceCard>
       </div>
 
-      <section style={appUi.card}>
-        <h2 style={{ fontSize: 'var(--text-lg)' }}>Quick-Launch Studio Actions</h2>
-        <div style={appUi.row}>
-          <Link to="/app/studio" className="btn btn-ink">
-            Write &amp; Sync Script
-          </Link>
-          <Link to="/app/org" className="btn btn-raised">
-            Enterprise SSO, SCIM &amp; Brand Kits
-          </Link>
-          <Link to="/app/security" hash="device-auth" className="btn btn-raised">
-            Approve Mac / iOS Device Code
-          </Link>
-          <Link to="/app/security" className="btn btn-raised">
-            Enterprise NDA Local-Only Policy
-          </Link>
-          <Link to="/app/billing" className="btn btn-muted">
-            1-Click Cancel &amp; 14-Day Refund
-          </Link>
-        </div>
-      </section>
+      <SectionBlock
+        title="Quick-Launch Studio Actions"
+        description="Jump directly to workspace configuration, device pairing, and subscription controls."
+      >
+        <SettingsGroup>
+          <SectionRow
+            layout="inline"
+            label="Enterprise SSO, SCIM & Brand Kits"
+            description="Configure SAML 2.0 / OIDC identity providers, teams, scoped API keys, and channel pronunciations."
+          >
+            <Button variant="secondary" size="sm" asChild>
+              <Link to="/app/org">Open Organization</Link>
+            </Button>
+          </SectionRow>
+          <SectionRow
+            layout="inline"
+            label="Approve Mac / iOS Device Code"
+            description="Authorize a 6-character RFC 8628 sign-in code displayed on Dante macOS or iOS Studio Remote."
+          >
+            <Button variant="secondary" size="sm" asChild>
+              <Link to="/app/security" hash="device-auth">Approve Device Code</Link>
+            </Button>
+          </SectionRow>
+          <SectionRow
+            layout="inline"
+            label="Enterprise NDA Local-Only Policy"
+            description="Enforce strictly local media storage and hosted AI guardrails across every studio seat."
+          >
+            <Button variant="secondary" size="sm" asChild>
+              <Link to="/app/security">Review NDA Shield</Link>
+            </Button>
+          </SectionRow>
+          <SectionRow
+            layout="inline"
+            label="Trust Billing & Self-Serve Controls"
+            description="Inspect real-time AI quotas, cancel in 1 click, or trigger an instant 14-day renewal refund."
+          >
+            <Button variant="secondary" size="sm" asChild>
+              <Link to="/app/billing">1-Click Cancel &amp; 14-Day Refund</Link>
+            </Button>
+          </SectionRow>
+        </SettingsGroup>
+      </SectionBlock>
     </div>
   )
 }

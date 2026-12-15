@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react'
 import { Link } from '@tanstack/react-router'
+import { useEffect, useState } from 'react'
+import { Button } from '@/components/ui/button'
 import { HEADER_LINKS } from '../../data/navigation'
 import { SITE } from '../../data/site'
 import { DanteMark } from '../icons/Icons'
 import { useDownloadModal } from './DownloadContext'
-import { ThemeToggle } from './ThemeToggle'
 
 export function SiteHeader() {
   const [scrolled, setScrolled] = useState(false)
@@ -51,24 +51,28 @@ export function SiteHeader() {
               {item.label}
             </Link>
           ))}
-          <ThemeToggle className="mobile-only" />
         </nav>
 
         <div className="top-cta">
-          <ThemeToggle className="desktop-only" />
-          <Link className="btn btn-raised" to="/docs" onClick={() => setMenuOpen(false)}>
-            Docs
-          </Link>
-          <button
-            type="button"
-            className="btn btn-ink"
+          <Button variant="ghost" size="sm" asChild>
+            <Link to="/app" onClick={() => setMenuOpen(false)}>
+              Sign in
+            </Link>
+          </Button>
+          <Button variant="secondary" size="sm" className="hidden sm:inline-flex" asChild>
+            <Link to="/app" search={{ mode: 'signup' }} onClick={() => setMenuOpen(false)}>
+              Sign up
+            </Link>
+          </Button>
+          <Button
+            size="sm"
             onClick={() => {
               setMenuOpen(false)
               openDownload()
             }}
           >
             Download
-          </button>
+          </Button>
           <button
             type="button"
             className="menu-btn"
