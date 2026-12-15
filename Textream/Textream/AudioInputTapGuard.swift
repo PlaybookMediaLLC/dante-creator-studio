@@ -2,20 +2,19 @@
 //  AudioInputTapGuard.swift
 //  Textream
 //
-//  Safe `AVAudioNode.installTap` wrapper that pairs canonical hardware/output
-//  format validation with an Objective-C `@try/@catch` boundary so transient
+//  Safe `AVAudioNode.installTap` wrapper that routes directly into
+//  `DanteObjCExceptionCatcher.installTap(on:bus:bufferSize:format:block:)`
+//  with zero Swift stack frames inside Objective-C `@try/@catch`, so transient
 //  CoreAudio / Bluetooth HFP `AVFAudio` `NSException`s (such as
 //  `"Input HW format is invalid"`) convert into recoverable Swift errors
-//  instead of crashing the app.
+//  without crashing or leaking tap captures.
 //
 
 import AVFoundation
 import Foundation
 
 enum AudioInputTapGuard {
-    /// Installs an audio tap on `node` while catching any Objective-C `NSException`
-    /// thrown by `AVFAudio` (for example, a TOCTOU CoreAudio route transition
-    /// between format inspection and `installTap`).
+    /// Installs an audio tap on `node` directly inside Objective-C `@try/@catch`.
     nonisolated static func installTapSafely(
         on node: AVAudioNode,
         bus: AVAudioNodeBus = 0,
@@ -23,13 +22,12 @@ enum AudioInputTapGuard {
         format: AVAudioFormat?,
         block: @escaping AVAudioNodeTapBlock
     ) throws {
-        try DanteObjCExceptionCatcher.execute {
-            node.installTap(
-                onBus: bus,
-                bufferSize: bufferSize,
-                format: format,
-                block: block
-            )
-        }
+        try DanteObjCExceptionCatcher.installTap(
+            on: node,
+            bus: bus,
+            bufferSize: bufferSize,
+            format: format,
+            block: block
+        )
     }
 }

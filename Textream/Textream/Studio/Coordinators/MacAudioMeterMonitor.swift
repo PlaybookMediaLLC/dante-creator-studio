@@ -121,6 +121,11 @@ final class MacAudioMeterMonitor {
 
         sessionGeneration &+= 1
         let expectedGeneration = sessionGeneration
+        startEngineAttempt(expectedGeneration: expectedGeneration, remainingRetries: 3)
+    }
+
+    private func startEngineAttempt(expectedGeneration: UInt64, remainingRetries: Int) {
+        guard sessionGeneration == expectedGeneration else { return }
         suppressConfigChange = false
 
         let engine = AVAudioEngine()
@@ -148,7 +153,14 @@ final class MacAudioMeterMonitor {
 
         let inputNode = engine.inputNode
         guard let format = AudioInputFormatValidation.validateCaptureSource(node: inputNode, bus: 0) else {
-            statusMessage = "No active microphone input detected."
+            if remainingRetries > 0 {
+                statusMessage = "Connecting to microphone…"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    self?.startEngineAttempt(expectedGeneration: expectedGeneration, remainingRetries: remainingRetries - 1)
+                }
+            } else {
+                statusMessage = "No active microphone input detected."
+            }
             return
         }
 
@@ -167,8 +179,15 @@ final class MacAudioMeterMonitor {
             try AudioInputTapGuard.installTapSafely(on: inputNode, bus: 0, bufferSize: 1024, format: format, block: tapBlock)
         } catch {
             inputNode.removeTap(onBus: 0)
-            self.statusMessage = "Couldn't start microphone test: \(error.localizedDescription)"
-            self.isRunning = false
+            if remainingRetries > 0 {
+                statusMessage = "Connecting to microphone…"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    self?.startEngineAttempt(expectedGeneration: expectedGeneration, remainingRetries: remainingRetries - 1)
+                }
+            } else {
+                self.statusMessage = "Microphone is switching or unavailable. Check your mic selection and try again."
+                self.isRunning = false
+            }
             return
         }
 

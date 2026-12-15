@@ -6,7 +6,13 @@
 //  Prevents `AVAudioIONodeImpl::SetOutputFormat` from raising an Objective-C
 //  `NSException` (`"Input HW format is invalid"`) when Bluetooth HFP headsets
 //  (e.g., AirPods switching from A2DP to SCO) or CoreAudio HAL transitions leave
-//  `inputFormat(forBus: 0)` invalid or mismatched with `outputFormat(forBus: 0)`.
+//  `inputFormat(forBus: 0)` or `outputFormat(forBus: 0)` with invalid zero/NaN
+//  sample rate, zero channels, or `.otherFormat`.
+//
+//  Note: Legitimate sample-rate-converting devices (macOS non-default USB mics,
+//  Aggregate Devices, Voice Isolation, and iOS RemoteIO/VPIO/Bluetooth HFP with
+//  `format: nil`) can report differing non-zero input vs output sample rates;
+//  transient mismatches during route switches are handled by the ObjC tap guard.
 //
 
 import AVFoundation
@@ -24,18 +30,11 @@ enum AudioInputFormatValidation {
 
     /// Validates both the hardware input bus format (`inputFormat(forBus: 0)`) and
     /// the node output bus format (`outputFormat(forBus: 0)`) of an `AVAudioInputNode`.
-    /// During Bluetooth HFP wake-up or device changes, `outputFormat` can report a
-    /// stale non-zero rate while `inputFormat` is `0 Hz / 0 ch` or has already
-    /// switched to a different sample rate (e.g., 24 kHz vs 48 kHz).
     nonisolated static func areInputNodeFormatsValid(
         inputHardwareFormat: AVAudioFormat,
         outputBusFormat: AVAudioFormat
     ) -> Bool {
-        guard isUsableFormat(inputHardwareFormat),
-              isUsableFormat(outputBusFormat) else {
-            return false
-        }
-        return abs(inputHardwareFormat.sampleRate - outputBusFormat.sampleRate) <= 1.0
+        isUsableFormat(inputHardwareFormat) && isUsableFormat(outputBusFormat)
     }
 
     /// Validates any `AVAudioNode` used as a capture source (`AVAudioInputNode` in

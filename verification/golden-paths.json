@@ -50,6 +50,8 @@
         "Textream/Textream/AudioInputTapGuard.swift",
         "Textream/Textream/DanteObjCExceptionCatcher.h",
         "Textream/Textream/DanteObjCExceptionCatcher.m",
+        "Textream/TextreamiOS/DanteObjCExceptionCatcher.h",
+        "Textream/TextreamiOS/DanteObjCExceptionCatcher.m",
         "Textream/Textream/SpeechRecognizer.swift",
         "Textream/Textream/LocalSpeechEngine.swift",
         "Textream/Textream/NotchOverlayController.swift",

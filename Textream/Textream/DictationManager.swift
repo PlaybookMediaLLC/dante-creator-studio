@@ -6,10 +6,16 @@
 //
 
 import Foundation
+import OSLog
 import Speech
 import AVFoundation
 import AppKit
 import DanteSynthesisKit
+
+private let dictationCaptureLogger = Logger(
+    subsystem: Bundle.main.bundleIdentifier ?? DanteAppLinks.bundleIdentifier,
+    category: "DictationManager"
+)
 
 enum DictationOfflineSpeechStatus: Equatable {
     case localModelReady(filename: String, displayName: String)
@@ -121,6 +127,7 @@ class DictationManager {
     @ObservationIgnored nonisolated(unsafe) private var audioEngine: AVAudioEngine?
     @ObservationIgnored nonisolated(unsafe) private var configurationChangeObserver: Any?
     private var suppressConfigChange: Bool = false
+    private var configChangeSuppressionGeneration: UInt64 = 0
     @ObservationIgnored nonisolated(unsafe) private var pendingRestart: DispatchWorkItem?
     @ObservationIgnored nonisolated private let requestLock = NSLock()
     private var shouldRecord: Bool = false
@@ -468,6 +475,8 @@ class DictationManager {
     }
 
     private func stopAudioCapture() {
+        configChangeSuppressionGeneration &+= 1
+        suppressConfigChange = false
         pendingRestart?.cancel()
         pendingRestart = nil
         rolloverBackstopTimer?.invalidate()
@@ -537,9 +546,12 @@ class DictationManager {
                 AudioUnitUninitialize(audioUnit)
                 AudioUnitInitialize(audioUnit)
             }
+            configChangeSuppressionGeneration &+= 1
+            let expectedSuppressionGeneration = configChangeSuppressionGeneration
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
                 guard let self,
-                      self.sessionGeneration == expectedSessionGeneration else { return }
+                      self.sessionGeneration == expectedSessionGeneration,
+                      self.configChangeSuppressionGeneration == expectedSuppressionGeneration else { return }
                 self.suppressConfigChange = false
             }
         }
@@ -589,7 +601,7 @@ class DictationManager {
 
         let inputNode = captureEngine.inputNode
         guard let recordingFormat = AudioInputFormatValidation.validateCaptureSource(node: inputNode, bus: 0) else {
-            stopAudioCapture()
+            cleanup()
             if retryCount < maxRetries {
                 retryCount += 1
                 scheduleRestart(after: 0.5)
@@ -683,12 +695,13 @@ class DictationManager {
                 }
             }
         } catch {
-            stopAudioCapture()
+            dictationCaptureLogger.error("AVAudioNode.installTap failed: \(error.localizedDescription, privacy: .public)")
+            cleanup()
             if retryCount < maxRetries {
                 retryCount += 1
                 scheduleRestart(after: 0.5)
             } else {
-                fail("Audio input is unavailable: \(error.localizedDescription)")
+                fail("Audio input is switching or unavailable. Check your microphone selection and try again.")
             }
             return
         }
@@ -718,6 +731,8 @@ class DictationManager {
             isStarting = false
             isRecording = true
         } catch {
+            dictationCaptureLogger.error("AVAudioEngine.start failed: \(error.localizedDescription, privacy: .public)")
+            cleanup()
             if retryCount < maxRetries {
                 retryCount += 1
                 scheduleRestart(after: 0.5)

@@ -8,9 +8,15 @@
 import AppKit
 import DanteSynthesisKit
 import Foundation
+import OSLog
 import Speech
 import AVFoundation
 import CoreAudio
+
+private let speechCaptureLogger = Logger(
+    subsystem: Bundle.main.bundleIdentifier ?? DanteAppLinks.bundleIdentifier,
+    category: "SpeechRecognizer"
+)
 
 private let waveformUpdatesPerSecond = 20.0
 private let speechCaptureBuffersPerSecond = 40.0
@@ -155,6 +161,7 @@ class SpeechRecognizer {
     private var pendingRestart: DispatchWorkItem?
     private var sessionGeneration: Int = 0
     private var recognitionGeneration: Int = 0
+    private var configChangeSuppressionGeneration: UInt64 = 0
     private var shouldListen: Bool = false
     private var suppressConfigChange: Bool = false
     private var requestLock = NSLock()
@@ -664,6 +671,8 @@ class SpeechRecognizer {
 
     private func cleanupRecognitionTask() {
         recognitionGeneration &+= 1
+        configChangeSuppressionGeneration &+= 1
+        suppressConfigChange = false
         // Cancel any pending restart to prevent overlapping beginRecognition calls
         pendingRestart?.cancel()
         pendingRestart = nil
@@ -724,7 +733,11 @@ class SpeechRecognizer {
     /// Any previously scheduled restart is cancelled before the new one is queued.
     private func scheduleBeginRecognition(after delay: TimeInterval) {
         pendingRestart?.cancel()
-        guard shouldListen, !sourceText.isEmpty else { return }
+        guard shouldListen, !sourceText.isEmpty else {
+            isListening = false
+            isStarting = false
+            return
+        }
         isListening = false
         isStarting = true
         let expectedSessionGeneration = sessionGeneration
@@ -808,11 +821,14 @@ class SpeechRecognizer {
                 AudioUnitUninitialize(audioUnit)
                 AudioUnitInitialize(audioUnit)
             }
-            // Allow config changes again after a settle period
+            // Allow config changes again after a settle period (gated per attempt so retries never clear a newer attempt's suppression).
+            configChangeSuppressionGeneration &+= 1
+            let expectedSuppressionGeneration = configChangeSuppressionGeneration
             let expectedSessionGeneration = sessionGeneration
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
                 guard let self,
-                      self.sessionGeneration == expectedSessionGeneration else { return }
+                      self.sessionGeneration == expectedSessionGeneration,
+                      self.configChangeSuppressionGeneration == expectedSuppressionGeneration else { return }
                 self.suppressConfigChange = false
             }
         }
@@ -843,6 +859,7 @@ class SpeechRecognizer {
                 // churns briefly after a task cancellation or device change).
                 // Giving up here leaves the engine stopped and the app deaf —
                 // retry like the invalid-format guard below does.
+                cleanupRecognition()
                 if retryCount < maxRetries {
                     retryCount += 1
                     scheduleBeginRecognition(after: 0.5)
@@ -959,12 +976,13 @@ class SpeechRecognizer {
                 }
             }
         } catch {
+            speechCaptureLogger.error("AVAudioNode.installTap failed: \(error.localizedDescription, privacy: .public)")
             cleanupRecognition()
             if retryCount < maxRetries {
                 retryCount += 1
                 scheduleBeginRecognition(after: 0.5)
             } else {
-                failListening("Audio input is unavailable: \(error.localizedDescription)")
+                failListening("Audio input is switching or unavailable. Check your microphone selection and try again.")
             }
             return
         }
@@ -1049,7 +1067,9 @@ class SpeechRecognizer {
                 startPreemptiveTimer()
             }
         } catch {
-            // Transient failure after a device switch — retry with longer delay
+            // Transient failure after a device switch — tear down partial engine/task before retrying
+            speechCaptureLogger.error("AVAudioEngine.start failed: \(error.localizedDescription, privacy: .public)")
+            cleanupRecognition()
             if retryCount < maxRetries {
                 retryCount += 1
                 scheduleBeginRecognition(after: 0.5)

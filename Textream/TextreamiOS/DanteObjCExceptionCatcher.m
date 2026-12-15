@@ -7,10 +7,25 @@
 
 @implementation DanteObjCExceptionCatcher
 
-+ (BOOL)execute:(NS_NOESCAPE void (^)(void))block
-          error:(NSError * _Nullable * _Nullable)error {
++ (BOOL)installTapOnNode:(AVAudioNode *)node
+                     bus:(NSInteger)bus
+              bufferSize:(AVAudioFrameCount)bufferSize
+                  format:(nullable AVAudioFormat *)format
+                   block:(AVAudioNodeTapBlock)block
+                   error:(NSError * _Nullable * _Nullable)error {
+    if (bus < 0) {
+        if (error != NULL) {
+            *error = [NSError errorWithDomain:@"com.dante.objc-exception"
+                                         code:2
+                                     userInfo:@{NSLocalizedDescriptionKey: @"Invalid negative audio bus index."}];
+        }
+        return NO;
+    }
     @try {
-        block();
+        [node installTapOnBus:(AVAudioNodeBus)bus
+                   bufferSize:bufferSize
+                       format:format
+                        block:block];
         return YES;
     } @catch (NSException *exception) {
         if (error != NULL) {

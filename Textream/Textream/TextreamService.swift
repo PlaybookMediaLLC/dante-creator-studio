@@ -514,6 +514,24 @@ class TextreamService: NSObject, ObservableObject {
                 }
                 if NSApp.activationPolicy() == .regular {
                     self.launchedExternally = false
+                } else {
+                    #if !BENCHMARK
+                    if let appDelegate = AppDelegate.shared,
+                       appDelegate.allowsHeadlessAccessoryTermination {
+                        DispatchQueue.main.async {
+                            let hasVisibleMainWindow = appDelegate.resolveMainStudioWindow()?.isVisible
+                                ?? NSApp.windows.contains { AppWindowLifecyclePolicy.isMainStudioWindowCandidate($0) && $0.isVisible }
+                            if !self.isPrompterActive,
+                               AppWindowLifecyclePolicy.shouldTerminateAfterPrompterComplete(
+                                   activationPolicy: NSApp.activationPolicy(),
+                                   launchedExternally: self.launchedExternally,
+                                   hasVisibleMainWindow: hasVisibleMainWindow
+                               ) {
+                                NSApp.terminate(nil)
+                            }
+                        }
+                    }
+                    #endif
                 }
             },
             timelineStageIndex: isAdHocOrExternal ? 0 : timelineStageIndex,
@@ -954,7 +972,12 @@ class TextreamService: NSObject, ObservableObject {
     }
 
     func hideMainWindow() {
+        if let appDelegate = AppDelegate.shared {
+            appDelegate.hideMainStudioWindow()
+            return
+        }
         DispatchQueue.main.async {
+            guard self.isPrompterActive || self.launchedExternally else { return }
             for window in NSApp.windows where AppWindowLifecyclePolicy.isMainStudioWindowCandidate(window) {
                 window.makeFirstResponder(nil)
                 window.orderOut(nil)
@@ -2145,7 +2168,9 @@ class TextreamService: NSObject, ObservableObject {
             }
 
             NSApp.activate(ignoringOtherApps: true)
-            if let hostWindow = NSApp.windows.first(where: { !($0 is NSPanel) && $0.isVisible }) {
+            let resolvedHost = AppDelegate.shared?.resolveMainStudioWindow()
+                ?? NSApp.windows.first(where: { AppWindowLifecyclePolicy.isMainStudioWindowCandidate($0) })
+            if let hostWindow = resolvedHost, hostWindow.isVisible, hostWindow.attachedSheet == nil {
                 panel.beginSheetModal(for: hostWindow, completionHandler: handleSaveResponse)
             } else {
                 panel.begin(completionHandler: handleSaveResponse)
