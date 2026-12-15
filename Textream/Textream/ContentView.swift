@@ -2085,22 +2085,14 @@ struct ContentView: View {
                     && hasAnyContent
             }
             service.onOverlayDismissed = {
-                TextreamService.shared.readPages.removeAll()
-                restoreSessionScreenShareOverrideIfNeeded()
-                guard !TextreamService.shared.launchedExternally else { return }
-                NSApp.activate(ignoringOtherApps: true)
-                NSApp.windows.first(where: { !($0 is NSPanel) && $0.sheetParent == nil })?.makeKeyAndOrderFront(nil)
+                restoreStudioWindowAfterOverlayDismissal()
             }
         }
         if StudioFeatureFlags.shouldForceClassicModeOnLaunch {
             settings.listeningMode = .classic
         }
         if TextreamService.shared.launchedExternally {
-            DispatchQueue.main.async {
-                for window in NSApp.windows where !(window is NSPanel) {
-                    window.orderOut(nil)
-                }
-            }
+            TextreamService.shared.hideMainWindow()
         } else {
             editorFocusRequestID = UUID()
             #if !BENCHMARK
@@ -7243,11 +7235,7 @@ struct ContentView: View {
         let allowScreenShareForThisTake = showOnScreenShareThisTakeOnly && settings.hideFromScreenShare
         showOnScreenShareThisTakeOnly = false
         service.onOverlayDismissed = {
-            TextreamService.shared.readPages.removeAll()
-            restoreSessionScreenShareOverrideIfNeeded()
-            guard !TextreamService.shared.launchedExternally else { return }
-            NSApp.activate(ignoringOtherApps: true)
-            NSApp.windows.first(where: { !($0 is NSPanel) && $0.sheetParent == nil })?.makeKeyAndOrderFront(nil)
+            restoreStudioWindowAfterOverlayDismissal()
         }
         service.readPages.removeAll()
         let currentText = service.currentPageText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -7257,6 +7245,18 @@ struct ContentView: View {
             }
         }
         service.startCurrentPageWithOBSSyncIfNeeded(allowScreenShareOverride: allowScreenShareForThisTake)
+    }
+
+    private func restoreStudioWindowAfterOverlayDismissal() {
+        TextreamService.shared.readPages.removeAll()
+        restoreSessionScreenShareOverrideIfNeeded()
+        guard !TextreamService.shared.launchedExternally else { return }
+        if let appDelegate = AppDelegate.shared {
+            appDelegate.showMainStudioWindow(dismissSettings: false, allowBackgroundUpdateCheck: false)
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.windows.first(where: { AppWindowLifecyclePolicy.isMainStudioWindowCandidate($0) })?.makeKeyAndOrderFront(nil)
+        }
     }
 
     // MARK: - Folders & Drag-and-Drop Helpers

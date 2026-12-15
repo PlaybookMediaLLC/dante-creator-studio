@@ -85,6 +85,30 @@
       "invariants": ["INV-15", "INV-16"],
       "regression_test_file": "benchmarks/desktop/download_test.go",
       "regression_test_symbol": "TestCompareFailsOnDroppedOrWeakenedGatedMetric"
+    },
+    {
+      "id": "INC-008",
+      "date": "2026-12-14",
+      "severity": "critical",
+      "title": "Clicking Start Prompter or hiding the main macOS Studio window immediately terminated Dante",
+      "root_cause": "Switching TextreamApp from WindowGroup to single-window Window(\"Dante for Creators\", id: \"main\") without implementing NSApplicationDelegate.applicationShouldTerminateAfterLastWindowClosed(_:) caused SwiftUI's single-Window scene default (true) to trigger AppKit's _scheduleCheckForTerminateAfterLastWindowClosed timer whenever TextreamService.hideMainWindow() or windowShouldClose(_:) ordered out the sole non-panel NSWindow while PrompterPanel (an NSPanel) was active.",
+      "systemic_fix": "Implemented AppDelegate.applicationShouldTerminateAfterLastWindowClosed(_:) returning false via canonical AppWindowLifecyclePolicy, added authoritative StudioMainWindowBinder + visibility-invariant isMainStudioWindowCandidate (surviving orderOut(nil) while excluding NSPanel/sheets/TUINSWindow), unified all NSApp.windows callers and hide/show generation guards, added clean .accessory cold-URL post-dismiss termination, and added real-NSWindow regression tests in AppWindowLifecycleTests.",
+      "golden_paths": ["GP-01", "GP-05"],
+      "invariants": ["INV-14"],
+      "regression_test_file": "Textream/TextreamTests/AppWindowLifecycleTests.swift",
+      "regression_test_symbol": "testAppDelegatePreventsTerminationAfterLastWindowClosedWhenMainWindowHidesForPrompter"
+    },
+    {
+      "id": "INC-009",
+      "date": "2026-12-14",
+      "severity": "critical",
+      "title": "AVAudioNode.installTap raised uncaught Objective-C NSException ('Input HW format is invalid') on Start Prompter during Bluetooth HFP / HAL transitions",
+      "root_cause": "SpeechRecognizer, DictationManager, MacAudioMeterMonitor, and IOSRambleCaptureController only validated inputNode.outputFormat(forBus: 0) without checking inputNode.inputFormat(forBus: 0) or guarding AVAudioNode.installTap against Objective-C NSExceptions. When Bluetooth AirPods switched from A2DP (48 kHz) to HFP/SCO (24 kHz) or CoreAudio HAL transitioned, AVAudioIONodeImpl::SetOutputFormat raised an uncatchable Swift NSException crashing the app.",
+      "systemic_fix": "Added canonical AudioInputFormatValidation validating both inputFormat(forBus: 0) and outputFormat(forBus: 0) usability (allowing legitimate SRC devices while rejecting invalid 0 Hz/0 ch/NaN/.otherFormat), routed all four macOS and iOS installTap sites directly through Objective-C DanteObjCExceptionCatcher.installTapOnNode: (zero Swift frames inside @try/@catch, zero ARC leaks), added bounded settle retries + generation-scoped config-change suppression + full cleanup on retry, and added real AVAudioEngine exception & non-leak regression tests.",
+      "golden_paths": ["GP-01", "GP-06"],
+      "invariants": ["INV-10", "INV-14"],
+      "regression_test_file": "Textream/TextreamTests/AudioInputTapGuardTests.swift",
+      "regression_test_symbol": "testInstallTapSafelyCatchesRealAVAudioNodeObjCExceptionWithoutCrashing"
     }
   ]
 }

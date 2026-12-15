@@ -68,31 +68,157 @@ enum AppWindowLifecyclePolicy {
         guard !wasLaunchedExternally else { return false }
         return currentActivationPolicy != .regular
     }
+
+    /// Never let AppKit's automatic last-window-closed timer terminate Dante.
+    /// SwiftUI's single-window `Window` scene defaults to terminating when the
+    /// last non-panel `NSWindow` is ordered out — which includes `hideMainWindow()`
+    /// on Start Prompter (while `PrompterPanel` is an `NSPanel`), D7 hide-on-close,
+    /// and `dante://read` cold launches before `application(_:open:)` fires.
+    /// Explicit quit (`⌘Q`), idle `.accessory` close in `windowShouldClose(_:)`,
+    /// and cold `.accessory` prompter completion call `NSApp.terminate(nil)` directly.
+    static func shouldTerminateAfterLastWindowClosed() -> Bool {
+        false
+    }
+
+    /// Terminates headless `.accessory` sessions spawned strictly for a cold
+    /// `dante://read` (or macOS Service) take once the prompter completes with
+    /// no visible Studio window, while keeping normal `.regular` sessions alive.
+    static func shouldTerminateAfterPrompterComplete(
+        activationPolicy: NSApplication.ActivationPolicy,
+        launchedExternally: Bool,
+        hasVisibleMainWindow: Bool
+    ) -> Bool {
+        activationPolicy != .regular && launchedExternally && !hasVisibleMainWindow
+    }
+
+    /// Identifies the primary Studio window using visibility-invariant AppKit
+    /// traits (surviving `orderOut(nil)`, unlike `NSWindow.canBecomeMain` which
+    /// flips to `false` when hidden) while excluding `NSPanel` overlays, sheets,
+    /// non-normal-level windows, and borderless auxiliary system windows such as
+    /// `TUINSWindow` (`styleMask == .fullSizeContentView`, `.titled == false`).
+    /// Note: SwiftUI single-window `Window` scenes set `isExcludedFromWindowsMenu = true`,
+    /// so `isExcludedFromWindowsMenu` must NOT disqualify a candidate.
+    static func isMainStudioWindowCandidate(
+        isPanel: Bool,
+        hasSheetParent: Bool,
+        isNormalLevel: Bool,
+        isTitled: Bool
+    ) -> Bool {
+        !isPanel && !hasSheetParent && isNormalLevel && isTitled
+    }
+
+    @MainActor
+    static func isMainStudioWindowCandidate(_ window: NSWindow) -> Bool {
+        isMainStudioWindowCandidate(
+            isPanel: window is NSPanel,
+            hasSheetParent: window.sheetParent != nil,
+            isNormalLevel: window.level == .normal,
+            isTitled: window.styleMask.contains(.titled)
+        )
+    }
+}
+
+private struct StudioMainWindowBinder: NSViewRepresentable {
+    let onWindowAttached: (NSWindow) -> Void
+
+    final class TrackingView: NSView {
+        var onWindowAttached: ((NSWindow) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window {
+                onWindowAttached?(window)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> TrackingView {
+        let view = TrackingView()
+        view.onWindowAttached = onWindowAttached
+        return view
+    }
+
+    func updateNSView(_ nsView: TrackingView, context: Context) {
+        nsView.onWindowAttached = onWindowAttached
+        if let window = nsView.window {
+            onWindowAttached(window)
+        }
+    }
 }
 
 class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    /// Live reference to the SwiftUI-owned `AppDelegate` adaptor instance.
+    /// In SwiftUI `App` lifecycle apps, `NSApp.delegate` is `SwiftUI.AppDelegate`
+    /// (a forwarding proxy), so `NSApp.delegate as? AppDelegate` returns `nil`.
+    static weak var shared: AppDelegate?
+
     private let lifecycleLogger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? DanteAppLinks.bundleIdentifier,
         category: "AppLifecycle"
     )
     weak var mainStudioWindow: NSWindow?
+    private var windowVisibilityGeneration: UInt64 = 0
+    private(set) var allowsHeadlessAccessoryTermination = false
     private var accountChangedObserver: NSObjectProtocol?
     private var becomeActiveObserver: NSObjectProtocol?
     private var willUnmountObserver: NSObjectProtocol?
     private var didMountObserver: NSObjectProtocol?
 
+    override init() {
+        super.init()
+        if AppDelegate.shared == nil {
+            AppDelegate.shared = self
+        }
+    }
+
+    func registerMainStudioWindow(_ window: NSWindow) {
+        guard AppWindowLifecyclePolicy.isMainStudioWindowCandidate(window) else { return }
+        if mainStudioWindow === window && window.delegate === self {
+            return
+        }
+        mainStudioWindow = window
+        if window.delegate !== self {
+            window.delegate = self
+        }
+        window.tabbingMode = .disallowed
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        if !window.styleMask.contains(.fullSizeContentView) {
+            window.styleMask.insert(.fullSizeContentView)
+        }
+    }
+
     func resolveMainStudioWindow() -> NSWindow? {
         if let mainStudioWindow {
             return mainStudioWindow
         }
-        let candidate = NSApp.windows.first { window in
-            !(window is NSPanel) && window.sheetParent == nil
+        let candidates = NSApp.windows.filter { AppWindowLifecyclePolicy.isMainStudioWindowCandidate($0) }
+        let candidate = candidates.first { ($0.identifier?.rawValue.hasPrefix("main") ?? false) }
+            ?? candidates.first
+        if let candidate {
+            registerMainStudioWindow(candidate)
         }
-        mainStudioWindow = candidate
         return candidate
     }
 
+    func hideMainStudioWindow(force: Bool = false) {
+        windowVisibilityGeneration &+= 1
+        let expectedGeneration = windowVisibilityGeneration
+        DispatchQueue.main.async { [weak self] in
+            guard let self,
+                  self.windowVisibilityGeneration == expectedGeneration,
+                  force || TextreamService.shared.isPrompterActive || TextreamService.shared.launchedExternally else {
+                return
+            }
+            if let window = self.resolveMainStudioWindow() {
+                window.makeFirstResponder(nil)
+                window.orderOut(nil)
+            }
+        }
+    }
+
     func showMainStudioWindow(dismissSettings: Bool = false, allowBackgroundUpdateCheck: Bool = true) {
+        windowVisibilityGeneration &+= 1
         #if !APP_STORE
         let wasWindowHidden = !(resolveMainStudioWindow()?.isVisible ?? false)
         #endif
@@ -118,6 +244,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        AppDelegate.shared = self
         NSWindow.allowsAutomaticWindowTabbing = false
         let launchedByURL: Bool
         if let event = NSAppleEventManager.shared().currentAppleEvent {
@@ -158,6 +285,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
 
         let isRunningXCTest = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        allowsHeadlessAccessoryTermination = !isRunningXCTest
 
         if !isRunningXCTest {
             #if !APP_STORE
@@ -195,11 +323,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Capture the single studio window, disable tabbing, and keep View/Window menus intact (`#146` D6/D7).
         DispatchQueue.main.async {
             if let window = self.resolveMainStudioWindow() {
-                window.delegate = self
-                window.tabbingMode = .disallowed
-                window.titlebarAppearsTransparent = true
-                window.titleVisibility = .hidden
-                window.styleMask.insert(.fullSizeContentView)
                 benchAttachProbe(to: window.isVisible ? window : nil, label: "main") { 0 }
             }
         }
@@ -324,6 +447,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return false
     }
 
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        AppWindowLifecyclePolicy.shouldTerminateAfterLastWindowClosed()
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if TextreamService.shared.overlayController.isShowing,
            let event = NSAppleEventManager.shared().currentAppleEvent,
@@ -342,6 +469,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
 
         if TextreamService.shared.currentFileURL != nil && TextreamService.shared.hasUnsavedChanges {
+            if TextreamService.shared.overlayController.isShowing {
+                TextreamService.shared.overlayController.dismiss()
+            }
+            if TextreamService.shared.externalDisplayController.isShowing {
+                TextreamService.shared.externalDisplayController.dismiss()
+            }
             showMainStudioWindow(dismissSettings: false, allowBackgroundUpdateCheck: false)
             let canProceed = TextreamService.shared.confirmDiscardIfNeeded(
                 informativeText: "Do you want to save your changes before quitting Dante for Creators?"
@@ -419,6 +552,11 @@ struct TextreamApp: App {
                 EmptyView()
             } else {
                 ContentView()
+                    .background(
+                        StudioMainWindowBinder { window in
+                            appDelegate.registerMainStudioWindow(window)
+                        }
+                    )
                     .preferredColorScheme(settings.appAppearance.colorScheme)
                     .onOpenURL { url in
                         if url.pathExtension.lowercased() == DanteAppLinks.fileExtension {
