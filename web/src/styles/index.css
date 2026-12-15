@@ -3,6 +3,9 @@
 @import "@fontsource-variable/inter/standard.css";
 @import "@fontsource-variable/geist-mono";
 @import "tailwindcss/theme.css" layer(theme);
+@source not "../../..";
+@source "../components";
+@source "../routes";
 @import "./polish.css" layer(base);
 @import "./tokens.css" layer(base);
 @import "./base.css" layer(base);

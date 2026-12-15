@@ -1,6 +1,6 @@
 import { Link } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
-import { Button } from '@/components/ui'
+import { Button } from '@/components/ui/button'
 import { HEADER_LINKS } from '../../data/navigation'
 import { SITE } from '../../data/site'
 import { DanteMark } from '../icons/Icons'

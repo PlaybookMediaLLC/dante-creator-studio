@@ -20,11 +20,6 @@ import {
   Label,
   Skeleton,
   Switch,
-  Table,
-  TableBody,
-  TableHead,
-  TableHeader,
-  TableRow,
   Tabs,
   TabsList,
   TabsTrigger,
@@ -243,29 +238,6 @@ export function EmptyState({ icon, title, description, action }: EmptyStateProps
   )
 }
 
-export interface DataTableProps {
-  headers: string[]
-  className?: string
-  children: ReactNode
-}
-
-export function DataTable({ headers, className, children }: DataTableProps) {
-  return (
-    <Table className={className}>
-      <TableHeader>
-        <TableRow>
-          {headers.map((h) => (
-            <TableHead key={h} scope="col">
-              {h}
-            </TableHead>
-          ))}
-        </TableRow>
-      </TableHeader>
-      <TableBody>{children}</TableBody>
-    </Table>
-  )
-}
-
 export interface TabBarItem {
   id: string
   label: string
@@ -305,39 +277,6 @@ export function TabBar({
         ))}
       </TabsList>
     </Tabs>
-  )
-}
-
-export interface ProgressBarProps {
-  label: ReactNode
-  value: number
-  max: number
-  meta?: ReactNode
-  tone?: 'accent' | 'ink'
-}
-
-export function ProgressBar({ label, value, max, meta }: ProgressBarProps) {
-  const labelId = useId()
-  const pct = Math.max(0, Math.min(100, Math.round((value / (max > 0 ? max : 1)) * 100)))
-  return (
-    <div className="grid gap-1.5">
-      <div className="flex items-center justify-between gap-2">
-        <span id={labelId} className="dapp-row-label">
-          {label}
-        </span>
-        <span className="dapp-muted tabular">{meta ?? `${value} / ${max}`}</span>
-      </div>
-      <div
-        className="h-1.5 w-full overflow-hidden rounded-full bg-secondary"
-        role="progressbar"
-        aria-labelledby={labelId}
-        aria-valuenow={value}
-        aria-valuemin={0}
-        aria-valuemax={max}
-      >
-        <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${pct}%` }} />
-      </div>
-    </div>
   )
 }
 
@@ -593,48 +532,6 @@ export function ConfirmDialog({
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
-  )
-}
-
-export interface SettingsSaveBarProps {
-  dirty: boolean
-  saving?: boolean
-  savedLabel?: string
-  dirtyLabel?: string
-  saveLabel?: string
-  onDiscard: () => void
-  onSave: () => void
-}
-
-export function SettingsSaveBar({
-  dirty,
-  saving = false,
-  savedLabel = 'All changes saved',
-  dirtyLabel = 'You have unsaved changes',
-  saveLabel = 'Save changes',
-  onDiscard,
-  onSave,
-}: SettingsSaveBarProps) {
-  if (!dirty) {
-    return (
-      <div className="inline-flex items-center gap-2 text-sm text-muted-foreground" role="status">
-        <CheckIcon />
-        <span>{savedLabel}</span>
-      </div>
-    )
-  }
-  return (
-    <Alert aria-label="Unsaved changes">
-      <span className="font-medium text-sm">{dirtyLabel}</span>
-      <div className="flex items-center gap-2">
-        <Button variant="secondary" size="sm" disabled={saving} onClick={onDiscard}>
-          Discard
-        </Button>
-        <Button size="sm" disabled={saving} onClick={onSave}>
-          {saving ? 'Saving…' : saveLabel}
-        </Button>
-      </div>
-    </Alert>
   )
 }
 
