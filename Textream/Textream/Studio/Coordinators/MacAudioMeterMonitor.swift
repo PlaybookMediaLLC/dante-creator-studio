@@ -126,6 +126,11 @@ final class MacAudioMeterMonitor {
 
     private func startEngineAttempt(expectedGeneration: UInt64, remainingRetries: Int) {
         guard sessionGeneration == expectedGeneration else { return }
+        guard AudioRoutingCoordinator.shared.isMicCaptureAllowed else {
+            statusMessage = "Mic test paused while speech playback is active."
+            isRunning = false
+            return
+        }
         suppressConfigChange = false
 
         let engine = AVAudioEngine()
@@ -230,7 +235,9 @@ final class MacAudioMeterMonitor {
         suppressConfigChange = false
         isRunning = false
         level = 0
-        if statusMessage == "Listening for 15s…" || statusMessage == "Requesting Microphone permission…" {
+        if statusMessage == "Listening for 15s…"
+            || statusMessage == "Requesting Microphone permission…"
+            || statusMessage == "Connecting to microphone…" {
             statusMessage = nil
         }
     }

@@ -173,6 +173,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func registerMainStudioWindow(_ window: NSWindow) {
         guard AppWindowLifecyclePolicy.isMainStudioWindowCandidate(window) else { return }
+        if mainStudioWindow === window && window.delegate === self {
+            return
+        }
         mainStudioWindow = window
         if window.delegate !== self {
             window.delegate = self
@@ -198,13 +201,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return candidate
     }
 
-    func hideMainStudioWindow() {
+    func hideMainStudioWindow(force: Bool = false) {
         windowVisibilityGeneration &+= 1
         let expectedGeneration = windowVisibilityGeneration
         DispatchQueue.main.async { [weak self] in
             guard let self,
                   self.windowVisibilityGeneration == expectedGeneration,
-                  TextreamService.shared.isPrompterActive || TextreamService.shared.launchedExternally else {
+                  force || TextreamService.shared.isPrompterActive || TextreamService.shared.launchedExternally else {
                 return
             }
             if let window = self.resolveMainStudioWindow() {

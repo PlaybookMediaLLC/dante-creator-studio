@@ -971,13 +971,13 @@ class TextreamService: NSObject, ObservableObject {
         readCurrentPage()
     }
 
-    func hideMainWindow() {
+    func hideMainWindow(force: Bool = false) {
         if let appDelegate = AppDelegate.shared {
-            appDelegate.hideMainStudioWindow()
+            appDelegate.hideMainStudioWindow(force: force)
             return
         }
         DispatchQueue.main.async {
-            guard self.isPrompterActive || self.launchedExternally else { return }
+            guard force || self.isPrompterActive || self.launchedExternally else { return }
             for window in NSApp.windows where AppWindowLifecyclePolicy.isMainStudioWindowCandidate(window) {
                 window.makeFirstResponder(nil)
                 window.orderOut(nil)
