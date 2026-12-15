@@ -323,6 +323,63 @@ struct DantePalette: Sendable {
             ? Color(red: 244.0 / 255.0, green: 63.0 / 255.0, blue: 94.0 / 255.0).opacity(0.20)
             : Color(red: 225.0 / 255.0, green: 29.0 / 255.0, blue: 72.0 / 255.0).opacity(0.13)
     }
+
+    /// Appearance-resolved WCAG AA (>= 5.7:1) stage-cue tokens for `[Pause]`, `[Look at camera]`, etc.
+    struct StageCueColorTokens: Equatable, Sendable {
+        let foreground: DanteRGBAColor
+        let background: DanteRGBAColor
+        let border: DanteRGBAColor
+    }
+
+    static func stageCueTokens(isDark: Bool, increasedContrast: Bool = false) -> StageCueColorTokens {
+        if isDark {
+            let fg = increasedContrast
+                ? DanteRGBAColor(red: 204.0 / 255.0, green: 219.0 / 255.0, blue: 255.0 / 255.0, alpha: 1.0)
+                : DanteRGBAColor(red: 153.0 / 255.0, green: 179.0 / 255.0, blue: 255.0 / 255.0, alpha: 1.0)
+            let bg = DanteRGBAColor(
+                red: 123.0 / 255.0,
+                green: 152.0 / 255.0,
+                blue: 255.0 / 255.0,
+                alpha: increasedContrast ? 0.18 : 0.16
+            )
+            let border = DanteRGBAColor(
+                red: 153.0 / 255.0,
+                green: 179.0 / 255.0,
+                blue: 255.0 / 255.0,
+                alpha: increasedContrast ? 0.55 : 0.26
+            )
+            return StageCueColorTokens(foreground: fg, background: bg, border: border)
+        } else {
+            let fg = increasedContrast
+                ? DanteRGBAColor(red: 24.0 / 255.0, green: 50.0 / 255.0, blue: 166.0 / 255.0, alpha: 1.0)
+                : DanteRGBAColor(red: 45.0 / 255.0, green: 79.0 / 255.0, blue: 214.0 / 255.0, alpha: 1.0)
+            let bg = DanteRGBAColor(
+                red: 59.0 / 255.0,
+                green: 95.0 / 255.0,
+                blue: 239.0 / 255.0,
+                alpha: increasedContrast ? 0.12 : 0.09
+            )
+            let border = DanteRGBAColor(
+                red: 24.0 / 255.0,
+                green: 50.0 / 255.0,
+                blue: 166.0 / 255.0,
+                alpha: increasedContrast ? 0.45 : 0.20
+            )
+            return StageCueColorTokens(foreground: fg, background: bg, border: border)
+        }
+    }
+
+    func stageCueTokens(increasedContrast: Bool = false) -> StageCueColorTokens {
+        Self.stageCueTokens(isDark: isDark, increasedContrast: increasedContrast)
+    }
+
+    var stageCueForeground: Color {
+        stageCueTokens(increasedContrast: false).foreground.swiftUIColor
+    }
+
+    var stageCueBackground: Color {
+        stageCueTokens(increasedContrast: false).background.swiftUIColor
+    }
 }
 
 // MARK: - Folder Color Resolver (Dark & Light Adaptive)

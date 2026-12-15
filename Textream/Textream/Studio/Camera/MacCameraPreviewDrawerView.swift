@@ -11,44 +11,55 @@ import SwiftUI
 
 // MARK: - Shared Camera Picker Menu Content
 
-private struct MacCameraPickerMenuContent: View {
-    @Bindable var coordinator: MacCameraSessionCoordinator
-    @Bindable var settings: NotchSettings
+private func macCameraPickerOptions(
+    coordinator: MacCameraSessionCoordinator,
+    settings: NotchSettings
+) -> [StudioPopoverActionOption] {
+    var options: [StudioPopoverActionOption] = [
+        StudioPopoverActionOption(
+            id: "__auto__",
+            title: "Automatic (System Preferred)",
+            systemImage: "sparkles",
+            isSelected: settings.selectedCameraUID.isEmpty
+        )
+    ]
+    let selectable = coordinator.availableDevices.filter(\.isSelectable)
+    for (idx, device) in selectable.enumerated() {
+        options.append(
+            StudioPopoverActionOption(
+                id: device.uniqueID,
+                title: "\(device.localizedName) (\(device.kind.shortBadge))",
+                systemImage: device.kind.systemImage,
+                isSelected: settings.selectedCameraUID == device.uniqueID,
+                isDividerAbove: idx == 0
+            )
+        )
+    }
+    options.append(
+        StudioPopoverActionOption(
+            id: "__refresh__",
+            title: "Refresh Cameras",
+            systemImage: "arrow.clockwise",
+            isDividerAbove: true
+        )
+    )
+    return options
+}
 
-    var body: some View {
-        Button {
-            settings.selectedCameraUID = ""
-            coordinator.switchCamera(to: "")
-        } label: {
-            if settings.selectedCameraUID.isEmpty {
-                Label("Automatic (System Preferred)", systemImage: "checkmark")
-            } else {
-                Text("Automatic (System Preferred)")
-            }
-        }
-
-        let selectable = coordinator.availableDevices.filter(\.isSelectable)
-        if !selectable.isEmpty {
-            Divider()
-            ForEach(selectable) { device in
-                Button {
-                    settings.selectedCameraUID = device.uniqueID
-                    coordinator.switchCamera(to: device.uniqueID)
-                } label: {
-                    let isSelected = settings.selectedCameraUID == device.uniqueID
-                    Label(
-                        "\(device.localizedName) (\(device.kind.shortBadge))",
-                        systemImage: isSelected ? "checkmark" : device.kind.systemImage
-                    )
-                }
-            }
-        }
-
-        Divider()
-        Button("Refresh Cameras") {
-            _ = coordinator.refreshAvailableDevicesSnapshot()
-            coordinator.retry()
-        }
+private func handleCameraPickerSelection(
+    _ selectedID: String,
+    coordinator: MacCameraSessionCoordinator,
+    settings: NotchSettings
+) {
+    if selectedID == "__auto__" {
+        settings.selectedCameraUID = ""
+        coordinator.switchCamera(to: "")
+    } else if selectedID == "__refresh__" {
+        _ = coordinator.refreshAvailableDevicesSnapshot()
+        coordinator.retry()
+    } else {
+        settings.selectedCameraUID = selectedID
+        coordinator.switchCamera(to: selectedID)
     }
 }
 
@@ -173,26 +184,16 @@ struct MacCameraPreviewDrawerView: View {
 
     private var headerBar: some View {
         HStack(spacing: 6) {
-            Menu {
-                MacCameraPickerMenuContent(coordinator: coordinator, settings: settings)
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: activeCameraIcon)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(palette.accent)
-                    Text(activeCameraLabel)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(palette.textTertiary)
-                }
+            StudioPopoverDropdownPill(
+                title: activeCameraLabel,
+                icon: activeCameraIcon,
+                iconColor: palette.accent,
+                maxLabelWidth: 160,
+                options: macCameraPickerOptions(coordinator: coordinator, settings: settings),
+                palette: palette
+            ) { selectedID in
+                handleCameraPickerSelection(selectedID, coordinator: coordinator, settings: settings)
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize(horizontal: false, vertical: true)
             .accessibilityLabel("Select camera, currently \(activeCameraLabel)")
             .help("Choose built-in camera, USB webcam, or iPhone Continuity Camera")
 
@@ -461,8 +462,9 @@ struct FilmStageFramingPreflightCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
+        SettingsCard(palette: palette, cornerRadius: DanteRadius.mediaSurface, elevated: true) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
                 Image(systemName: isPreviewOpen ? "video.fill" : "video")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(isPreviewOpen ? palette.accent : palette.accentText)
@@ -483,7 +485,14 @@ struct FilmStageFramingPreflightCard: View {
 
                 Spacer(minLength: 8)
 
-                Button(isPreviewOpen ? "Stop Preview" : "Check Framing") {
+                DanteStudioButton(
+                    isPreviewOpen ? "Stop Preview" : "Check Framing",
+                    icon: isPreviewOpen ? "stop.fill" : "video",
+                    style: isPreviewOpen ? .danger : .secondary,
+                    compact: true,
+                    isDisabled: isPrompterActive || (!isPreviewOpen && isFramingDisabled),
+                    palette: palette
+                ) {
                     if isPreviewOpen {
                         coordinator.stop(owner: .filmPreflight, reason: .userToggledOff)
                     } else {
@@ -493,9 +502,6 @@ struct FilmStageFramingPreflightCard: View {
                         )
                     }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(isPrompterActive || (!isPreviewOpen && isFramingDisabled))
                 .accessibilityIdentifier("macFilmCheckFramingButton")
                 .help("Toggle live camera framing preview (⌥⌘K)")
             }
@@ -521,25 +527,23 @@ struct FilmStageFramingPreflightCard: View {
 
                         filmStateOverlay
                     }
-                    .frame(width: 240, height: 135)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .frame(width: 280, height: 158)
+                    .clipShape(RoundedRectangle(cornerRadius: DanteRadius.card, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        RoundedRectangle(cornerRadius: DanteRadius.card, style: .continuous)
                             .strokeBorder(palette.borderStrong, lineWidth: 1)
                     )
 
                     VStack(alignment: .leading, spacing: 8) {
-                        Menu {
-                            MacCameraPickerMenuContent(coordinator: coordinator, settings: settings)
-                        } label: {
-                            Label(
-                                filmCameraLabel,
-                                systemImage: coordinator.state.activeDevice?.kind.systemImage ?? "video"
-                            )
-                            .font(.caption.weight(.medium))
-                            .lineLimit(1)
+                        StudioPopoverDropdownPill(
+                            title: filmCameraLabel,
+                            icon: coordinator.state.activeDevice?.kind.systemImage ?? "video",
+                            maxLabelWidth: 220,
+                            options: macCameraPickerOptions(coordinator: coordinator, settings: settings),
+                            palette: palette
+                        ) { selectedID in
+                            handleCameraPickerSelection(selectedID, coordinator: coordinator, settings: settings)
                         }
-                        .menuStyle(.borderlessButton)
                         .accessibilityLabel("Camera source, currently \(filmCameraLabel)")
 
                         // Two compact rows fit cleanly even at 1040pt window width with Sidebar + Inspector open.
@@ -566,46 +570,48 @@ struct FilmStageFramingPreflightCard: View {
                 }
             }
 
-            Divider()
+            SettingsRowDivider(palette: palette)
 
             HStack(spacing: 10) {
-                Toggle(isOn: $settings.framingPreviewAutoCheckOnPreRoll) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text("Open framing check during pre-roll countdown")
-                        .font(.caption.weight(.medium))
+                        .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(palette.textPrimary)
+                    if settings.framingPreviewAutoCheckOnPreRoll && settings.preRollCountdown.isEnabled {
+                        Text(
+                            settings.framingPreviewAutoHideAfterPreRoll
+                                ? "Auto-releases camera when take starts"
+                                : "Stays docked while reading"
+                        )
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.textSecondary)
+                    }
                 }
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .disabled(isPrompterActive)
-                .accessibilityIdentifier("macFilmPreRollFramingToggle")
 
                 Spacer()
 
                 if settings.framingPreviewAutoCheckOnPreRoll && !settings.preRollCountdown.isEnabled {
-                    Button("Enable 3s Pre-Roll") {
+                    DanteStudioButton(
+                        "Enable 3s Pre-Roll",
+                        style: .secondary,
+                        compact: true,
+                        palette: palette
+                    ) {
                         settings.preRollCountdown = .threeSeconds
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
                     .accessibilityIdentifier("macFilmEnableThreeSecondPreRollButton")
-                } else if settings.framingPreviewAutoCheckOnPreRoll {
-                    Text(
-                        settings.framingPreviewAutoHideAfterPreRoll
-                            ? "Auto-releases camera when take starts"
-                            : "Stays docked while reading"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(palette.textSecondary)
                 }
+
+                Toggle("", isOn: $settings.framingPreviewAutoCheckOnPreRoll)
+                    .labelsHidden()
+                    .toggleStyle(SettingsSwitchToggleStyle(palette: palette))
+                    .disabled(isPrompterActive)
+                    .accessibilityLabel("Open framing check during pre-roll countdown")
+                    .accessibilityIdentifier("macFilmPreRollFramingToggle")
             }
+            }
+            .padding(DanteSpacing.spaceLG)
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-        )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("macFilmFramingPreflightCard")
     }

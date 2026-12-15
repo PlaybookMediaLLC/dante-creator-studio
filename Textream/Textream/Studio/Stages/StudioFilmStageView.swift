@@ -4,11 +4,11 @@
 //
 //  Stage 3 ("▶ Film") of the unified macOS Studio workflow (`#146` Phase 4 / D10, D22, D26,
 //  PERF-1, SEC-6, UX-2, UX-3):
-//  - Clear preflight summary (Script metrics, Voice Follow vs Classic Auto-Scroll, Display mode)
-//  - Default-OFF opt-in "Test Mic" button using `MacAudioMeterMonitor` (zero idle CPU/HFP shift)
-//  - Session-scoped "Show for this take only" screen-share override (`D22` / `UX-3` / `SEC-6`)
-//  - Studio rig cards (Browser Monitor, Director Console, OBS Studio) with unencrypted-LAN disclosure
-//  - Single primary Start / Stop Prompter CTA (`⌘↩`) with disabled-reason explanation
+//  - Uses shared `StudioStageHeader`, `SettingsSection`, `SettingsCard`, `SettingsRow`,
+//    `SettingsSwitchToggleStyle`, `DanteInlineNotice`, and `StudioActionDock`
+//  - Clear preflight summary, opt-in "Test Mic" (`MacAudioMeterMonitor`), session-scoped
+//    screen-share override, Framing Preview card, Studio Rig status, and single primary
+//    Start / Stop Prompter CTA (`⌘↩`)
 //
 
 import AVFoundation
@@ -119,322 +119,338 @@ struct StudioFilmStageView: View {
             && (status == .authorized || status == .notDetermined)
     }
 
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                // Hero Preflight Header & Single Primary CTA
-                HStack(alignment: .center, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Film")
-                            .font(.title2.weight(.bold))
-                            .foregroundStyle(palette.textPrimary)
-                        Text("\(scriptTitle) · \(metrics.summaryLabel) · \(pageCount) \(pageCount == 1 ? "page" : "pages")")
-                            .font(.callout)
-                            .foregroundStyle(palette.textSecondary)
-                            .lineLimit(2)
-                    }
-                    Spacer()
+    private var micReadinessLabel: String {
+        if settings.listeningMode == .classic {
+            return "Classic Auto-Scroll"
+        }
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:    return "Microphone Ready"
+        case .notDetermined: return "Microphone Pending"
+        default:             return "Microphone Blocked"
+        }
+    }
 
-                    Button {
-                        audioMeter.stop()
-                        onStartOrStopPrompter()
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: isPrompterActive ? "stop.fill" : "play.fill")
-                                .font(.system(size: 13, weight: .bold))
-                            Text(
-                                isPrompterActive
-                                    ? "Stop Prompter"
-                                    : (isOBSTwoWayArmed ? "Start Prompter + OBS" : "Start Prompter")
-                            )
-                            .font(.callout.weight(.semibold))
-                            if !isPrompterActive {
-                                Text("⌘↩")
-                                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                    .opacity(0.85)
+    private var micReadinessColor: Color {
+        if settings.listeningMode == .classic {
+            return palette.accent
+        }
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:    return palette.statusSuccess
+        case .notDetermined: return palette.statusWarningText
+        default:             return palette.statusDanger
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView(.vertical, showsIndicators: true) {
+                HStack {
+                    Spacer(minLength: 0)
+                    VStack(alignment: .leading, spacing: DanteSpacing.spaceXL) {
+                        StudioStageHeader(
+                            title: "Film",
+                            subtitle: "\(scriptTitle) · \(metrics.summaryLabel) · \(pageCount) \(pageCount == 1 ? "page" : "pages")",
+                            palette: palette
+                        ) {
+                            HStack(spacing: DanteSpacing.spaceSM) {
+                                if isPrompterActive {
+                                    SettingsStatusPill(
+                                        label: "Prompter Live",
+                                        color: palette.statusDanger,
+                                        palette: palette
+                                    )
+                                }
+                                SettingsStatusPill(
+                                    label: micReadinessLabel,
+                                    color: micReadinessColor,
+                                    palette: palette
+                                )
                             }
                         }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                        .background(
-                            isPrompterActive ? palette.recordActionFill : palette.accent,
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+
+                        if !hasPlayableContent && !isPrompterActive {
+                            DanteInlineNotice(
+                                icon: "info.circle.fill",
+                                message: "Your script is empty. Add or import script text in Write before starting the teleprompter.",
+                                tone: .warning,
+                                palette: palette
+                            ) {
+                                DanteStudioButton(
+                                    "Go to Write",
+                                    style: .secondary,
+                                    compact: true,
+                                    palette: palette,
+                                    action: onBackToWrite
+                                )
+                            }
+                        }
+
+                        if let packagingSnapshot, packagingSnapshot.hasContent {
+                            PackagingReferenceBanner(
+                                snapshot: packagingSnapshot,
+                                style: .preShootCard,
+                                thumbnailStore: thumbnailStore,
+                                hydrationRevision: thumbnailHydrationRevision,
+                                palette: palette,
+                                compact: false,
+                                onRequestHydrateThumbnail: onRequestHydrateThumbnail,
+                                onAction: (isPrompterActive || isRecordingDictation) ? nil : onEditPackaging,
+                                actionLabel: "Edit"
+                            )
+                            .accessibilityIdentifier("macFilmPackagingBanner")
+                        }
+
+                        // Opt-In Framing Preview Card (`#56`, collapsed by default; zero idle camera/CPU)
+                        FilmStageFramingPreflightCard(
+                            settings: settings,
+                            coordinator: cameraCoordinator,
+                            isPrompterActive: isPrompterActive,
+                            isFramingDisabled: isRecordingDictation || settings.directorModeEnabled,
+                            palette: palette
                         )
+
+                        // Preflight Configuration Section (mirrors Settings cards 1:1)
+                        SettingsSection(
+                            title: "Prompter & Audio Preflight",
+                            subtitle: "Verify scrolling mode, microphone input, and screen-share privacy before starting.",
+                            palette: palette
+                        ) {
+                            // Scrolling mode row
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(alignment: .center, spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 2.5) {
+                                        Text("Scrolling Mode")
+                                            .font(.system(size: 13.5, weight: .medium))
+                                            .foregroundStyle(palette.textPrimary)
+                                        Text(listeningModeExplanation)
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(palette.textSecondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                                    ViewThatFits(in: .horizontal) {
+                                        SettingsSegmentedPill(
+                                            options: [ListeningMode.wordTracking, .silencePaused, .classic],
+                                            selection: $settings.listeningMode,
+                                            palette: palette,
+                                            labelForOption: { mode in
+                                                switch mode {
+                                                case .wordTracking: return "Smart Follow"
+                                                case .silencePaused: return "Voice-Activated"
+                                                case .classic: return "Classic Auto-Scroll"
+                                                }
+                                            },
+                                            accessibilityLabelForOption: \.label
+                                        )
+                                        SettingsSegmentedPill(
+                                            options: [ListeningMode.wordTracking, .silencePaused, .classic],
+                                            selection: $settings.listeningMode,
+                                            palette: palette,
+                                            labelForOption: { mode in
+                                                switch mode {
+                                                case .wordTracking: return "Smart Follow"
+                                                case .silencePaused: return "Voice"
+                                                case .classic: return "Auto-Scroll"
+                                                }
+                                            },
+                                            accessibilityLabelForOption: \.label
+                                        )
+                                    }
+                                    .disabled(isPrompterActive)
+                                }
+
+                                FilmStageMicTestRow(
+                                    audioMeter: audioMeter,
+                                    listeningMode: settings.listeningMode,
+                                    canTestMic: canTestMic,
+                                    palette: palette,
+                                    onOpenVoiceSettings: {
+                                        audioMeter.stop()
+                                        onOpenSettingsTab(.guidance)
+                                    }
+                                )
+                            }
+                            .padding(.horizontal, DanteSpacing.spaceLG)
+                            .padding(.vertical, 13)
+
+                            SettingsRowDivider(palette: palette)
+
+                            // Display mode row
+                            SettingsRow(
+                                title: "Teleprompter Display",
+                                subtitle: "Choose how the live prompter overlay appears while filming.",
+                                icon: "macwindow",
+                                iconColor: palette.accentText,
+                                palette: palette
+                            ) {
+                                SettingsSegmentedPill(
+                                    options: [OverlayMode.pinned, .floating, .fullscreen],
+                                    selection: $settings.overlayMode,
+                                    palette: palette,
+                                    labelForOption: { mode in
+                                        switch mode {
+                                        case .pinned: return "Notch"
+                                        case .floating: return "Floating"
+                                        case .fullscreen: return "Fullscreen"
+                                        }
+                                    }
+                                )
+                                .disabled(isPrompterActive)
+                            }
+
+                            SettingsRowDivider(palette: palette)
+
+                            // Screen-share privacy row (`D22`, `UX-3`, `SEC-6`)
+                            if settings.hideFromScreenShare {
+                                SettingsRow(
+                                    title: "Show in screen share for this take only",
+                                    subtitle: showOnScreenShareThisTakeOnly
+                                        ? "Overlay will be visible to Zoom/OBS during this take, then automatically revert to hidden."
+                                        : "Hidden from Zoom, OBS, and screen recordings (default).",
+                                    icon: showOnScreenShareThisTakeOnly ? "eye.fill" : "eye.slash",
+                                    iconColor: showOnScreenShareThisTakeOnly ? palette.statusWarningText : palette.textSecondary,
+                                    palette: palette
+                                ) {
+                                    Toggle("", isOn: $showOnScreenShareThisTakeOnly)
+                                        .labelsHidden()
+                                        .toggleStyle(SettingsSwitchToggleStyle(palette: palette))
+                                        .disabled(isPrompterActive)
+                                        .accessibilityLabel("Show in screen share for this take only")
+                                        .accessibilityIdentifier("macFilmScreenShareThisTakeToggle")
+                                }
+                            } else {
+                                SettingsRow(
+                                    title: "Screen-share visibility",
+                                    subtitle: "Always visible in screen sharing (configured in Settings → Prompter).",
+                                    icon: "eye.fill",
+                                    iconColor: palette.statusWarningText,
+                                    palette: palette
+                                ) {
+                                    DanteStudioButton(
+                                        "Prompter Settings…",
+                                        style: .secondary,
+                                        compact: true,
+                                        palette: palette
+                                    ) {
+                                        onOpenSettingsTab(.teleprompter)
+                                    }
+                                }
+                            }
+                        }
+
+                        // Studio Rig & Connections Status (`J7`)
+                        SettingsSection(
+                            title: "Studio Rig & Connections",
+                            palette: palette
+                        ) {
+                            DanteStudioButton(
+                                "Configure…",
+                                style: .ghost,
+                                compact: true,
+                                palette: palette
+                            ) {
+                                onOpenSettingsTab(.browser)
+                            }
+                        } content: {
+                            rigStatusRow(
+                                icon: "globe",
+                                title: "Browser Monitor",
+                                status: settings.browserServerEnabled
+                                    ? "Live · \(browserViewerCount) \(browserViewerCount == 1 ? "viewer" : "viewers")"
+                                    : "Off",
+                                isLive: settings.browserServerEnabled
+                            ) { onOpenSettingsTab(.browser) }
+
+                            SettingsRowDivider(palette: palette)
+
+                            rigStatusRow(
+                                icon: "ipad.and.iphone",
+                                title: "Director Console",
+                                status: settings.directorModeEnabled
+                                    ? "Live · \(directorClientCount) \(directorClientCount == 1 ? "client" : "clients")"
+                                    : "Off",
+                                isLive: settings.directorModeEnabled
+                            ) { onOpenSettingsTab(.director) }
+
+                            SettingsRowDivider(palette: palette)
+
+                            rigStatusRow(
+                                icon: "record.circle",
+                                title: "OBS Studio",
+                                status: isOBSConnected ? "Connected" : (settings.obsWebSocketEnabled ? "Enabled" : "Off"),
+                                isLive: isOBSConnected
+                            ) { onOpenSettingsTab(.obs) }
+                        }
+
+                        if settings.browserServerEnabled || settings.directorModeEnabled {
+                            DanteInlineNotice(
+                                icon: "network.badge.shield.half.filled",
+                                message: "Browser Monitor and Director Console run over unencrypted local Wi-Fi (LAN). Use only on trusted studio networks.",
+                                tone: .warning,
+                                palette: palette
+                            )
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .disabled((!isPrompterActive && !hasPlayableContent) || isRecordingDictation)
-                    .opacity(((!isPrompterActive && !hasPlayableContent) || isRecordingDictation) ? 0.5 : 1)
+                    .frame(maxWidth: DanteLayout.stageContentMaxWidth, alignment: .leading)
+                    .padding(.horizontal, DanteSpacing.space2XL)
+                    .padding(.top, DanteSpacing.space2XL)
+                    .padding(.bottom, DanteSpacing.spaceXL)
+                    Spacer(minLength: 0)
+                }
+            }
+
+            // Aligned Bottom Action Dock with Single Primary CTA (`⌘↩`)
+            HStack {
+                Spacer(minLength: 0)
+                StudioActionDock(palette: palette, maxWidth: DanteLayout.stageContentMaxWidth) {
+                    HStack(spacing: DanteSpacing.spaceSM) {
+                        Image(systemName: settings.overlayMode == .pinned ? "macwindow.on.rectangle" : "macwindow")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
+                        Text("\(settings.overlayMode.label) · \(settings.listeningMode.label)")
+                            .font(DanteTypography.metadata)
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: DanteSpacing.spaceSM)
+
+                    DanteStudioButton(
+                        "Edit Script",
+                        icon: "pencil.line",
+                        style: .secondary,
+                        compact: true,
+                        isDisabled: isPrompterActive,
+                        palette: palette,
+                        action: onBackToWrite
+                    )
+                    .help("Return to Write stage (⌘1)")
+
+                    DanteStudioButton(
+                        isPrompterActive
+                            ? "Stop Prompter"
+                            : (isOBSTwoWayArmed ? "Start Prompter + OBS" : "Start Prompter"),
+                        icon: isPrompterActive ? "stop.fill" : "play.fill",
+                        shortcutBadge: isPrompterActive ? nil : "⌘↩",
+                        style: isPrompterActive ? .recording : .primary,
+                        compact: false,
+                        isDisabled: (!isPrompterActive && !hasPlayableContent) || isRecordingDictation,
+                        palette: palette
+                    ) {
+                        audioMeter.stop()
+                        onStartOrStopPrompter()
+                    }
                     .accessibilityIdentifier("macFilmStartPrompterButton")
                     .help(startHelpText)
                 }
-                .padding(16)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
-
-                if let packagingSnapshot, packagingSnapshot.hasContent {
-                    PackagingReferenceBanner(
-                        snapshot: packagingSnapshot,
-                        style: .preShootCard,
-                        thumbnailStore: thumbnailStore,
-                        hydrationRevision: thumbnailHydrationRevision,
-                        palette: palette,
-                        compact: false,
-                        onRequestHydrateThumbnail: onRequestHydrateThumbnail,
-                        onAction: (isPrompterActive || isRecordingDictation) ? nil : onEditPackaging,
-                        actionLabel: "Edit"
-                    )
-                    .accessibilityIdentifier("macFilmPackagingBanner")
-                }
-
-                if !hasPlayableContent && !isPrompterActive {
-                    HStack(spacing: 10) {
-                        Image(systemName: "info.circle.fill")
-                            .foregroundStyle(palette.statusWarningText)
-                        Text("Your script is empty. Add or import script text in Write before starting the teleprompter.")
-                            .font(.callout)
-                            .foregroundStyle(palette.textSecondary)
-                        Spacer()
-                        DanteStudioButton(
-                            "Go to Write",
-                            style: .secondary,
-                            compact: true,
-                            palette: palette
-                        ) {
-                            onBackToWrite()
-                        }
-                    }
-                    .padding(12)
-                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(palette.statusWarningText.opacity(0.4), lineWidth: 1)
-                    )
-                }
-
-                // Preflight Cards
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                    // Voice & Opt-In Mic Test Card (`PERF-1`, `SEC-6`)
-                    preflightCard(icon: "waveform.path.ecg", title: "Scrolling Mode") {
-                        VStack(alignment: .leading, spacing: 10) {
-                            ViewThatFits(in: .horizontal) {
-                                SettingsSegmentedPill(
-                                    options: [ListeningMode.wordTracking, .silencePaused, .classic],
-                                    selection: $settings.listeningMode,
-                                    palette: palette,
-                                    labelForOption: { mode in
-                                        switch mode {
-                                        case .wordTracking: return "Smart Follow"
-                                        case .silencePaused: return "Voice-Activated"
-                                        case .classic: return "Classic Auto-Scroll"
-                                        }
-                                    },
-                                    accessibilityLabelForOption: \.label
-                                )
-                                SettingsSegmentedPill(
-                                    options: [ListeningMode.wordTracking, .silencePaused, .classic],
-                                    selection: $settings.listeningMode,
-                                    palette: palette,
-                                    labelForOption: { mode in
-                                        switch mode {
-                                        case .wordTracking: return "Smart Follow"
-                                        case .silencePaused: return "Voice"
-                                        case .classic: return "Auto-Scroll"
-                                        }
-                                    },
-                                    accessibilityLabelForOption: \.label
-                                )
-                            }
-                            .disabled(isPrompterActive)
-
-                            Text(listeningModeExplanation)
-                                .font(.caption)
-                                .foregroundStyle(palette.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
-
-                            HStack(spacing: 10) {
-                                DanteStudioButton(
-                                    audioMeter.isRunning ? "Stop Mic Test" : "Test Mic",
-                                    icon: audioMeter.isRunning ? "stop.fill" : "mic.fill",
-                                    style: .secondary,
-                                    compact: true,
-                                    isDisabled: !canTestMic && !audioMeter.isRunning,
-                                    palette: palette
-                                ) {
-                                    if audioMeter.isRunning {
-                                        audioMeter.stop()
-                                    } else {
-                                        audioMeter.start(listeningMode: settings.listeningMode)
-                                    }
-                                }
-                                .accessibilityIdentifier("macFilmTestMicButton")
-
-                                if audioMeter.isRunning {
-                                    DanteStudioThinProgressBar(
-                                        progress: Double(audioMeter.level),
-                                        tint: palette.statusSuccess,
-                                        palette: palette,
-                                        height: 6
-                                    )
-                                    .accessibilityLabel("Live microphone input level")
-                                }
-
-                                Spacer()
-
-                                Button("Voice Settings…") {
-                                    audioMeter.stop()
-                                    onOpenSettingsTab(.guidance)
-                                }
-                                .buttonStyle(.plain)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(palette.accentText)
-                            }
-
-                            if let status = audioMeter.statusMessage {
-                                Text(status)
-                                    .font(.caption)
-                                    .foregroundStyle(palette.textSecondary)
-                            }
-                        }
-                    }
-
-                    // Display & Screen-Share Privacy Card (`D22`, `UX-3`, `SEC-6`)
-                    preflightCard(icon: "macwindow", title: "Teleprompter & Privacy") {
-                        VStack(alignment: .leading, spacing: 10) {
-                            SettingsSegmentedPill(
-                                options: [OverlayMode.pinned, .floating, .fullscreen],
-                                selection: $settings.overlayMode,
-                                palette: palette,
-                                labelForOption: { mode in
-                                    switch mode {
-                                    case .pinned: return "Notch"
-                                    case .floating: return "Floating"
-                                    case .fullscreen: return "Fullscreen"
-                                    }
-                                }
-                            )
-                            .disabled(isPrompterActive)
-
-                            if settings.hideFromScreenShare {
-                                Toggle(isOn: $showOnScreenShareThisTakeOnly) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("Show in screen share for this take only")
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(palette.textPrimary)
-                                        Text(
-                                            showOnScreenShareThisTakeOnly
-                                                ? "Overlay will be visible to Zoom/OBS during this take, then automatically revert to hidden."
-                                                : "Hidden from Zoom, OBS, and screen recordings (default)."
-                                        )
-                                        .font(.caption)
-                                        .foregroundStyle(
-                                            showOnScreenShareThisTakeOnly
-                                                ? palette.statusWarningText
-                                                : palette.textSecondary
-                                        )
-                                        .fixedSize(horizontal: false, vertical: true)
-                                    }
-                                }
-                                .toggleStyle(.switch)
-                                .controlSize(.small)
-                                .disabled(isPrompterActive)
-                                .accessibilityIdentifier("macFilmScreenShareThisTakeToggle")
-                            } else {
-                                HStack(alignment: .top, spacing: 8) {
-                                    Image(systemName: "eye.fill")
-                                        .foregroundStyle(palette.statusWarningText)
-                                    Text("Always visible in screen sharing (configured in Settings → Prompter).")
-                                        .font(.caption)
-                                        .foregroundStyle(palette.statusWarningText)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-
-                            HStack {
-                                Spacer()
-                                Button("Prompter Settings…") {
-                                    onOpenSettingsTab(.teleprompter)
-                                }
-                                .buttonStyle(.borderless)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(palette.accentText)
-                            }
-                        }
-                    }
-                }
-
-                // Opt-In Framing Preview Card (`#56`, collapsed by default; zero idle camera/CPU)
-                FilmStageFramingPreflightCard(
-                    settings: settings,
-                    coordinator: cameraCoordinator,
-                    isPrompterActive: isPrompterActive,
-                    isFramingDisabled: isRecordingDictation || settings.directorModeEnabled,
-                    palette: palette
-                )
-
-                // Studio Rig & Connections Status (`J7`)
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("Studio Rig & Connections")
-                            .font(.headline)
-                            .foregroundStyle(palette.textPrimary)
-                        Spacer()
-                        Button("Configure Connections…") {
-                            onOpenSettingsTab(.browser)
-                        }
-                        .buttonStyle(.borderless)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(palette.accentText)
-                    }
-
-                    HStack(spacing: 10) {
-                        rigStatusPill(
-                            title: "Browser Monitor",
-                            status: settings.browserServerEnabled
-                                ? "Live · \(browserViewerCount) \(browserViewerCount == 1 ? "viewer" : "viewers")"
-                                : "Off",
-                            isLive: settings.browserServerEnabled
-                        ) { onOpenSettingsTab(.browser) }
-
-                        rigStatusPill(
-                            title: "Director Console",
-                            status: settings.directorModeEnabled
-                                ? "Live · \(directorClientCount) \(directorClientCount == 1 ? "client" : "clients")"
-                                : "Off",
-                            isLive: settings.directorModeEnabled
-                        ) { onOpenSettingsTab(.director) }
-
-                        rigStatusPill(
-                            title: "OBS Studio",
-                            status: isOBSConnected ? "Connected" : (settings.obsWebSocketEnabled ? "Enabled" : "Off"),
-                            isLive: isOBSConnected
-                        ) { onOpenSettingsTab(.obs) }
-                    }
-
-                    if settings.browserServerEnabled || settings.directorModeEnabled {
-                        HStack(spacing: 8) {
-                            Image(systemName: "network.badge.shield.half.filled")
-                                .foregroundStyle(palette.statusWarningText)
-                            Text("Browser Monitor and Director Console run over unencrypted local Wi-Fi (LAN). Use only on trusted studio networks.")
-                                .font(.caption)
-                                .foregroundStyle(palette.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }
-                .padding(14)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
+                Spacer(minLength: 0)
             }
-            .padding(22)
+            .padding(.horizontal, DanteSpacing.space2XL)
+            .padding(.top, DanteSpacing.spaceSM)
+            .padding(.bottom, DanteSpacing.spaceMD)
         }
-        .background(palette.canvasBackground)
+        .background(palette.settingsCanvasBackground)
         .onChange(of: settings.listeningMode) { _, newMode in
             if newMode == .classic {
                 audioMeter.stop()
@@ -460,60 +476,93 @@ struct StudioFilmStageView: View {
         }
     }
 
-    private func preflightCard<Content: View>(
+    private func rigStatusRow(
         icon: String,
-        title: String,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: icon)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(palette.accentText)
-                Text(title)
-                    .font(.headline)
-                    .foregroundStyle(palette.textPrimary)
-            }
-            content()
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-        )
-    }
-
-    private func rigStatusPill(
         title: String,
         status: String,
         isLive: Bool,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(isLive ? palette.statusSuccess : palette.textTertiary.opacity(0.5))
-                    .frame(width: 8, height: 8)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.textPrimary)
-                    Text(status)
-                        .font(.caption)
-                        .foregroundStyle(palette.textSecondary)
+            SettingsRow(
+                title: title,
+                icon: icon,
+                iconColor: isLive ? palette.statusSuccess : palette.textSecondary,
+                palette: palette
+            ) {
+                HStack(spacing: 8) {
+                    SettingsStatusPill(
+                        label: status,
+                        color: isLive ? palette.statusSuccess : palette.textTertiary,
+                        palette: palette
+                    )
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.textTertiary)
+                        .accessibilityHidden(true)
                 }
-                Spacer(minLength: 4)
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(palette.canvasBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
-            )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Isolated leaf view so 15 Hz `audioMeter.level` mutations never invalidate
+/// `StudioFilmStageView.body` or the live `MacCameraPreviewSurfaceView`.
+private struct FilmStageMicTestRow: View {
+    let audioMeter: MacAudioMeterMonitor
+    let listeningMode: ListeningMode
+    let canTestMic: Bool
+    let palette: DantePalette
+    let onOpenVoiceSettings: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                DanteStudioButton(
+                    audioMeter.isRunning ? "Stop Mic Test" : "Test Mic",
+                    icon: audioMeter.isRunning ? "stop.fill" : "mic.fill",
+                    style: audioMeter.isRunning ? .danger : .secondary,
+                    compact: true,
+                    isDisabled: !canTestMic && !audioMeter.isRunning,
+                    palette: palette
+                ) {
+                    if audioMeter.isRunning {
+                        audioMeter.stop()
+                    } else {
+                        audioMeter.start(listeningMode: listeningMode)
+                    }
+                }
+                .accessibilityIdentifier("macFilmTestMicButton")
+
+                if audioMeter.isRunning {
+                    DanteStudioThinProgressBar(
+                        progress: Double(audioMeter.level),
+                        tint: palette.statusSuccess,
+                        palette: palette,
+                        height: 6
+                    )
+                    .frame(maxWidth: 220)
+                    .accessibilityLabel("Live microphone input level")
+                }
+
+                Spacer(minLength: 8)
+
+                DanteStudioButton(
+                    "Voice Settings…",
+                    style: .ghost,
+                    compact: true,
+                    palette: palette,
+                    action: onOpenVoiceSettings
+                )
+            }
+
+            if let status = audioMeter.statusMessage {
+                Text(status)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.textSecondary)
+            }
+        }
     }
 }

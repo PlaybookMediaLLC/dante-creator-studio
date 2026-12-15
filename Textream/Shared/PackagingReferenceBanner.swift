@@ -250,17 +250,34 @@ struct PackagingReferenceBanner: View {
 
         let actionButton = Group {
             if let onAction {
+                #if os(iOS)
                 Button(actionLabel, action: onAction)
                     .buttonStyle(.bordered)
-                    #if os(iOS)
                     .controlSize(.regular)
                     .frame(minWidth: 44, minHeight: 44)
-                    #else
-                    .controlSize(.small)
-                    .frame(minHeight: compact ? 44 : 26)
-                    #endif
                     .contentShape(Rectangle())
                     .accessibilityLabel("\(actionLabel) title and thumbnail packaging")
+                #else
+                Button(action: onAction) {
+                    Text(actionLabel)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(palette.textPrimary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            palette.isDark ? palette.elevatedSurface : palette.surface,
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: strokeWidth)
+                        )
+                }
+                .buttonStyle(.plain)
+                .frame(minHeight: compact ? 44 : 26)
+                .contentShape(Rectangle())
+                .accessibilityLabel("\(actionLabel) title and thumbnail packaging")
+                #endif
             }
         }
 
@@ -282,11 +299,11 @@ struct PackagingReferenceBanner: View {
                 }
             }
         }
-        .padding(12)
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(palette.settingsCardBackground, in: RoundedRectangle(cornerRadius: DanteRadius.card, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: DanteRadius.card, style: .continuous)
                 .strokeBorder(palette.borderSubtle, lineWidth: strokeWidth)
         )
         .accessibilityElement(children: .contain)
@@ -392,18 +409,28 @@ struct PackagingThumbnailLightboxView: View {
                     .font(.headline)
                     .foregroundStyle(palette.textPrimary)
                 Spacer()
+                #if os(iOS)
                 Button("Done") {
                     onClose()
                 }
                 .buttonStyle(.borderedProminent)
-                #if os(iOS)
                 .controlSize(.regular)
                 .frame(minWidth: 44, minHeight: 44)
-                #else
-                .controlSize(.small)
-                #endif
                 .keyboardShortcut(.cancelAction)
                 .accessibilityLabel("Close thumbnail preview")
+                #else
+                Button(action: onClose) {
+                    Text("Done")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5.5)
+                        .background(palette.accent, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+                .accessibilityLabel("Close thumbnail preview")
+                #endif
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)

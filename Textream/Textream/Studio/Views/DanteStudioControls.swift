@@ -17,79 +17,158 @@ enum DanteStudioButtonStyle {
     case secondary
     case ghost
     case danger
+    case recording
+
+    static var destructive: DanteStudioButtonStyle { .danger }
+}
+
+private struct DanteStudioPressableButtonStyle: ButtonStyle {
+    let reduceMotion: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.985 : 1.0)
+            .opacity(configuration.isPressed ? 0.90 : 1.0)
+            .animation(DanteMotion.easeOut(DanteMotion.press, reduceMotion: reduceMotion), value: configuration.isPressed)
+    }
 }
 
 struct DanteStudioButton: View {
     let title: String
     let icon: String?
+    let shortcutBadge: String?
     let style: DanteStudioButtonStyle
     let compact: Bool
     let fullWidth: Bool
     let isDisabled: Bool
+    let isLoading: Bool
     let palette: DantePalette
     let action: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var isHovered = false
 
     init(
         _ title: String,
         icon: String? = nil,
+        shortcutBadge: String? = nil,
         style: DanteStudioButtonStyle = .secondary,
         compact: Bool = false,
         fullWidth: Bool = false,
         isDisabled: Bool = false,
+        isLoading: Bool = false,
         palette: DantePalette,
         action: @escaping () -> Void
     ) {
         self.title = title
         self.icon = icon
+        self.shortcutBadge = shortcutBadge
         self.style = style
         self.compact = compact
         self.fullWidth = fullWidth
         self.isDisabled = isDisabled
+        self.isLoading = isLoading
         self.palette = palette
         self.action = action
+    }
+
+    private var cornerRadius: CGFloat {
+        compact ? 7 : DanteRadius.button
+    }
+
+    private var strokeWidth: CGFloat {
+        colorSchemeContrast == .increased ? 1.5 : 1
     }
 
     var body: some View {
         Button(role: style == .danger ? .destructive : nil, action: action) {
             HStack(spacing: compact ? 5 : 6) {
-                if let icon {
+                if isLoading {
+                    ProgressView()
+                        .controlSize(.small)
+                        .scaleEffect(0.7)
+                        .frame(width: 12, height: 12)
+                } else if let icon {
                     Image(systemName: icon)
                         .font(.system(size: compact ? 10.5 : 11.5, weight: .semibold))
                         .accessibilityHidden(true)
                 }
                 Text(title)
-                    .font(.system(size: compact ? 11.5 : 12.5, weight: style == .primary ? .semibold : .medium))
+                    .font(.system(size: compact ? 12 : 13, weight: (style == .primary || style == .recording) ? .semibold : .medium))
                     .lineLimit(1)
+                    .fixedSize(horizontal: !fullWidth, vertical: false)
+                if let shortcutBadge {
+                    Text(shortcutBadge)
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle((style == .primary || style == .recording) ? Color.white : palette.textTertiary)
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            (style == .primary || style == .recording)
+                                ? Color.black.opacity(0.22)
+                                : palette.keycapBackground,
+                            in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        )
+                        .accessibilityHidden(true)
+                }
             }
             .foregroundStyle(foregroundColor)
             .padding(.horizontal, compact ? 10 : 13)
-            .padding(.vertical, compact ? 5 : 6.5)
+            .padding(.vertical, compact ? 5.5 : 7)
             .frame(maxWidth: fullWidth ? .infinity : nil)
-            .background(backgroundColor, in: RoundedRectangle(cornerRadius: compact ? 7 : 8, style: .continuous))
+            .background(backgroundColor, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: compact ? 7 : 8, style: .continuous)
-                    .strokeBorder(borderColor, lineWidth: 1)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(solidHoverDarkenOverlay)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: strokeWidth)
             )
             .shadow(
-                color: style == .primary ? palette.accent.opacity(palette.isDark ? 0.28 : 0.18) : .clear,
-                radius: style == .primary ? 6 : 0,
-                y: style == .primary ? 2 : 0
+                color: buttonShadowColor,
+                radius: (style == .primary || style == .recording) ? 6 : 0,
+                y: (style == .primary || style == .recording) ? 2 : 0
             )
             .opacity(isDisabled ? 0.42 : 1.0)
-            .contentShape(RoundedRectangle(cornerRadius: compact ? 7 : 8, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         }
-        .buttonStyle(.plain)
-        .disabled(isDisabled)
-        .onHover { hovering in isHovered = hovering }
+        .buttonStyle(DanteStudioPressableButtonStyle(reduceMotion: reduceMotion))
+        .disabled(isDisabled || isLoading)
+        .onHover { hovering in
+            withAnimation(DanteMotion.easeInOut(DanteMotion.hover, reduceMotion: reduceMotion)) {
+                isHovered = hovering
+            }
+        }
+    }
+
+    private var solidHoverDarkenOverlay: Color {
+        guard isHovered && !isDisabled && !isLoading else { return .clear }
+        switch style {
+        case .primary, .recording:
+            return Color.black.opacity(0.10)
+        default:
+            return .clear
+        }
+    }
+
+    private var buttonShadowColor: Color {
+        switch style {
+        case .primary:
+            return palette.accent.opacity(palette.isDark ? 0.28 : 0.16)
+        case .recording:
+            return palette.recordActionFill.opacity(palette.isDark ? 0.30 : 0.18)
+        default:
+            return .clear
+        }
     }
 
     private var foregroundColor: Color {
         switch style {
-        case .primary:   return .white
+        case .primary, .recording: return .white
         case .secondary: return palette.textPrimary
-        case .ghost:     return isHovered ? palette.textPrimary : palette.textSecondary
+        case .ghost:     return (isHovered && !isDisabled) ? palette.textPrimary : palette.textSecondary
         case .danger:    return palette.statusDanger
         }
     }
@@ -97,28 +176,99 @@ struct DanteStudioButton: View {
     private var backgroundColor: Color {
         switch style {
         case .primary:
-            return isHovered && !isDisabled ? palette.accent.opacity(0.88) : palette.accent
+            return palette.accent
+        case .recording:
+            return palette.recordActionFill
         case .secondary:
             if isHovered && !isDisabled { return palette.surfaceHover }
-            return palette.isDark ? palette.elevatedSurface : palette.surface
+            return palette.isDark ? palette.elevatedSurface : palette.settingsCardBackground
         case .ghost:
             return isHovered && !isDisabled ? palette.surfaceHover : .clear
         case .danger:
-            return palette.statusDanger.opacity(isHovered && !isDisabled ? 0.18 : 0.11)
+            return palette.statusDanger.opacity(isHovered && !isDisabled ? 0.18 : 0.10)
         }
     }
 
     private var borderColor: Color {
         switch style {
-        case .primary:   return Color.white.opacity(palette.isDark ? 0.16 : 0.12)
-        case .secondary: return isHovered && !isDisabled ? palette.borderStrong : palette.borderSubtle
-        case .ghost:     return .clear
-        case .danger:    return palette.statusDanger.opacity(0.32)
+        case .primary, .recording:
+            return Color.white.opacity(palette.isDark ? 0.16 : 0.12)
+        case .secondary:
+            return (isHovered && !isDisabled) || colorSchemeContrast == .increased ? palette.borderStrong : palette.borderSubtle
+        case .ghost:
+            return .clear
+        case .danger:
+            return palette.statusDanger.opacity(0.32)
         }
     }
 }
 
-// MARK: - Studio Dropdown Menu Pill
+// MARK: - Studio Compact Icon Button
+
+struct DanteStudioIconButton: View {
+    let systemImage: String
+    let isActive: Bool
+    let isDisabled: Bool
+    let size: CGFloat
+    let palette: DantePalette
+    let action: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @State private var isHovered = false
+
+    init(
+        systemImage: String,
+        isActive: Bool = false,
+        isDisabled: Bool = false,
+        size: CGFloat = 28,
+        palette: DantePalette,
+        action: @escaping () -> Void
+    ) {
+        self.systemImage = systemImage
+        self.isActive = isActive
+        self.isDisabled = isDisabled
+        self.size = size
+        self.palette = palette
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            let activeHover = isHovered && !isDisabled
+            Image(systemName: systemImage)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(isActive ? palette.accentText : (activeHover ? palette.textPrimary : palette.textSecondary))
+                .frame(width: size, height: size)
+                .background(
+                    isActive
+                        ? palette.accentSubtle
+                        : (activeHover ? palette.surfaceHover : Color.clear),
+                    in: RoundedRectangle(cornerRadius: DanteRadius.controlSmall, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: DanteRadius.controlSmall, style: .continuous)
+                        .strokeBorder(
+                            isActive
+                                ? palette.accentText.opacity(colorSchemeContrast == .increased ? 0.65 : 0.35)
+                                : (activeHover ? palette.borderSubtle : Color.clear),
+                            lineWidth: colorSchemeContrast == .increased ? 1.25 : 1
+                        )
+                )
+                .opacity(isDisabled ? 0.42 : 1.0)
+                .contentShape(RoundedRectangle(cornerRadius: DanteRadius.controlSmall, style: .continuous))
+        }
+        .buttonStyle(DanteStudioPressableButtonStyle(reduceMotion: reduceMotion))
+        .disabled(isDisabled)
+        .onHover { hovering in
+            withAnimation(DanteMotion.easeInOut(DanteMotion.hover, reduceMotion: reduceMotion)) {
+                isHovered = hovering
+            }
+        }
+    }
+}
+
+// MARK: - Studio Dropdown Menu Pill (SwiftUI Popover — Preserves Pill Chrome on macOS 26)
 
 struct DanteStudioMenuPill<Option: Hashable>: View {
     let icon: String?
@@ -129,7 +279,11 @@ struct DanteStudioMenuPill<Option: Hashable>: View {
     let maxLabelWidth: CGFloat?
     let labelForOption: (Option) -> String
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var isHovered = false
+    @State private var isPresented = false
+    @State private var hoveredOption: Option?
 
     init(
         icon: String? = nil,
@@ -150,18 +304,8 @@ struct DanteStudioMenuPill<Option: Hashable>: View {
     }
 
     var body: some View {
-        Menu {
-            ForEach(options, id: \.self) { option in
-                Button {
-                    selection = option
-                } label: {
-                    if option == selection {
-                        Label(labelForOption(option), systemImage: "checkmark")
-                    } else {
-                        Text(labelForOption(option))
-                    }
-                }
-            }
+        Button {
+            isPresented.toggle()
         } label: {
             HStack(spacing: 5) {
                 if let icon {
@@ -175,28 +319,93 @@ struct DanteStudioMenuPill<Option: Hashable>: View {
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
                     .frame(maxWidth: maxLabelWidth, alignment: .leading)
-                Image(systemName: "chevron.up.chevron.down")
+                Image(systemName: "chevron.down")
                     .font(.system(size: 8.5, weight: .semibold))
                     .foregroundStyle(palette.textTertiary)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, compact ? 8.5 : 11)
+            .padding(.horizontal, compact ? 9 : 11)
             .padding(.vertical, compact ? 5 : 6.5)
-            .contentShape(Rectangle())
+            .background(
+                (isHovered ? palette.surfaceHover : (palette.isDark ? palette.elevatedSurface : palette.settingsCardBackground)),
+                in: RoundedRectangle(cornerRadius: compact ? 7 : DanteRadius.button, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: compact ? 7 : DanteRadius.button, style: .continuous)
+                    .strokeBorder(
+                        isHovered || colorSchemeContrast == .increased ? palette.borderStrong : palette.borderSubtle,
+                        lineWidth: colorSchemeContrast == .increased ? 1.5 : 1
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: compact ? 7 : DanteRadius.button, style: .continuous))
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
         .fixedSize()
-        .background(
-            (isHovered ? palette.surfaceHover : (palette.isDark ? palette.elevatedSurface : palette.surface)),
-            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(isHovered ? palette.borderStrong : palette.borderSubtle, lineWidth: 1)
-        )
         .accessibilityValue(labelForOption(selection))
-        .onHover { hovering in isHovered = hovering }
+        .onHover { hovering in
+            withAnimation(DanteMotion.easeInOut(DanteMotion.hover, reduceMotion: reduceMotion)) {
+                isHovered = hovering
+            }
+        }
+        .onChange(of: isPresented) { _, open in
+            if !open { hoveredOption = nil }
+        }
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            Group {
+                if options.count > 10 {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        menuOptionsList
+                    }
+                    .frame(maxHeight: 280)
+                } else {
+                    menuOptionsList
+                }
+            }
+            .frame(minWidth: 168, maxWidth: 260)
+            .background(palette.elevatedSurface)
+            .preferredColorScheme(palette.isDark ? .dark : .light)
+        }
+    }
+
+    private var menuOptionsList: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(options, id: \.self) { option in
+                let isSelected = option == selection
+                let rowHovered = hoveredOption == option
+                Button {
+                    selection = option
+                    isPresented = false
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(labelForOption(option))
+                            .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+                        Spacer(minLength: 10)
+                        if isSelected {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(palette.accentText)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: DanteRadius.controlSmall, style: .continuous)
+                            .fill(rowHovered ? palette.surfaceHover : (isSelected ? palette.accentSubtle.opacity(0.7) : Color.clear))
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .onHover { hovering in
+                    hoveredOption = hovering ? option : (hoveredOption == option ? nil : hoveredOption)
+                }
+            }
+        }
+        .padding(6)
     }
 }
 

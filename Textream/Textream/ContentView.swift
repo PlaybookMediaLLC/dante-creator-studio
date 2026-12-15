@@ -38,6 +38,7 @@ private enum LibrarySegment: String, CaseIterable, Identifiable {
 
 struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.undoManager) private var windowUndoManager
     @ObservedObject private var service = TextreamService.shared
@@ -2126,7 +2127,7 @@ struct ContentView: View {
             HStack(spacing: 0) {
                 if isSidebarVisible {
                     studioSidebar
-                        .frame(width: 240)
+                        .frame(width: DanteLayout.sidebarWidth)
                         .background(palette.sidebarBackground)
                         .accessibilityElement(children: .contain)
                         .accessibilityLabel("Script library sidebar")
@@ -2142,10 +2143,10 @@ struct ContentView: View {
                             isSidebarVisible: isSidebarVisible,
                             isInspectorVisible: studioCoordinator.isInspectorVisible,
                             isPrompterActive: isRunning,
-                            availableWidth: width - (isSidebarVisible ? 240 : 0),
+                            availableWidth: width - (isSidebarVisible ? DanteLayout.sidebarWidth : 0),
                             palette: palette,
                             onToggleSidebar: {
-                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                                withAnimation(DanteMotion.easeInOut(DanteMotion.panelToggle, reduceMotion: reduceMotion)) {
                                     isSidebarVisible.toggle()
                                     if isSidebarVisible && width < 1040 {
                                         studioCoordinator.isInspectorVisible = false
@@ -2174,12 +2175,12 @@ struct ContentView: View {
                                 openRambleSheet()
                             },
                             onOpenCommandPalette: {
-                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                                withAnimation(DanteMotion.easeOut(DanteMotion.disclosure, reduceMotion: reduceMotion)) {
                                     showQuickComposer.toggle()
                                 }
                             },
                             onToggleInspector: {
-                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                                withAnimation(DanteMotion.easeInOut(DanteMotion.panelToggle, reduceMotion: reduceMotion)) {
                                     studioCoordinator.toggleInspector(windowWidth: width)
                                     if studioCoordinator.isInspectorVisible && width < 1040 {
                                         isSidebarVisible = false
@@ -2199,28 +2200,24 @@ struct ContentView: View {
                     }
 
                     if let blockedReason = studioCoordinator.stageBlockedNotice {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.circle.fill")
-                                .foregroundStyle(palette.statusWarningText)
-                            Text(blockedReason)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(palette.textPrimary)
-                            Spacer()
+                        DanteInlineNotice(
+                            icon: "exclamationmark.circle.fill",
+                            message: blockedReason,
+                            tone: .warning,
+                            palette: palette
+                        ) {
                             if isRunning {
-                                Button("Stop Prompter") { stop() }
-                                    .buttonStyle(.borderedProminent)
-                                    .controlSize(.small)
+                                DanteStudioButton("Stop Prompter", icon: "stop.fill", style: .recording, compact: true, palette: palette) {
+                                    stop()
+                                }
                             }
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background(palette.surface)
-                        .overlay(alignment: .bottom) {
-                            Rectangle().fill(palette.borderSubtle).frame(height: 1)
-                        }
+                        .padding(.leading, isSidebarVisible ? 0 : 8)
+                        .padding(.trailing, 8)
+                        .padding(.bottom, 6)
                     }
 
-                    HStack(spacing: 0) {
+                    HStack(spacing: 8) {
                         Group {
                             switch workspaceView {
                             case .editor:
@@ -2231,14 +2228,14 @@ struct ContentView: View {
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(palette.settingsCanvasBackground)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: DanteRadius.documentSurface, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                            RoundedRectangle(cornerRadius: DanteRadius.documentSurface, style: .continuous)
+                                .strokeBorder(
+                                    colorSchemeContrast == .increased ? palette.borderStrong : palette.borderSubtle,
+                                    lineWidth: colorSchemeContrast == .increased ? 1.5 : 1
+                                )
                         )
-                        .padding(.leading, isSidebarVisible ? 0 : 8)
-                        .padding(.trailing, (workspaceView == .editor && studioCoordinator.isInspectorVisible) ? 0 : 8)
-                        .padding(.bottom, 8)
                         .accessibilityElement(children: .contain)
                         .accessibilityLabel("Active studio workspace")
                         .accessibilityIdentifier("macStudioMainStageLandmark")
@@ -2291,7 +2288,7 @@ struct ContentView: View {
                                     NotificationCenter.default.post(name: .linkLocalMarkdownFile, object: nil)
                                 },
                                 onClose: {
-                                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                                    withAnimation(DanteMotion.easeInOut(DanteMotion.panelToggle, reduceMotion: reduceMotion)) {
                                         studioCoordinator.isInspectorVisible = false
                                     }
                                 },
@@ -2313,12 +2310,15 @@ struct ContentView: View {
                                 },
                                 refreshRevision: publishingBundleRefreshRevision
                             )
-                            .padding(.trailing, 8)
-                            .padding(.bottom, 8)
                         }
                     }
+                    .padding(.leading, isSidebarVisible ? 0 : 8)
+                    .padding(.trailing, 8)
+                    .padding(.bottom, 8)
                 }
+                .background(palette.sidebarBackground)
             }
+            .background(palette.sidebarBackground)
             .onChange(of: hasActiveAISheet) { _, isActive in
                 if !isActive {
                     publishingBundleRefreshRevision &+= 1
@@ -2349,48 +2349,37 @@ struct ContentView: View {
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
                     if let restoreID = trashNoticeRestoreScriptID {
-                        Button("Undo") {
+                        DanteStudioButton("Undo", style: .secondary, compact: true, palette: palette) {
                             restoreDeletedScript(id: restoreID)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                         .accessibilityIdentifier("macTrashUndoButton")
                     } else if trashNoticeUndoPageAction {
-                        Button("Undo") {
+                        DanteStudioButton("Undo", style: .secondary, compact: true, palette: palette) {
                             if let undoManager = windowUndoManager, undoManager.canUndo {
                                 undoManager.undo()
                             } else {
                                 undoDeletedPage()
                             }
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                         .accessibilityIdentifier("macPageDeleteUndoButton")
                     } else if let undoAI = trashNoticeUndoAIAction {
-                        Button("Undo") {
+                        DanteStudioButton("Undo", style: .secondary, compact: true, palette: palette) {
                             undoAI()
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                         .accessibilityIdentifier("macAIRewriteUndoButton")
                     }
-                    Button {
+                    DanteStudioIconButton(systemImage: "xmark", size: 22, palette: palette) {
                         dismissTrashNotice()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(palette.textSecondary)
                     }
-                    .buttonStyle(.plain)
                     .accessibilityLabel("Dismiss notification")
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .background(palette.elevatedSurface, in: Capsule())
                 .overlay(Capsule().strokeBorder(palette.borderSubtle, lineWidth: 1))
-                .shadow(color: Color.black.opacity(0.2), radius: 10, y: 4)
+                .shadow(color: Color.black.opacity(palette.isDark ? 0.35 : 0.14), radius: 10, y: 4)
                 .padding(.bottom, 18)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
         .ignoresSafeArea(.container, edges: .top)
@@ -2570,8 +2559,7 @@ struct ContentView: View {
     }
 
     private var isCompactPackagingHeight: Bool {
-        let editorWidth = lastMeasuredWindowWidth - (isSidebarVisible ? 240 : 0) - (studioCoordinator.isInspectorVisible ? 268 : 0)
-        return editorWidth < 560 || lastMeasuredWindowHeight < 620
+        editorStageAvailableWidth < 560 || lastMeasuredWindowHeight < 620
     }
 
     private func openPackagingEditor() {
@@ -2836,177 +2824,68 @@ struct ContentView: View {
 
     private var studioSidebar: some View {
         VStack(spacing: 0) {
-            // Top bar aligned with traffic lights
-            HStack(spacing: 8) {
+            // Traffic-light clearance (mirrors SettingsView.swift)
+            HStack(spacing: 6) {
                 Spacer(minLength: 68)
-
-                Button {
-                    openQuickComposer()
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(palette.textSecondary)
-                        .frame(width: 26, height: 26)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Search scripts and commands")
-                .help("Quick Composer & Search (⌘K)")
-
-                Button {
+                DanteStudioIconButton(systemImage: "square.and.pencil", size: 26, palette: palette) {
                     createNewScript()
-                } label: {
-                    Image(systemName: "square.and.pencil")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(palette.textSecondary)
-                        .frame(width: 26, height: 26)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
                 .accessibilityLabel("New script")
                 .help("New Script (⌘N)")
             }
             .padding(.horizontal, 10)
-            .frame(height: 40)
+            .frame(height: DanteLayout.stageBarHeight)
 
-            // Brand header row
-            Button {
+            // Search Scripts pill (`32pt`, matching Settings search field)
+            StudioSidebarSearchButton(palette: palette) {
                 openQuickComposer()
-            } label: {
-                HStack(spacing: 8) {
-                    if let icon = NSImage(named: "AppIcon") {
-                        Image(nsImage: icon)
-                            .resizable()
-                            .frame(width: 22, height: 22)
-                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    }
-                    Text("Dante Studio")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary)
-                    Spacer()
-                    DanteKeycapBadge(label: "⌘K", palette: palette)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dante Studio Quick Composer and Search")
-            .help("Open Quick Composer & Search (⌘K)")
+            .padding(.horizontal, DanteSpacing.spaceMD)
+            .padding(.bottom, DanteSpacing.spaceMD)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    // Presets section (matching top rail section in Screenshot 1)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: DanteSpacing.spaceXL) {
+                    // Presets section
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("Presets")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(palette.textTertiary)
-                            Spacer()
-                            Menu {
-                                ForEach(CreatorPreset.all) { preset in
-                                    Button {
-                                        applyPreset(preset)
-                                    } label: {
-                                        Label("\(preset.name) (\(settings.effectiveTargetWPM(for: preset)) WPM)", systemImage: preset.systemImage)
-                                    }
+                        StudioSidebarSectionHeader(title: "Presets", palette: palette)
+
+                        let currentPreset = activePreset ?? CreatorPreset.preset(for: .youtubeStudio)
+                        StudioSidebarPresetCard(
+                            currentPreset: currentPreset,
+                            effectiveWPM: settings.effectiveTargetWPM(for: currentPreset),
+                            listeningModeLabel: settings.listeningMode.label,
+                            wpmForPreset: { settings.effectiveTargetWPM(for: $0) },
+                            palette: palette
+                        ) { preset in
+                            applyPreset(preset)
+                        }
+                    }
+
+                    // Projects section
+                    VStack(alignment: .leading, spacing: 2) {
+                        StudioSidebarSectionHeader(
+                            title: "Projects",
+                            isExpanded: isProjectsSectionExpanded,
+                            palette: palette,
+                            onToggle: {
+                                withAnimation(DanteMotion.easeInOut(DanteMotion.disclosure, reduceMotion: reduceMotion)) {
+                                    isProjectsSectionExpanded.toggle()
                                 }
+                            }
+                        ) {
+                            Button {
+                                presentCreateFolderSheet()
                             } label: {
                                 Image(systemName: "plus")
-                                    .font(.system(size: 11, weight: .medium))
+                                    .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(palette.textTertiary)
                                     .frame(width: 20, height: 20)
                                     .contentShape(Rectangle())
                             }
-                            .menuStyle(.borderlessButton)
-                            .menuIndicator(.hidden)
-                            .fixedSize()
-                            .help("Switch Creator Preset")
-                        }
-                        .padding(.horizontal, 12)
-
-                        let currentPreset = activePreset ?? CreatorPreset.preset(for: .youtubeStudio)
-                        Menu {
-                            ForEach(CreatorPreset.all) { preset in
-                                Button {
-                                    applyPreset(preset)
-                                } label: {
-                                    Label("\(preset.name) · \(settings.effectiveTargetWPM(for: preset)) WPM", systemImage: preset.systemImage)
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 9) {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(palette.accentSubtle)
-                                        .frame(width: 30, height: 30)
-                                    Image(systemName: currentPreset.systemImage)
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(palette.accentText)
-                                }
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(currentPreset.name)
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(palette.textPrimary)
-                                        .lineLimit(1)
-                                    Text("\(settings.effectiveTargetWPM(for: currentPreset)) WPM · \(settings.listeningMode.label)")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(palette.textTertiary)
-                                        .lineLimit(1)
-                                }
-                                Spacer(minLength: 4)
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 8.5, weight: .semibold))
-                                    .foregroundStyle(palette.textTertiary)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
-                            .contentShape(Rectangle())
-                        }
-                        .menuStyle(.borderlessButton)
-                        .menuIndicator(.hidden)
-                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                        )
-                        .padding(.horizontal, 10)
-                    }
-
-                    // Projects / Folders section
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.15)) {
-                                    isProjectsSectionExpanded.toggle()
-                                }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: isProjectsSectionExpanded ? "chevron.down" : "chevron.right")
-                                        .font(.system(size: 9, weight: .semibold))
-                                        .foregroundStyle(palette.textTertiary)
-                                        .frame(width: 10)
-                                    Text("Projects")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(palette.textTertiary)
-                                }
-                            }
                             .buttonStyle(.plain)
-
-                            Spacer()
-
-                            Button {
-                                presentCreateFolderSheet()
-                            } label: {
-                                Image(systemName: "folder.badge.plus")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(palette.textTertiary)
-                            }
-                            .buttonStyle(.plain)
-                            .help("New Project Folder")
+                            .accessibilityLabel("New Project")
+                            .help("New Project")
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 4)
 
                         if isProjectsSectionExpanded {
                             sidebarFolderRow(
@@ -3094,59 +2973,38 @@ struct ContentView: View {
                         }
                     }
 
-                    // Workspace & Scripts section
+                    // Scripts section
                     VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text("Workspace")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(palette.textTertiary)
-                            Spacer()
+                        StudioSidebarSectionHeader(title: "Scripts", palette: palette) {
                             Button {
                                 createNewScript()
                             } label: {
                                 Image(systemName: "plus")
-                                    .font(.system(size: 11, weight: .medium))
+                                    .font(.system(size: 11, weight: .semibold))
                                     .foregroundStyle(palette.textTertiary)
+                                    .frame(width: 20, height: 20)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("New script")
                             .help("New Script (⌘N)")
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 4)
 
-                        // Library nav item
-                        Button {
+                        StudioSidebarNavRow(
+                            title: "Scripts & Templates",
+                            icon: "square.grid.2x2",
+                            iconTint: palette.textTertiary,
+                            isSelected: workspaceView == .library && librarySegment != .recentlyDeleted,
+                            palette: palette
+                        ) {
                             workspaceView = .library
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "square.grid.2x2")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(workspaceView == .library ? palette.textPrimary : palette.textTertiary)
-                                    .frame(width: 14)
-                                Text("Scripts & Templates")
-                                    .font(.system(size: 12, weight: workspaceView == .library ? .semibold : .medium))
-                                    .foregroundStyle(workspaceView == .library ? palette.textPrimary : palette.textSecondary)
-                                Text("\(library.scripts.count)")
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(palette.textTertiary)
-                                Spacer()
-                                if workspaceView == .library {
-                                    Circle()
-                                        .fill(palette.accent)
-                                        .frame(width: 6, height: 6)
-                                }
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(
-                                workspaceView == .library ? palette.surfaceHover : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            )
+                        } trailing: {
+                            Text("\(library.scripts.count)")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(palette.textTertiary)
                         }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, 8)
 
-                        // Active script items (filtered by selected project folder, grouped by language variant)
+                        // Active script items (filtered by selected project, grouped by language variant)
                         let sidebarVisibleScripts = ScriptLibraryPersistence.filtered(
                             library.scripts,
                             query: "",
@@ -3162,30 +3020,28 @@ struct ContentView: View {
                             let script = group.representative
                             let isSelected = workspaceView == .editor && group.variants.contains(where: { $0.id == library.selectedScriptID })
                             let activeBadge = group.badge(for: script.id, fallbackLocale: settings.speechLocale)
-                            Button {
+                            StudioSidebarNavRow(
+                                title: script.displayTitle,
+                                icon: group.isPinned ? "pin.fill" : "doc.text",
+                                iconTint: palette.textTertiary,
+                                isSelected: isSelected,
+                                showLeadingBar: true,
+                                palette: palette
+                            ) {
                                 if selectScript(script) {
                                     workspaceView = .editor
                                 }
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: group.isPinned ? "pin.fill" : "doc.text")
-                                        .font(.system(size: 10, weight: .medium))
-                                        .foregroundStyle(isSelected ? palette.accentText : palette.textTertiary)
-                                        .frame(width: 14)
-                                    Text(script.displayTitle)
-                                        .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                                        .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
-                                        .lineLimit(1)
+                            } trailing: {
+                                HStack(spacing: 4) {
                                     if library.localFileSync.linkedScriptIDs.contains(script.id) {
                                         Image(systemName: "link")
-                                            .font(.system(size: 9, weight: .semibold))
+                                            .font(.system(size: 9.5, weight: .semibold))
                                             .foregroundStyle(palette.accentText)
                                             .accessibilityHidden(true)
                                     }
-                                    Spacer(minLength: 4)
                                     if group.isGrouped {
                                         Text("\(activeBadge)·\(group.variants.count)")
-                                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                             .foregroundStyle(isSelected ? palette.accentText : palette.textSecondary)
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 1.5)
@@ -3194,24 +3050,13 @@ struct ContentView: View {
                                                 in: Capsule()
                                             )
                                             .accessibilityHidden(true)
-                                    } else if isSelected {
-                                        Circle()
-                                            .fill(palette.accent)
-                                            .frame(width: 6, height: 6)
                                     } else {
                                         Text(script.metrics.formattedDuration)
-                                            .font(.system(size: 10, design: .monospaced))
+                                            .font(.system(size: 10.5, design: .monospaced))
                                             .foregroundStyle(palette.textTertiary)
                                     }
                                 }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(
-                                    isSelected ? palette.surfaceHover : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                )
                             }
-                            .buttonStyle(.plain)
                             .accessibilityValue(
                                 [
                                     group.isGrouped
@@ -3224,7 +3069,6 @@ struct ContentView: View {
                                 .compactMap { $0 }
                                 .joined(separator: ", ")
                             )
-                            .padding(.horizontal, 8)
                             .draggable(script.id.uuidString)
                             .contextMenu { scriptContextMenu(for: group) }
                         }
@@ -3236,19 +3080,19 @@ struct ContentView: View {
                             } label: {
                                 HStack(spacing: 6) {
                                     Image(systemName: "ellipsis.circle")
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(palette.accentText)
-                                        .frame(width: 14)
-                                    Text("Show all (\(sidebarGroups.count))")
                                         .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(palette.accentText)
+                                        .frame(width: 16)
+                                    Text("Show all (\(sidebarGroups.count))")
+                                        .font(.system(size: 12, weight: .medium))
                                         .foregroundStyle(palette.accentText)
                                     Spacer()
                                 }
                                 .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
+                                .frame(minHeight: DanteLayout.sidebarRowMinHeight)
                             }
                             .buttonStyle(.plain)
-                            .padding(.horizontal, 8)
+                            .padding(.horizontal, DanteSpacing.spaceSM)
                             .accessibilityIdentifier("macSidebarShowAllScriptsButton")
                         }
                     }
@@ -3256,61 +3100,69 @@ struct ContentView: View {
                     // Active Script Pages section
                     if workspaceView == .editor && service.pages.count > 1 {
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                Text("Pages")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(palette.textTertiary)
-                                Text("\(service.pages.count)")
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(palette.textTertiary)
-                                Spacer()
+                            StudioSidebarSectionHeader(title: "Pages (\(service.pages.count))", palette: palette) {
                                 Button {
                                     addPage()
                                 } label: {
                                     Image(systemName: "plus")
-                                        .font(.system(size: 11, weight: .medium))
+                                        .font(.system(size: 11, weight: .semibold))
                                         .foregroundStyle(palette.textTertiary)
+                                        .frame(width: 20, height: 20)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("Add page")
                                 .help("Add Page")
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.bottom, 4)
 
                             ForEach(Array(service.pages.enumerated()), id: \.offset) { index, page in
                                 let isCurrent = service.currentPageIndex == index
+                                let isRead = service.readPages.contains(index)
                                 Button {
                                     if isRecording { stopRecording() }
-                                    withAnimation(.easeInOut(duration: 0.15)) {
+                                    withAnimation(DanteMotion.easeInOut(DanteMotion.stageSwitch, reduceMotion: reduceMotion)) {
                                         service.currentPageIndex = index
                                     }
                                 } label: {
                                     HStack(spacing: 8) {
-                                        Text("\(index + 1)")
-                                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                            .foregroundStyle(isCurrent ? .white : palette.textSecondary)
-                                            .frame(width: 18, height: 18)
-                                            .background(
-                                                service.readPages.contains(index)
-                                                    ? palette.statusSuccess.opacity(0.35)
-                                                    : (isCurrent ? palette.accent : palette.surfaceHover),
-                                                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            )
+                                        Group {
+                                            if isRead && !isCurrent {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 9.5, weight: .bold))
+                                                    .foregroundStyle(palette.statusSuccess)
+                                            } else {
+                                                Text("\(index + 1)")
+                                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                                    .foregroundStyle(isCurrent ? .white : palette.textSecondary)
+                                            }
+                                        }
+                                        .frame(width: 18, height: 18)
+                                        .background(
+                                            isCurrent
+                                                ? palette.accent
+                                                : (isRead ? palette.statusSuccess.opacity(palette.isDark ? 0.16 : 0.14) : palette.surfaceHover),
+                                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        )
+                                        .accessibilityHidden(true)
+
                                         Text(service.titleForPage(at: index) ?? pagePreview(page))
-                                            .font(.system(size: 11))
+                                            .font(isCurrent ? DanteTypography.navigationRowSelected : DanteTypography.navigationRow)
                                             .foregroundStyle(isCurrent ? palette.textPrimary : palette.textSecondary)
                                             .lineLimit(1)
                                         Spacer(minLength: 0)
                                     }
                                     .padding(.horizontal, 10)
-                                    .padding(.vertical, 4)
+                                    .frame(minHeight: DanteLayout.sidebarRowMinHeight)
                                     .background(
-                                        isCurrent ? palette.surfaceHover : Color.clear,
-                                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        isCurrent ? palette.settingsSelectedSidebarBackground : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: DanteRadius.sidebarSelection, style: .continuous)
                                     )
                                 }
                                 .buttonStyle(.plain)
-                                .padding(.horizontal, 8)
+                                .accessibilityLabel("Page \(index + 1): \(service.titleForPage(at: index) ?? pagePreview(page))")
+                                .accessibilityValue(isRead ? "Read" : "")
+                                .accessibilityAddTraits(isCurrent ? .isSelected : [])
+                                .padding(.horizontal, DanteSpacing.spaceSM)
                                 .contextMenu {
                                     if service.pages.count > 1 {
                                         Button(role: .destructive) {
@@ -3324,204 +3176,131 @@ struct ContentView: View {
                         }
                     }
                 }
-                .padding(.top, 8)
-                .padding(.bottom, 12)
+                .padding(.top, 2)
+                .padding(.bottom, DanteSpacing.spaceMD)
             }
 
-            // Bottom "Finish setting up" checklist card (Screenshot 1 signature)
+            // Bottom "Finish setting up" checklist card (shared SettingsCard; yields on short windows)
             if !settings.hasDismissedSetupChecklist && !setupChecklist.isAllComplete {
                 setupChecklistCard
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, DanteSpacing.spaceMD)
                     .padding(.bottom, 10)
             }
 
-            // Bottom utility dock (Screenshot 1 bottom-left footer)
-            Rectangle()
-                .fill(palette.borderSubtle)
-                .frame(height: 1)
-
-            HStack(spacing: 6) {
-                Button {
-                    showAbout = true
-                } label: {
-                    Text("D")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(palette.textPrimary)
-                        .frame(width: 24, height: 24)
-                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
-                .help("About Dante for Creators")
-
-                Spacer()
-
-                // iCloud Sync status & manual trigger
-                Button {
+            // Grounded Sidebar Footer (mirrors SettingsView.swift footer)
+            StudioSidebarFooter(
+                syncStatusLabel: library.syncStatus.label,
+                syncStatusIcon: library.syncStatus.systemImage,
+                isSyncing: library.syncStatus == .syncing,
+                palette: palette,
+                onOpenAbout: { showAbout = true },
+                onTriggerSync: {
                     Task {
                         await library.syncWithCloud()
                     }
-                } label: {
-                    Image(systemName: library.syncStatus.systemImage)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(
-                            library.syncStatus == .syncing ? palette.accent : palette.textSecondary
-                        )
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("iCloud Sync: \(library.syncStatus.label) (Click to sync now)")
-
-                Button {
+                },
+                onOpenFile: {
                     if isRecording { stopRecording() }
                     service.openFile()
-                } label: {
-                    Image(systemName: "folder")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(palette.textSecondary)
-                        .frame(width: 26, height: 26)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Open script or presentation")
-                .help("Open Script or Presentation (⌘O)")
-
-                Button {
-                    showOnboarding = true
-                } label: {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(palette.textSecondary)
-                        .frame(width: 26, height: 26)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Open Creator Setup Guide")
-                .help("Creator Setup Guide")
-
-                Button {
-                    openSettings(tab: .general)
-                } label: {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(palette.textSecondary)
-                        .frame(width: 26, height: 26)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Open Settings")
-                .help("Settings (⌘,)")
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+                },
+                onOpenOnboarding: { showOnboarding = true },
+                onOpenSettings: { openSettings(tab: .general) }
+            )
         }
     }
 
     private var setupChecklistCard: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text("Finish setting up")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.textPrimary)
-                Spacer()
-                Button {
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        settings.hasDismissedSetupChecklist = true
-                    }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(palette.textTertiary)
-                        .frame(width: 18, height: 18)
-                }
-                .buttonStyle(.plain)
-            }
-
-            HStack(spacing: 8) {
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(palette.borderSubtle)
-                        Capsule()
-                            .fill(palette.accent)
-                            .frame(width: max(6, geo.size.width * setupChecklist.progress))
-                    }
-                }
-                .frame(height: 3)
-
-                Text(setupChecklist.progressLabel)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(palette.textTertiary)
-            }
-
-            VStack(alignment: .leading, spacing: 5) {
-                ForEach(setupChecklist.steps) { step in
+        let isCompactWindowHeight = lastMeasuredWindowHeight < 600
+        return SettingsCard(palette: palette, cornerRadius: DanteRadius.card, elevated: true) {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack {
+                    Text("Finish setting up")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    Spacer()
                     Button {
-                        handleChecklistStepTap(step)
-                    } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: step.isCompleted ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 11))
-                                .foregroundStyle(step.isCompleted ? palette.accentText : palette.textTertiary)
-                            Text(step.title)
-                                .font(.system(size: 11))
-                                .foregroundStyle(step.isCompleted ? palette.textTertiary : palette.textPrimary)
-                                .strikethrough(step.isCompleted, color: palette.textTertiary)
-                                .lineLimit(1)
-                            Spacer(minLength: 4)
-                            if step.id == CreatorSetupChecklistState.calibratePaceStepID && !step.isCompleted {
-                                Text("30s")
-                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(palette.accentText)
-                            } else if !step.isCompleted {
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(palette.textTertiary)
-                            }
+                        withAnimation(DanteMotion.easeOut(DanteMotion.disclosure, reduceMotion: reduceMotion)) {
+                            settings.hasDismissedSetupChecklist = true
                         }
-                        .contentShape(Rectangle())
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(palette.textTertiary)
+                            .frame(width: 18, height: 18)
                     }
                     .buttonStyle(.plain)
-                    .disabled(isRunning && step.id != "session")
-                    .accessibilityHint(checklistStepAccessibilityHint(for: step))
-                    .accessibilityIdentifier(
-                        step.id == CreatorSetupChecklistState.calibratePaceStepID
-                            ? "macChecklistCalibratePaceButton"
-                            : "macChecklistStep_\(step.id)"
-                    )
+                    .accessibilityLabel("Dismiss setup checklist")
                 }
-            }
 
-            Button {
-                if hasAnyContent {
-                    run()
-                } else {
-                    showOnboarding = true
-                }
-            } label: {
-                Text(hasAnyContent ? "Start your first take" : "Open Creator Setup")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(palette.textPrimary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-                    .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                HStack(spacing: 8) {
+                    DanteStudioThinProgressBar(
+                        progress: setupChecklist.progress,
+                        tint: palette.accent,
+                        palette: palette,
+                        height: 4
                     )
+                    Text(setupChecklist.progressLabel)
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(palette.textTertiary)
+                        .fixedSize()
+                }
+
+                if !isCompactWindowHeight {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(setupChecklist.steps) { step in
+                            Button {
+                                handleChecklistStepTap(step)
+                            } label: {
+                                HStack(spacing: 7) {
+                                    Image(systemName: step.isCompleted ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(step.isCompleted ? palette.accentText : palette.textTertiary)
+                                    Text(step.title)
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(step.isCompleted ? palette.textTertiary : palette.textPrimary)
+                                        .strikethrough(step.isCompleted, color: palette.textTertiary)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    if step.id == CreatorSetupChecklistState.calibratePaceStepID && !step.isCompleted {
+                                        Text("30s")
+                                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(palette.accentText)
+                                    } else if !step.isCompleted {
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .foregroundStyle(palette.textTertiary)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isRunning && step.id != "session")
+                            .accessibilityHint(checklistStepAccessibilityHint(for: step))
+                            .accessibilityIdentifier(
+                                step.id == CreatorSetupChecklistState.calibratePaceStepID
+                                    ? "macChecklistCalibratePaceButton"
+                                    : "macChecklistStep_\(step.id)"
+                            )
+                        }
+                    }
+                }
+
+                DanteStudioButton(
+                    hasAnyContent ? "Start your first take" : "Open Creator Setup",
+                    style: .secondary,
+                    compact: true,
+                    fullWidth: true,
+                    palette: palette
+                ) {
+                    if hasAnyContent {
+                        run()
+                    } else {
+                        showOnboarding = true
+                    }
+                }
             }
-            .buttonStyle(.plain)
+            .padding(DanteSpacing.spaceMD)
         }
-        .padding(11)
-        .background(palette.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-        )
     }
 
     private func handleChecklistStepTap(_ step: CreatorSetupStep) {
@@ -3772,56 +3551,50 @@ struct ContentView: View {
                             .strokeBorder(palette.borderSubtle, lineWidth: 1)
                     )
 
-                    Menu {
-                        Button {
+                    let libraryImportOptions: [StudioPopoverActionOption] = [
+                        StudioPopoverActionOption(
+                            id: "file",
+                            title: "Import Script or Presentation…",
+                            systemImage: "square.and.arrow.down"
+                        ),
+                        StudioPopoverActionOption(
+                            id: "url",
+                            title: "Import from URL…",
+                            systemImage: "globe",
+                            isDisabled: isRunning || settings.directorModeEnabled
+                        ),
+                    ] + (service.currentFileURL == nil ? [
+                        StudioPopoverActionOption(
+                            id: "link",
+                            title: "Link Local Markdown File…",
+                            systemImage: "link",
+                            isDividerAbove: true
+                        )
+                    ] : [])
+                    StudioPopoverDropdownPill(
+                        title: "Import",
+                        icon: "square.and.arrow.down",
+                        options: libraryImportOptions,
+                        palette: palette
+                    ) { selectedID in
+                        switch selectedID {
+                        case "file":
                             if isRecording { stopRecording() }
                             service.openFile()
-                        } label: {
-                            Label("Import Script or Presentation…", systemImage: "square.and.arrow.down")
-                        }
-                        Button {
+                        case "url":
                             openURLImportSheet(folderID: activeFolderFilterID)
-                        } label: {
-                            Label("Import from URL…", systemImage: "globe")
+                        case "link":
+                            NotificationCenter.default.post(name: .linkLocalMarkdownFile, object: nil)
+                        default: break
                         }
-                        .disabled(isRunning || settings.directorModeEnabled)
-                        if service.currentFileURL == nil {
-                            Divider()
-                            Button {
-                                NotificationCenter.default.post(name: .linkLocalMarkdownFile, object: nil)
-                            } label: {
-                                Label("Link Local Markdown File…", systemImage: "link")
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "square.and.arrow.down")
-                                .font(.system(size: 11, weight: .medium))
-                            Text("Import")
-                                .font(.system(size: 11.5, weight: .medium))
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .foregroundStyle(palette.textTertiary)
-                        }
-                        .foregroundStyle(palette.textPrimary)
-                        .padding(.horizontal, 8)
-                        .frame(height: 26)
-                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                        )
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
                     .accessibilityLabel("Import script from file or URL")
                     .accessibilityIdentifier("macLibraryImportMenu")
                     .help("Import file, article URL, or link local Markdown")
 
                     Button {
                         showSpeakabilityPopover = false
-                        withAnimation(.easeOut(duration: 0.16)) {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                             showQuickComposer = true
                         }
                     } label: {
@@ -3836,6 +3609,7 @@ struct ContentView: View {
                             )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("New Script via Quick Composer")
                     .help("New Script via Quick Composer (⌘K)")
                 }
             }
@@ -3851,7 +3625,7 @@ struct ContentView: View {
                     ForEach(LibrarySegment.allCases) { segment in
                         let isSelected = librarySegment == segment
                         Button {
-                            withAnimation(.easeOut(duration: 0.15)) {
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
                                 librarySegment = segment
                             }
                         } label: {
@@ -3876,80 +3650,69 @@ struct ContentView: View {
 
                 Spacer()
 
-                // Tag filter menu (when tags exist)
+                // Tag filter popover pill (when tags exist)
                 if !library.availableTags.isEmpty {
-                    Menu {
-                        Button {
-                            library.selectedTagFilter = nil
-                        } label: {
-                            HStack {
-                                Text("All Tags")
-                                if library.selectedTagFilter == nil { Image(systemName: "checkmark") }
-                            }
-                        }
-                        Divider()
-                        ForEach(library.availableTags, id: \.self) { tag in
-                            Button {
-                                library.selectedTagFilter = tag
-                            } label: {
-                                HStack {
-                                    Text("#\(tag)")
-                                    if library.selectedTagFilter?.caseInsensitiveCompare(tag) == .orderedSame {
-                                        Image(systemName: "checkmark")
-                                    }
-                                }
-                            }
-                        }
-                    } label: {
-                        Image(systemName: library.selectedTagFilter == nil ? "tag" : "tag.fill")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(library.selectedTagFilter == nil ? palette.textSecondary : palette.accentText)
-                            .frame(width: 28, height: 28)
-                            .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                            )
+                    let tagOptions: [StudioPopoverActionOption] = [
+                        StudioPopoverActionOption(
+                            id: "__all__",
+                            title: "All Tags",
+                            isSelected: library.selectedTagFilter == nil
+                        )
+                    ] + library.availableTags.enumerated().map { idx, tag in
+                        StudioPopoverActionOption(
+                            id: tag,
+                            title: "#\(tag)",
+                            isSelected: library.selectedTagFilter?.caseInsensitiveCompare(tag) == .orderedSame,
+                            isDividerAbove: idx == 0
+                        )
                     }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
+                    StudioPopoverDropdownPill(
+                        title: library.selectedTagFilter.map { "#\($0)" } ?? "Tag",
+                        icon: library.selectedTagFilter == nil ? "tag" : "tag.fill",
+                        iconColor: library.selectedTagFilter == nil ? palette.textSecondary : palette.accentText,
+                        accentText: library.selectedTagFilter != nil,
+                        maxLabelWidth: 110,
+                        options: tagOptions,
+                        palette: palette
+                    ) { selectedID in
+                        library.selectedTagFilter = (selectedID == "__all__") ? nil : selectedID
+                    }
+                    .accessibilityLabel("Filter scripts by tag")
                     .help("Filter by Tag")
                 }
 
-                // Preset filter menu
-                Menu {
-                    Button {
-                        presetFilter = nil
-                    } label: {
-                        HStack {
-                            Text("All Presets")
-                            if presetFilter == nil { Image(systemName: "checkmark") }
-                        }
-                    }
-                    Divider()
-                    ForEach(CreatorPreset.all) { preset in
-                        Button {
-                            presetFilter = preset.id
-                        } label: {
-                            HStack {
-                                Label(preset.name, systemImage: preset.systemImage)
-                                if presetFilter == preset.id { Image(systemName: "checkmark") }
-                            }
-                        }
-                    }
-                } label: {
-                    Image(systemName: presetFilter == nil ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(presetFilter == nil ? palette.textSecondary : palette.accentText)
-                        .frame(width: 28, height: 28)
-                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                        )
+                // Preset filter popover pill
+                let presetFilterOptions: [StudioPopoverActionOption] = [
+                    StudioPopoverActionOption(
+                        id: "__all__",
+                        title: "All Presets",
+                        isSelected: presetFilter == nil
+                    )
+                ] + CreatorPreset.all.enumerated().map { idx, preset in
+                    StudioPopoverActionOption(
+                        id: preset.id.rawValue,
+                        title: preset.name,
+                        systemImage: preset.systemImage,
+                        isSelected: presetFilter == preset.id,
+                        isDividerAbove: idx == 0
+                    )
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+                StudioPopoverDropdownPill(
+                    title: presetFilter.map { CreatorPreset.preset(for: $0).shortName } ?? "Preset",
+                    icon: presetFilter == nil ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill",
+                    iconColor: presetFilter == nil ? palette.textSecondary : palette.accentText,
+                    accentText: presetFilter != nil,
+                    maxLabelWidth: 110,
+                    options: presetFilterOptions,
+                    palette: palette
+                ) { selectedID in
+                    if selectedID == "__all__" {
+                        presetFilter = nil
+                    } else if let preset = CreatorPreset.all.first(where: { $0.id.rawValue == selectedID }) {
+                        presetFilter = preset.id
+                    }
+                }
+                .accessibilityLabel("Filter scripts by creator preset")
                 .help("Filter by Creator Preset")
             }
             .padding(.horizontal, 10)
@@ -4410,30 +4173,41 @@ struct ContentView: View {
         }
     }
 
+    private var editorStageAvailableWidth: CGFloat {
+        max(
+            420,
+            lastMeasuredWindowWidth
+                - (isSidebarVisible ? DanteLayout.sidebarWidth : 0)
+                - (studioCoordinator.isInspectorVisible ? DanteLayout.inspectorWidth : 0)
+        )
+    }
+
     private var editorCanvas: some View {
         let breakdown = activeSectionBreakdown
-        return VStack(spacing: 0) {
-            editorHeaderBar
+        let availableWidth = editorStageAvailableWidth
+        let outerGutter = DanteLayout.workspaceGutter(forAvailableWidth: availableWidth)
+        let docHorizontalPadding = DanteLayout.documentHorizontalPadding(forAvailableWidth: availableWidth)
 
-            Rectangle()
-                .fill(palette.borderSubtle)
-                .frame(height: 1)
+        return VStack(spacing: DanteSpacing.spaceMD) {
+            StudioDocumentSurface(palette: palette, maxWidth: DanteLayout.documentMaxWidth) {
+                editorHeaderBar
 
-            if let languageSuggestion {
-                languageSuggestionBanner(languageSuggestion)
-                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-            }
+                SettingsRowDivider(palette: palette)
 
-            if service.currentFileURL == nil,
-               let activeID = activeScript?.id,
-               library.localFileSync.linkedScriptIDs.contains(activeID),
-               let linkedState = library.localFileSync.viewState(for: activeID) {
-                HStack {
-                    Spacer(minLength: 0)
+                if let languageSuggestion {
+                    languageSuggestionBanner(languageSuggestion)
+                        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                    SettingsRowDivider(palette: palette)
+                }
+
+                if service.currentFileURL == nil,
+                   let activeID = activeScript?.id,
+                   library.localFileSync.linkedScriptIDs.contains(activeID),
+                   let linkedState = library.localFileSync.viewState(for: activeID) {
                     LinkedFileEditorChrome(
                         viewState: linkedState,
                         compact: false,
-                        maxWidth: 820,
+                        maxWidth: DanteLayout.documentMaxWidth,
                         actions: LinkedFileActionsMac.makeViewActions(
                             for: activeID,
                             library: library,
@@ -4456,141 +4230,137 @@ struct ContentView: View {
                         }
                     )
                     .id(activeID)
-                    Spacer(minLength: 0)
+
+                    SettingsRowDivider(palette: palette)
                 }
-                .background(palette.canvasBackground)
 
-                Rectangle()
-                    .fill(palette.borderSubtle)
-                    .frame(height: 1)
-            }
-
-            if service.currentFileURL == nil, let activeScript {
-                ScriptPreProductionStripView(
-                    scriptID: activeScript.id,
-                    packaging: activeScript.packaging,
-                    thumbnailStore: library.thumbnailStore,
-                    hydrationRevision: library.thumbnailHydrationRevision,
-                    hookVariants: service.hookVariants,
-                    activeHookVariantIndex: service.activeHookVariantIndex,
-                    targetWPM: activeTargetWPM,
-                    filmAllHookVariants: $service.filmAllHookVariants,
-                    isPackagingExpanded: $isPackagingHeaderExpanded,
-                    isDisabled: isRunning || isRecording,
-                    isCompactHeight: isCompactPackagingHeight,
-                    palette: palette,
-                    reduceMotion: reduceMotion,
-                    packagingFocusRequestID: packagingFocusRequestID,
-                    onConsumePackagingFocusRequest: {
-                        packagingFocusRequestID = nil
-                    },
-                    onCommitPackaging: { ownerScriptID, nextPackaging, immediateDiskWrite in
-                        _ = library.updatePackaging(
-                            forScriptID: ownerScriptID,
-                            packaging: nextPackaging,
-                            immediateDiskWrite: immediateDiskWrite
-                        )
-                    },
-                    onPromoteTitle: { cleanTitle in
-                        _ = library.promoteWorkingTitleToScriptTitle(cleanTitle)
-                    },
-                    onAttachThumbnailURL: { url in
-                        attachThumbnailFromURL(url, autoExpandOnSuccess: true)
-                    },
-                    onAttachThumbnailData: { data in
-                        attachThumbnailFromData(data, autoExpandOnSuccess: true)
-                    },
-                    onRemoveThumbnail: {
-                        library.removeThumbnail(fromScriptID: activeScript.id)
-                    },
-                    onRequestHydrateThumbnail: { assetID in
-                        library.hydrateThumbnailIfNeeded(assetID: assetID)
-                    },
-                    onPackagingError: { message in
-                        showTrashNotice(message: message, restoreScriptID: nil, isWarning: true)
-                    },
-                    onPreviewPackagingThumbnail: {
-                        if activePackagingSnapshot?.hasThumbnail == true {
-                            showPackagingThumbnailLightbox = true
-                        }
-                    },
-                    onSelectHookVariant: { index in
-                        guard service.hookVariants.indices.contains(index) else { return }
-                        service.activeHookVariantIndex = index
-                        library.updateActiveHookVariants(
-                            service.hookVariants,
-                            activeIndex: index,
-                            immediateDiskWrite: true
-                        )
-                    },
-                    onAddHookVariant: {
-                        guard service.hookVariants.count < DanteScript.maxHookVariantsCount else { return }
-                        var candidate = service.hookVariants
-                        candidate.append("")
-                        let newIndex = candidate.count - 1
-                        guard library.updateActiveHookVariants(
-                            candidate,
-                            activeIndex: newIndex,
-                            immediateDiskWrite: true
-                        ) else { return }
-                        service.hookVariants = candidate
-                        service.activeHookVariantIndex = newIndex
-                    },
-                    onUpdateHookVariant: { index, newValue in
-                        guard service.hookVariants.indices.contains(index) else { return }
-                        var candidate = service.hookVariants
-                        candidate[index] = newValue
-                        guard library.updateActiveHookVariants(
-                            candidate,
-                            activeIndex: service.activeHookVariantIndex,
-                            immediateDiskWrite: false
-                        ) else { return }
-                        service.hookVariants = candidate
-                        if service.nonEmptyHookVariantCount < 2 && service.filmAllHookVariants {
-                            service.filmAllHookVariants = false
-                        }
-                    },
-                    onRemoveHookVariant: { index in
-                        guard service.hookVariants.indices.contains(index) else { return }
-                        var candidate = service.hookVariants
-                        candidate.remove(at: index)
-                        let nextIndex: Int
-                        if candidate.isEmpty {
-                            nextIndex = 0
-                        } else if service.activeHookVariantIndex > index {
-                            nextIndex = service.activeHookVariantIndex - 1
-                        } else {
-                            nextIndex = DanteScript.clampedHookVariantIndex(
-                                service.activeHookVariantIndex,
-                                count: candidate.count
+                if service.currentFileURL == nil, let activeScript {
+                    ScriptPreProductionStripView(
+                        scriptID: activeScript.id,
+                        packaging: activeScript.packaging,
+                        thumbnailStore: library.thumbnailStore,
+                        hydrationRevision: library.thumbnailHydrationRevision,
+                        hookVariants: service.hookVariants,
+                        activeHookVariantIndex: service.activeHookVariantIndex,
+                        targetWPM: activeTargetWPM,
+                        filmAllHookVariants: $service.filmAllHookVariants,
+                        isPackagingExpanded: $isPackagingHeaderExpanded,
+                        isDisabled: isRunning || isRecording,
+                        isCompactHeight: isCompactPackagingHeight,
+                        palette: palette,
+                        reduceMotion: reduceMotion,
+                        packagingFocusRequestID: packagingFocusRequestID,
+                        onConsumePackagingFocusRequest: {
+                            packagingFocusRequestID = nil
+                        },
+                        onCommitPackaging: { ownerScriptID, nextPackaging, immediateDiskWrite in
+                            _ = library.updatePackaging(
+                                forScriptID: ownerScriptID,
+                                packaging: nextPackaging,
+                                immediateDiskWrite: immediateDiskWrite
                             )
-                        }
-                        guard library.updateActiveHookVariants(
-                            candidate,
-                            activeIndex: nextIndex,
-                            immediateDiskWrite: true
-                        ) else { return }
-                        service.hookVariants = candidate
-                        service.activeHookVariantIndex = nextIndex
-                        if service.nonEmptyHookVariantCount < 2 {
-                            service.filmAllHookVariants = false
-                        }
-                    },
-                    onSuggestHooksWithAI: settings.geminiEnabled ? {
-                        showAIHookSuggestions = true
-                    } : nil,
-                    onOpenAITitleGenerator: settings.geminiEnabled ? {
-                        showAITitleGenerator = true
-                    } : nil,
-                    onOpenThumbnailStudio: settings.geminiEnabled ? {
-                        showThumbnailStudio = true
-                    } : nil
-                )
-            }
+                        },
+                        onPromoteTitle: { cleanTitle in
+                            _ = library.promoteWorkingTitleToScriptTitle(cleanTitle)
+                        },
+                        onAttachThumbnailURL: { url in
+                            attachThumbnailFromURL(url, autoExpandOnSuccess: true)
+                        },
+                        onAttachThumbnailData: { data in
+                            attachThumbnailFromData(data, autoExpandOnSuccess: true)
+                        },
+                        onRemoveThumbnail: {
+                            library.removeThumbnail(fromScriptID: activeScript.id)
+                        },
+                        onRequestHydrateThumbnail: { assetID in
+                            library.hydrateThumbnailIfNeeded(assetID: assetID)
+                        },
+                        onPackagingError: { message in
+                            showTrashNotice(message: message, restoreScriptID: nil, isWarning: true)
+                        },
+                        onPreviewPackagingThumbnail: {
+                            if activePackagingSnapshot?.hasThumbnail == true {
+                                showPackagingThumbnailLightbox = true
+                            }
+                        },
+                        onSelectHookVariant: { index in
+                            guard service.hookVariants.indices.contains(index) else { return }
+                            service.activeHookVariantIndex = index
+                            library.updateActiveHookVariants(
+                                service.hookVariants,
+                                activeIndex: index,
+                                immediateDiskWrite: true
+                            )
+                        },
+                        onAddHookVariant: {
+                            guard service.hookVariants.count < DanteScript.maxHookVariantsCount else { return }
+                            var candidate = service.hookVariants
+                            candidate.append("")
+                            let newIndex = candidate.count - 1
+                            guard library.updateActiveHookVariants(
+                                candidate,
+                                activeIndex: newIndex,
+                                immediateDiskWrite: true
+                            ) else { return }
+                            service.hookVariants = candidate
+                            service.activeHookVariantIndex = newIndex
+                        },
+                        onUpdateHookVariant: { index, newValue in
+                            guard service.hookVariants.indices.contains(index) else { return }
+                            var candidate = service.hookVariants
+                            candidate[index] = newValue
+                            guard library.updateActiveHookVariants(
+                                candidate,
+                                activeIndex: service.activeHookVariantIndex,
+                                immediateDiskWrite: false
+                            ) else { return }
+                            service.hookVariants = candidate
+                            if service.nonEmptyHookVariantCount < 2 && service.filmAllHookVariants {
+                                service.filmAllHookVariants = false
+                            }
+                        },
+                        onRemoveHookVariant: { index in
+                            guard service.hookVariants.indices.contains(index) else { return }
+                            var candidate = service.hookVariants
+                            candidate.remove(at: index)
+                            let nextIndex: Int
+                            if candidate.isEmpty {
+                                nextIndex = 0
+                            } else if service.activeHookVariantIndex > index {
+                                nextIndex = service.activeHookVariantIndex - 1
+                            } else {
+                                nextIndex = DanteScript.clampedHookVariantIndex(
+                                    service.activeHookVariantIndex,
+                                    count: candidate.count
+                                )
+                            }
+                            guard library.updateActiveHookVariants(
+                                candidate,
+                                activeIndex: nextIndex,
+                                immediateDiskWrite: true
+                            ) else { return }
+                            service.hookVariants = candidate
+                            service.activeHookVariantIndex = nextIndex
+                            if service.nonEmptyHookVariantCount < 2 {
+                                service.filmAllHookVariants = false
+                            }
+                        },
+                        onSuggestHooksWithAI: settings.geminiEnabled ? {
+                            showAIHookSuggestions = true
+                        } : nil,
+                        onOpenAITitleGenerator: settings.geminiEnabled ? {
+                            showAITitleGenerator = true
+                        } : nil,
+                        onOpenThumbnailStudio: settings.geminiEnabled ? {
+                            showThumbnailStudio = true
+                        } : nil,
+                        embeddedInDocumentSurface: true
+                    )
 
-            if breakdown.shouldDisplayBar {
-                HStack {
-                    Spacer(minLength: 0)
+                    SettingsRowDivider(palette: palette)
+                }
+
+                if breakdown.shouldDisplayBar {
                     SectionRuntimeBudgetBar(
                         breakdown: breakdown,
                         activeSegmentID: breakdown.activeSegmentID(
@@ -4604,21 +4374,13 @@ struct ContentView: View {
                         }
                     )
                     .equatable()
-                    .frame(maxWidth: 820)
-                    .padding(.horizontal, 28)
+                    .padding(.horizontal, DanteSpacing.spaceLG)
                     .padding(.vertical, 6)
-                    Spacer(minLength: 0)
+
+                    SettingsRowDivider(palette: palette)
                 }
-                .background(palette.canvasBackground)
 
-                Rectangle()
-                    .fill(palette.borderSubtle)
-                    .frame(height: 1)
-            }
-
-            ZStack {
-                HStack {
-                    Spacer(minLength: 0)
+                ZStack {
                     GeometryReader { editorGeo in
                         ZStack(alignment: .topLeading) {
                             TableReadAwareMacEditor(
@@ -4719,98 +4481,102 @@ struct ContentView: View {
                             }
                         }
                     }
-                    .frame(maxWidth: 820, maxHeight: .infinity)
-                    .padding(.horizontal, 28)
-                    Spacer(minLength: 0)
-                }
+                    .padding(.horizontal, docHorizontalPadding)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // Subtle post-format confirmation toast (auto-dismissing)
-                if let banner = formatFeedbackBanner, !dictation.isRecording {
-                    VStack {
-                        Spacer()
-                        HStack(spacing: 8) {
-                            Image(systemName: "wand.and.stars")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(palette.accentText)
-                            Text(banner)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(palette.textPrimary)
-                                .lineLimit(1)
-                            Button {
-                                dismissFormatFeedbackBanner()
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(palette.textTertiary)
-                                    .frame(width: 18, height: 18)
+                    // Subtle post-format confirmation toast (auto-dismissing)
+                    if let banner = formatFeedbackBanner, !dictation.isRecording {
+                        VStack {
+                            Spacer()
+                            HStack(spacing: 8) {
+                                Image(systemName: "wand.and.stars")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(palette.accentText)
+                                Text(banner)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(palette.textPrimary)
+                                    .lineLimit(1)
+                                Button {
+                                    dismissFormatFeedbackBanner()
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(palette.textTertiary)
+                                        .frame(width: 18, height: 18)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Dismiss format status")
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Dismiss format status")
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(palette.elevatedSurface, in: Capsule())
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                            )
+                            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.12), radius: 10, y: 4)
+                            .padding(.bottom, (isFloatingUpdateCardVisible ? 64 : 14) + (tableRead.lifecycle.isSessionVisible ? 48 : 0))
+                            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(palette.elevatedSurface, in: Capsule())
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                        )
-                        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.12), radius: 10, y: 4)
-                        .padding(.bottom, (isFloatingUpdateCardVisible ? 64 : 14) + (tableRead.lifecycle.isSessionVisible ? 48 : 0))
-                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     }
-                }
 
-                // Centered dictation waveform pill when recording
-                if dictation.isRecording {
-                    VStack {
-                        Spacer()
-                        waveformPill
-                            .padding(.bottom, 16)
-                            .transition(reduceMotion ? .opacity : .scale(scale: 0.9).combined(with: .opacity))
+                    // Centered dictation waveform pill when recording
+                    if dictation.isRecording {
+                        VStack {
+                            Spacer()
+                            waveformPill
+                                .padding(.bottom, 16)
+                                .transition(reduceMotion ? .opacity : .scale(scale: 0.9).combined(with: .opacity))
+                        }
                     }
-                }
 
-                // Multi-Format Document Drop Zone Overlay
-                if isDroppingPresentation {
-                    importDropOverlay
-                }
-
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onDrop(of: [.fileURL], isTargeted: $isDroppingPresentation) { providers in
-                        handleDroppedFileProviders(providers)
+                    // Multi-Format Document Drop Zone Overlay
+                    if isDroppingPresentation {
+                        importDropOverlay
                     }
-                    .allowsHitTesting(isDroppingPresentation)
+
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onDrop(of: [.fileURL], isTargeted: $isDroppingPresentation) { providers in
+                            handleDroppedFileProviders(providers)
+                        }
+                        .allowsHitTesting(isDroppingPresentation)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                // Docked single-row Table Read transport bar while active/paused/edit-paused (`#45`, `UX-3`, `API-4`)
+                if tableRead.lifecycle.isSessionVisible && !isRunning {
+                    SettingsRowDivider(palette: palette)
+                    TableReadTransportBar(
+                        tableRead: tableRead,
+                        style: .compact,
+                        localeIdentifier: effectiveSpeechLocaleIdentifier,
+                        preferredProvider: $settings.preferredSynthesisProvider,
+                        selectedKokoroVoiceID: $settings.synthesisVoiceID,
+                        selectedAppleVoiceID: $settings.appleSynthesisVoiceID,
+                        canStart: hasAnyContent,
+                        onStartRequested: { startTableReadPlayback() },
+                        onRereadFromHere: { rereadTableReadFromHere() },
+                        onVoiceChanged: { applyTableReadVoicePreferencesAndRestartIfActive() }
+                    )
+                    .padding(.horizontal, DanteSpacing.spaceMD)
+                    .padding(.vertical, 6)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                }
             }
 
-            // Docked single-row Table Read transport bar while active/paused/edit-paused (`#45`, `UX-3`, `API-4`)
-            if tableRead.lifecycle.isSessionVisible && !isRunning {
-                TableReadTransportBar(
-                    tableRead: tableRead,
-                    style: .compact,
-                    localeIdentifier: effectiveSpeechLocaleIdentifier,
-                    preferredProvider: $settings.preferredSynthesisProvider,
-                    selectedKokoroVoiceID: $settings.synthesisVoiceID,
-                    selectedAppleVoiceID: $settings.appleSynthesisVoiceID,
-                    canStart: hasAnyContent,
-                    onStartRequested: { startTableReadPlayback() },
-                    onRereadFromHere: { rereadTableReadFromHere() },
-                    onVoiceChanged: { applyTableReadVoicePreferencesAndRestartIfActive() }
-                )
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
-                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            // Aligned Bottom Action Dock (shares exact 820pt document horizontal boundaries)
+            StudioActionDock(palette: palette, maxWidth: DanteLayout.documentMaxWidth) {
+                editorFooterBar
             }
-
-            // Bottom studio status & command strip
-            Rectangle()
-                .fill(palette.borderSubtle)
-                .frame(height: 1)
-
-            editorFooterBar
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isRecording)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: formatFeedbackBanner)
+        .padding(.horizontal, outerGutter)
+        .padding(.top, DanteSpacing.spaceLG)
+        .padding(.bottom, DanteSpacing.spaceMD)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(palette.settingsCanvasBackground)
+        .animation(DanteMotion.easeInOut(DanteMotion.disclosure, reduceMotion: reduceMotion), value: isRecording)
+        .animation(DanteMotion.easeInOut(DanteMotion.disclosure, reduceMotion: reduceMotion), value: formatFeedbackBanner)
     }
 
     private func handleSlashKeyCommand(_ event: SlashCommandKeyEvent) -> Bool {
@@ -4876,7 +4642,7 @@ struct ContentView: View {
     }
 
     private var editorHeaderBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: DanteSpacing.spaceSM) {
             // Script title + quick rename
             Button {
                 if let script = activeScript {
@@ -4893,66 +4659,48 @@ struct ContentView: View {
                     Image(systemName: "pencil")
                         .font(.system(size: 10))
                         .foregroundStyle(palette.textTertiary)
+                        .accessibilityHidden(true)
                 }
                 .frame(minWidth: 64, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .layoutPriority(-1)
+            .accessibilityLabel("Script title: \(activeEditorTitle)")
+            .accessibilityHint("Click to rename script")
             .help("Click to rename script")
 
-            // Compact page switcher (inline pills for <=3 pages; dropdown menu for 4+ chapters/slides)
+            // Compact page switcher (inline pills for <=3 pages; popover pill for 4+ chapters/slides)
             if service.pages.count > 3 {
-                Menu {
-                    ForEach(Array(service.pages.enumerated()), id: \.offset) { index, page in
-                        Button {
-                            if isRecording { stopRecording() }
-                            service.currentPageIndex = index
-                        } label: {
-                            HStack {
-                                Text("P\(index + 1) · \(service.titleForPage(at: index) ?? pagePreview(page))")
-                                if service.currentPageIndex == index {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                    Divider()
-                    Button {
+                let pageOptions: [StudioPopoverActionOption] = Array(service.pages.enumerated()).map { index, page in
+                    StudioPopoverActionOption(
+                        id: "page-\(index)",
+                        title: "P\(index + 1) · \(service.titleForPage(at: index) ?? pagePreview(page))",
+                        isSelected: service.currentPageIndex == index
+                    )
+                } + [
+                    StudioPopoverActionOption(
+                        id: "add-page",
+                        title: "Add Page",
+                        systemImage: "plus",
+                        isDividerAbove: true
+                    )
+                ]
+                StudioPopoverDropdownPill(
+                    title: "P\(service.currentPageIndex + 1)/\(service.pages.count)",
+                    options: pageOptions,
+                    palette: palette
+                ) { selectedID in
+                    if selectedID == "add-page" {
                         addPage()
-                    } label: {
-                        Label("Add Page", systemImage: "plus")
+                    } else if selectedID.hasPrefix("page-"), let idx = Int(selectedID.dropFirst(5)) {
+                        if isRecording { stopRecording() }
+                        service.currentPageIndex = idx
                     }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text("P\(service.currentPageIndex + 1)/\(service.pages.count)")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(palette.textPrimary)
-                        if let title = service.titleForPage(at: service.currentPageIndex) {
-                            Text("· \(title)")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(palette.textSecondary)
-                                .lineLimit(1)
-                                .frame(maxWidth: 110, alignment: .leading)
-                        }
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(palette.textTertiary)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
                 .help("Switch chapter or page")
             } else {
-                HStack(spacing: 4) {
+                HStack(spacing: 3) {
                     ForEach(Array(service.pages.enumerated()), id: \.offset) { index, _ in
                         let isCurrent = service.currentPageIndex == index
                         Button {
@@ -4960,7 +4708,7 @@ struct ContentView: View {
                             service.currentPageIndex = index
                         } label: {
                             Text("P\(index + 1)")
-                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(isCurrent ? palette.textPrimary : palette.textTertiary)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 3)
@@ -4974,6 +4722,8 @@ struct ContentView: View {
                                 )
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(service.titleForPage(at: index).map { "Page \(index + 1): \($0)" } ?? "Page \(index + 1)")
+                        .accessibilityAddTraits(isCurrent ? .isSelected : [])
                         .help(service.titleForPage(at: index) ?? "Page \(index + 1)")
                     }
 
@@ -4981,14 +4731,16 @@ struct ContentView: View {
                         addPage()
                     } label: {
                         Image(systemName: "plus")
-                            .font(.system(size: 9, weight: .semibold))
+                            .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(palette.textTertiary)
                             .frame(width: 20, height: 20)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Add page")
                     .help("Add Page")
                 }
-                .padding(.horizontal, 4)
+                .padding(.horizontal, 3)
                 .padding(.vertical, 2)
                 .background(palette.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay(
@@ -4998,7 +4750,7 @@ struct ContentView: View {
                 .fixedSize()
             }
 
-            Spacer(minLength: 6)
+            Spacer(minLength: DanteSpacing.spaceXS)
 
             // Compact linked language variant switcher pill (EN | ES | FR)
             if let script = activeScript, service.currentFileURL == nil {
@@ -5030,120 +4782,6 @@ struct ContentView: View {
                 )
             }
 
-            // Active script folder picker pill
-            if let script = activeScript, service.currentFileURL == nil {
-                let currentFolder = library.folder(for: script)
-                Menu {
-                    Button {
-                        library.moveGroupToFolder(representativeID: script.id, toFolderID: nil)
-                    } label: {
-                        HStack {
-                            Label("Unfiled", systemImage: "tray")
-                            if currentFolder == nil { Image(systemName: "checkmark") }
-                        }
-                    }
-                    if !library.folders.isEmpty {
-                        Divider()
-                        ForEach(library.folders) { folder in
-                            Button {
-                                library.moveGroupToFolder(representativeID: script.id, toFolderID: folder.id)
-                            } label: {
-                                HStack {
-                                    Label(folder.name, systemImage: folder.iconName)
-                                    if currentFolder?.id == folder.id { Image(systemName: "checkmark") }
-                                }
-                            }
-                        }
-                    }
-                    Divider()
-                    Button {
-                        presentCreateFolderSheet()
-                    } label: {
-                        Label("New Project…", systemImage: "folder.badge.plus")
-                    }
-                } label: {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 5) {
-                            Image(systemName: currentFolder?.iconName ?? "folder")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(currentFolder?.colorToken.resolvedColor(colorScheme: colorScheme) ?? palette.textTertiary)
-                            Text(currentFolder?.name ?? "Unfiled")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(palette.textSecondary)
-                                .lineLimit(1)
-                                .frame(maxWidth: 84, alignment: .leading)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 8, weight: .bold))
-                                .foregroundStyle(palette.textTertiary)
-                        }
-                        HStack(spacing: 3) {
-                            Image(systemName: currentFolder?.iconName ?? "folder")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(currentFolder?.colorToken.resolvedColor(colorScheme: colorScheme) ?? palette.textTertiary)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 8, weight: .bold))
-                                .foregroundStyle(palette.textTertiary)
-                        }
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                    )
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .accessibilityLabel("Project folder: \(currentFolder?.name ?? "Unfiled")")
-                .help("Assign script to a project folder")
-            }
-
-            // Creator preset pill
-            Menu {
-                ForEach(CreatorPreset.all) { preset in
-                    Button {
-                        applyPreset(preset)
-                    } label: {
-                        Label("\(preset.name) (\(settings.effectiveTargetWPM(for: preset)) WPM)", systemImage: preset.systemImage)
-                    }
-                }
-            } label: {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 5) {
-                        Image(systemName: activePreset?.systemImage ?? "sparkles")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(palette.accentText)
-                        Text(activePreset?.shortName ?? "Preset")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(palette.textPrimary)
-                            .fixedSize()
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(palette.textTertiary)
-                    }
-                    HStack(spacing: 3) {
-                        Image(systemName: activePreset?.systemImage ?? "sparkles")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(palette.accentText)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(palette.textTertiary)
-                    }
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .accessibilityLabel("Creator preset: \(activePreset?.name ?? "None")")
-            .help("Apply a Creator Format Preset")
-
             // Target duration pill (e.g., 60s Shorts target)
             let targetPillMetrics = activeMetrics
             if let targetSeconds = activeTargetDurationSeconds,
@@ -5156,15 +4794,15 @@ struct ContentView: View {
                         : "+\(targetPillMetrics.estimatedSeconds - targetSeconds)s over \(targetSeconds)s",
                     systemImage: isWithinTarget ? "checkmark.circle.fill" : "clock.badge.exclamationmark"
                 )
-                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                 .foregroundStyle(tint)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 4)
-                .background((isWithinTarget ? palette.statusSuccess : palette.statusWarning).opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .background((isWithinTarget ? palette.statusSuccess : palette.statusWarning).opacity(0.11), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .fixedSize()
             }
 
-            // Studio Snippets button (ViewThatFits so 840pt min window never truncates)
+            // Studio Snippets button (muted neutral control)
             Button {
                 showWPMPopover = false
                 showSpeakabilityPopover = false
@@ -5173,65 +4811,65 @@ struct ContentView: View {
                 showSnippetsManager = true
             } label: {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Image(systemName: "text.badge.plus")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(palette.accentText)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
                         Text("Snippets")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(palette.textPrimary)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
                             .fixedSize()
                     }
                     Image(systemName: "text.badge.plus")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(palette.accentText)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.textSecondary)
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 7)
                 .padding(.vertical, 4)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(showSnippetsManager ? palette.accent : palette.borderSubtle, lineWidth: 1)
+                .background(
+                    showSnippetsManager ? palette.accentSubtle : Color.clear,
+                    in: RoundedRectangle(cornerRadius: DanteRadius.controlSmall, style: .continuous)
                 )
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("Manage Studio Snippets (type / in editor)")
             .accessibilityLabel("Studio Snippets")
             .accessibilityIdentifier("macSnippetsButton")
 
-            // Takes History pill + popover
+            // Takes History trigger + popover (muted neutral control)
             Button {
                 showWPMPopover = false
                 showSpeakabilityPopover = false
                 showTakesHistory.toggle()
             } label: {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "clock.arrow.circlepath")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(activeTakeCount > 0 ? palette.accentText : palette.textSecondary)
-                        Text(activeTakeCount > 0 ? "Takes · \(activeTakeCount)" : "Takes")
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundStyle(palette.textPrimary)
-                            .fixedSize()
-                    }
                     HStack(spacing: 4) {
                         Image(systemName: "clock.arrow.circlepath")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(activeTakeCount > 0 ? palette.accentText : palette.textSecondary)
+                        Text(activeTakeCount > 0 ? "Takes · \(activeTakeCount)" : "Takes")
+                            .font(.system(size: 11.5, weight: .medium, design: activeTakeCount > 0 ? .monospaced : .default))
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize()
+                    }
+                    HStack(spacing: 3) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(activeTakeCount > 0 ? palette.accentText : palette.textSecondary)
                         Text(activeTakeCount > 0 ? "\(activeTakeCount)" : "Takes")
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundStyle(palette.textPrimary)
+                            .foregroundStyle(palette.textSecondary)
                             .fixedSize()
                     }
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 7)
                 .padding(.vertical, 4)
-                .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(showTakesHistory ? palette.accent : palette.borderSubtle, lineWidth: 1)
+                .background(
+                    showTakesHistory ? palette.accentSubtle : Color.clear,
+                    in: RoundedRectangle(cornerRadius: DanteRadius.controlSmall, style: .continuous)
                 )
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Takes History")
@@ -5258,7 +4896,7 @@ struct ContentView: View {
                 .preferredColorScheme(settings.appAppearance.colorScheme)
             }
 
-            // WPM / Read-time metrics popover (adapts cleanly down to 840px window width)
+            // Word count & estimated reading duration metrics button (opens WPM popover)
             let metrics = activeMetrics
             let talkingPointsDeck: TalkingPointsDeck? = settings.displayMode == .talkingPoints
                 ? TalkingPointsParser.parse(
@@ -5272,54 +4910,33 @@ struct ContentView: View {
                 showSpeakabilityPopover = false
                 showWPMPopover.toggle()
             } label: {
-                if let deck = talkingPointsDeck {
-                    let cardWord = deck.cards.count == 1 ? "card" : "cards"
-                    ViewThatFits(in: .horizontal) {
-                        Text("\(deck.cards.count) \(cardWord) · ~\(deck.formattedTotalDuration)")
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundStyle(palette.textSecondary)
-                            .fixedSize()
-                        Text("\(deck.cards.count) \(cardWord)")
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundStyle(palette.textSecondary)
-                            .fixedSize()
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                    )
-                } else {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 4) {
-                            Text(metrics.summaryLabel)
-                                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                .foregroundStyle(palette.textSecondary)
+                Group {
+                    if let deck = talkingPointsDeck {
+                        let cardWord = deck.cards.count == 1 ? "card" : "cards"
+                        ViewThatFits(in: .horizontal) {
+                            Text("\(deck.cards.count) \(cardWord) · ~\(deck.formattedTotalDuration)")
                                 .fixedSize()
-                            Text("· \(metrics.targetWPM) WPM")
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(palette.textTertiary)
+                            Text("\(deck.cards.count) \(cardWord)")
                                 .fixedSize()
                         }
-                        Text(metrics.summaryLabel)
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundStyle(palette.textSecondary)
-                            .fixedSize()
-                        Text(metrics.formattedDuration)
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundStyle(palette.textSecondary)
-                            .fixedSize()
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            Text(metrics.summaryLabel)
+                                .fixedSize()
+                            Text(metrics.formattedDuration)
+                                .fixedSize()
+                        }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                    )
                 }
+                .font(DanteTypography.metadataMono)
+                .foregroundStyle(palette.textTertiary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(
+                    showWPMPopover ? palette.surfaceHover : Color.clear,
+                    in: RoundedRectangle(cornerRadius: DanteRadius.controlSmall, style: .continuous)
+                )
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(talkingPointsDeck != nil ? "Talking Points card count and pace" : "Speaking pace and read time")
@@ -5332,7 +4949,8 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         Text("Speaking Pace")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
                         Spacer()
                         Text("\(metrics.targetWPM) WPM")
                             .font(.system(size: 12, weight: .semibold, design: .monospaced))
@@ -5354,11 +4972,12 @@ struct ContentView: View {
                         in: Double(ScriptMetrics.minWPM)...Double(ScriptMetrics.maxWPM),
                         step: 5
                     )
+                    .tint(palette.accent)
                     Text("Estimated read time: \(metrics.formattedDuration) for \(metrics.spokenWordCount) spoken words.")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(palette.textSecondary)
 
-                    Divider()
+                    SettingsRowDivider(palette: palette)
 
                     HStack {
                         Text(
@@ -5369,27 +4988,31 @@ struct ContentView: View {
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(palette.textTertiary)
                         Spacer()
-                        Button(settings.hasCalibratedPace ? "Recalibrate…" : "Calibrate My Pace…") {
+                        DanteStudioButton(
+                            settings.hasCalibratedPace ? "Recalibrate…" : "Calibrate Pace…",
+                            style: .secondary,
+                            compact: true,
+                            isDisabled: isRunning,
+                            palette: palette
+                        ) {
                             showWPMPopover = false
                             Task { @MainActor in
                                 openPaceCalibration()
                             }
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(isRunning)
                         .accessibilityIdentifier("macWPMPopoverCalibrateButton")
                     }
                 }
                 .padding(14)
-                .frame(width: 264)
+                .frame(width: 276)
+                .background(palette.elevatedSurface)
                 .preferredColorScheme(settings.appAppearance.colorScheme)
             }
             .help("Adjust target speaking pace (WPM)")
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 9)
-        .background(palette.canvasBackground)
+        .padding(.horizontal, DanteSpacing.spaceLG)
+        .frame(height: DanteLayout.documentHeaderHeight)
+        .background(palette.settingsCardBackground)
     }
 
     private var speakabilityPillColor: Color {
@@ -5412,7 +5035,8 @@ struct ContentView: View {
     }
 
     private var editorFooterBar: some View {
-        HStack(spacing: 6) {
+        let isCompactDock = editorStageAvailableWidth < 680
+        return HStack(spacing: 6) {
             if !StudioFeatureFlags.stageLayoutEnabled {
                 // Adaptive Teleprompter / Cue Cards mode pill (legacy chrome only; lives in Settings → Prompter when stage layout is enabled)
                 ViewThatFits(in: .horizontal) {
@@ -5553,9 +5177,9 @@ struct ContentView: View {
                 let score = speakabilityReport.metrics.speakabilityScore
                 let issueCount = speakabilityReport.diagnostics.count
                 let inlineSummary = issueCount == 0
-                    ? "Ready to read"
-                    : (issueCount == 1 ? "1 line is hard to say" : "\(issueCount) lines are hard to say")
-                let compactSummary = issueCount == 0 ? "Ready" : "\(issueCount) \(issueCount == 1 ? "line" : "lines")"
+                    ? "Reads smoothly"
+                    : (issueCount == 1 ? "1 line hard to say" : "\(issueCount) lines hard to say")
+                let compactSummary = issueCount == 0 ? "Smooth" : "\(issueCount) \(issueCount == 1 ? "line" : "lines")"
                 Button {
                     showTakesHistory = false
                     showWPMPopover = false
@@ -5563,47 +5187,53 @@ struct ContentView: View {
                 } label: {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 5) {
-                            Image(systemName: issueCount == 0 ? "checkmark.circle.fill" : "waveform.and.magnifyingglass")
-                                .font(.system(size: 10, weight: .semibold))
+                            Image(systemName: issueCount == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(speakabilityPillColor)
                             Text(inlineSummary)
-                                .font(.system(size: 11, weight: .medium))
+                                .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(issueCount == 0 ? palette.textPrimary : speakabilityPillColor)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(palette.textTertiary)
                         }
 
                         HStack(spacing: 4) {
-                            Image(systemName: issueCount == 0 ? "checkmark.circle.fill" : "waveform.and.magnifyingglass")
-                                .font(.system(size: 10, weight: .semibold))
+                            Image(systemName: issueCount == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(speakabilityPillColor)
                             Text(compactSummary)
-                                .font(.system(size: 11, weight: .medium))
+                                .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(issueCount == 0 ? palette.textPrimary : speakabilityPillColor)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4.5)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5.5)
                     .background(
-                        issueCount > 0 ? palette.statusWarning.opacity(0.11) : palette.surfaceHover,
-                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        issueCount > 0 ? palette.statusWarning.opacity(0.11) : palette.surface,
+                        in: Capsule()
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        Capsule()
                             .strokeBorder(
-                                showSpeakabilityPopover ? palette.accent : palette.borderSubtle,
+                                showSpeakabilityPopover
+                                    ? palette.accent
+                                    : (issueCount > 0 ? palette.statusWarningText.opacity(0.28) : palette.borderSubtle),
                                 lineWidth: 1
                             )
                     )
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .layoutPriority(1)
                 .accessibilityLabel("Speakability score")
                 .accessibilityValue(
                     issueCount == 0
-                        ? "\(score) out of 100, ready to read aloud"
+                        ? "\(score) out of 100, reads smoothly aloud"
                         : "\(score) out of 100, \(speakabilityPillIssueSummary)"
                 )
                 .help("Inspect Speakability score, breath traps, and read-aloud tips")
@@ -5641,154 +5271,97 @@ struct ContentView: View {
                 }
             }
 
-            Spacer(minLength: 2)
+            Spacer(minLength: DanteSpacing.spaceXS)
                 .layoutPriority(-2)
 
             // Voice-first Ramble button (in stage layout, Ramble lives in StudioStageBarView's New Script menu & ⇧⌘R)
             if !StudioFeatureFlags.stageLayoutEnabled {
-                Button {
+                DanteStudioButton(
+                    "Ramble",
+                    icon: "waveform.badge.mic",
+                    shortcutBadge: "⇧⌘R",
+                    style: .secondary,
+                    compact: true,
+                    isDisabled: isRunning,
+                    palette: palette
+                ) {
                     openRambleSheet()
-                } label: {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 4) {
-                            DanteKeycapBadge(label: "⇧⌘R", palette: palette)
-                            Text("Ramble")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(palette.accentText)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-
-                        Text("Ramble")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(palette.accentText)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-
-                        Image(systemName: "waveform.badge.mic")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(palette.accentText)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(palette.accentSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(palette.accent.opacity(0.35), lineWidth: 1)
-                    )
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .disabled(isRunning)
-                .opacity(isRunning ? 0.45 : 1)
                 .accessibilityLabel("Ramble to Script")
                 .help("Record a freeform voice ramble and turn it into a formatted teleprompter script (⇧⌘R)")
             }
 
-            // One-click Format for Teleprompter (upgraded to consolidated Format ▾ menu when Gemini is enabled;
+            // One-click Format for Teleprompter (upgraded to consolidated Format ▾ popover when Gemini is enabled;
             // keeps Write toolbar <= 5 primary actions per AGENTS.md §6.1).
             if settings.geminiEnabled {
-                Menu {
-                    Button {
-                        triggerFormatForTeleprompter()
-                    } label: {
-                        Label(
-                            editorHasSelection ? "Format Selection for Teleprompter" : "Format for Teleprompter",
+                StudioPopoverDropdownPill(
+                    title: "Format",
+                    icon: "wand.and.stars",
+                    iconColor: palette.accentText,
+                    isDisabled: !canFormatCurrentPage,
+                    options: [
+                        StudioPopoverActionOption(
+                            id: "format",
+                            title: editorHasSelection ? "Format Selection for Teleprompter" : "Format for Teleprompter",
                             systemImage: "wand.and.stars"
-                        )
+                        ),
+                        StudioPopoverActionOption(
+                            id: "tighten",
+                            title: "Tighten to Target Runtime…",
+                            systemImage: "scissors",
+                            isDividerAbove: true
+                        ),
+                        StudioPopoverActionOption(
+                            id: "cues",
+                            title: "Insert Breathing & Stage Cues…",
+                            systemImage: "text.badge.plus"
+                        ),
+                        StudioPopoverActionOption(
+                            id: "shorts",
+                            title: "Adapt as 60s Shorts Cutdown…",
+                            systemImage: "rectangle.portrait.and.arrow.right"
+                        ),
+                        StudioPopoverActionOption(
+                            id: "translate",
+                            title: "Translate for Teleprompter…",
+                            systemImage: "globe"
+                        ),
+                    ],
+                    palette: palette
+                ) { actionID in
+                    switch actionID {
+                    case "format":    triggerFormatForTeleprompter()
+                    case "tighten":   activeAICopilotAction = .tightenToBudget
+                    case "cues":      activeAICopilotAction = .insertStageCues
+                    case "shorts":    activeAICopilotAction = .shortsCutdown
+                    case "translate": activeAICopilotAction = .translateSpoken
+                    default: break
                     }
-                    Divider()
-                    Button {
-                        activeAICopilotAction = .tightenToBudget
-                    } label: {
-                        Label("Tighten to Target Runtime…", systemImage: "scissors")
-                    }
-                    Button {
-                        activeAICopilotAction = .insertStageCues
-                    } label: {
-                        Label("Insert Breathing & Stage Cues…", systemImage: "text.badge.plus")
-                    }
-                    Button {
-                        activeAICopilotAction = .shortsCutdown
-                    } label: {
-                        Label("Adapt as 60s Shorts Cutdown…", systemImage: "rectangle.portrait.and.arrow.right")
-                    }
-                    Button {
-                        activeAICopilotAction = .translateSpoken
-                    } label: {
-                        Label("Translate for Teleprompter…", systemImage: "globe")
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "wand.and.stars")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(palette.accentText)
-                        Text("Format")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(palette.textPrimary)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 7.5, weight: .bold))
-                            .foregroundStyle(palette.textTertiary)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .contentShape(Rectangle())
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                )
-                .disabled(!canFormatCurrentPage)
-                .opacity(canFormatCurrentPage ? 1 : 0.45)
                 .accessibilityLabel("Format and Gemini AI script actions")
                 .help("Format for teleprompter or run Gemini AI script edits (⇧⌘F)")
-            } else {
-                Button {
+            } else if isCompactDock {
+                DanteStudioIconButton(
+                    systemImage: "wand.and.stars",
+                    isDisabled: !canFormatCurrentPage,
+                    size: 28,
+                    palette: palette
+                ) {
                     triggerFormatForTeleprompter()
-                } label: {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "wand.and.stars")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(palette.accentText)
-                            Text(editorHasSelection ? "Format Selection" : "Format")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(palette.textPrimary)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-
-                        HStack(spacing: 5) {
-                            Image(systemName: "wand.and.stars")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(palette.accentText)
-                            Text("Format")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(palette.textPrimary)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-
-                        Image(systemName: "wand.and.stars")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(palette.accentText)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                    )
                 }
-                .buttonStyle(.plain)
-                .disabled(!canFormatCurrentPage)
-                .opacity(canFormatCurrentPage ? 1 : 0.45)
+                .accessibilityLabel(editorHasSelection ? "Format Selection for Teleprompter" : "Format for Teleprompter")
+                .help("Format \(editorHasSelection ? "selection" : "script") into spoken lines (⇧⌘F). Preserves [stage cues] and Undo.")
+            } else {
+                DanteStudioButton(
+                    editorHasSelection ? "Format Selection" : "Format",
+                    icon: "wand.and.stars",
+                    style: .secondary,
+                    compact: true,
+                    isDisabled: !canFormatCurrentPage,
+                    palette: palette
+                ) {
+                    triggerFormatForTeleprompter()
+                }
                 .accessibilityLabel(editorHasSelection ? "Format Selection for Teleprompter" : "Format for Teleprompter")
                 .help("Format \(editorHasSelection ? "selection" : "script") into spoken lines (⇧⌘F). Preserves [stage cues] and Undo.")
             }
@@ -5864,422 +5437,168 @@ struct ContentView: View {
             }
 
             if !StudioFeatureFlags.stageLayoutEnabled {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 6) {
-                    // Table Read (⌥⌘L — avoids macOS Option+Space non-breaking space typing hijack)
-                    Button(action: toggleTableReadAction) {
-                        HStack(spacing: 5) {
-                            Image(systemName: tableReadIcon)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(isTableReadVisible ? palette.accentText : palette.textSecondary)
-                            Text(tableReadFullLabel)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(isTableReadVisible ? palette.accentText : palette.textSecondary)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canStopOrStartTableRead)
-                    .opacity(canStopOrStartTableRead ? 1 : 0.45)
-                    .accessibilityLabel(tableReadAccessibilityLabel)
-                    .help("Table Read with synchronized word highlighting (⌥⌘L)")
-
-                    // Pronunciations quick-fix (⇧⌘P)
-                    Button(action: openPronunciationsAction) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "character.phonetic")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(palette.textSecondary)
-                            Text("Pronunciations")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(palette.textSecondary)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canTriggerAudioTools)
-                    .opacity(canTriggerAudioTools ? 1 : 0.45)
-                    .help("Pronunciation Dictionary & Speakability quick-fix (⇧⌘P)")
-
-                    // Rehearsal Studio (⌥⌘R)
-                    Button(action: openRehearsalAction) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "person.wave.2")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(palette.textSecondary)
-                            Text("Rehearse")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(palette.textSecondary)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canTriggerAudioTools)
-                    .opacity(canTriggerAudioTools ? 1 : 0.45)
-                    .help("Open Rehearsal Studio (⌥⌘R)")
-
-                    // Voiceover Studio (⌥⌘V)
-                    Button(action: openVoiceoverAction) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "waveform.badge.plus")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(palette.textSecondary)
-                            Text("Voiceover")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(palette.textSecondary)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canTriggerAudioTools || !hasAnyContent)
-                    .opacity((canTriggerAudioTools && hasAnyContent) ? 1 : 0.45)
-                    .help("Open Voiceover Studio & Production Export (⌥⌘V)")
-                }
-
-                HStack(spacing: 6) {
-                    Button(action: toggleTableReadAction) {
-                        HStack(spacing: 5) {
-                            Image(systemName: tableReadIcon)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(isTableReadVisible ? palette.accentText : palette.textSecondary)
-                            Text(tableReadCompactLabel)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(isTableReadVisible ? palette.accentText : palette.textSecondary)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canStopOrStartTableRead)
-                    .opacity(canStopOrStartTableRead ? 1 : 0.45)
-                    .accessibilityLabel(tableReadAccessibilityLabel)
-                    .help("Table Read with synchronized word highlighting (⌥⌘L)")
-
-                    Menu {
-                        Button("Rehearsal Studio (⌥⌘R)", systemImage: "person.wave.2", action: openRehearsalAction)
-                        Button("Voiceover Studio (⌥⌘V)", systemImage: "waveform.badge.plus", action: openVoiceoverAction)
-                            .disabled(!hasAnyContent)
-                        Divider()
-                        Button("Pronunciation Dictionary (⇧⌘P)", systemImage: "character.phonetic", action: openPronunciationsAction)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "waveform")
-                                .font(.system(size: 10.5, weight: .semibold))
-                            Text("Audio")
-                                .font(.system(size: 11, weight: .medium))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .foregroundStyle(palette.textSecondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .contentShape(Rectangle())
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                    )
-                    .disabled(!canTriggerAudioTools)
-                    .opacity(canTriggerAudioTools ? 1 : 0.45)
-                    .help("Rehearsal Studio, Voiceover Studio, and Pronunciation Dictionary")
-                }
-
-                Menu {
-                    Button(
-                        "\(tableReadAccessibilityLabel) (⌥⌘L)",
-                        systemImage: tableReadIcon,
-                        action: toggleTableReadAction
-                    )
-                    .disabled(!canStopOrStartTableRead)
-                    Divider()
-                    Button("Rehearsal Studio (⌥⌘R)", systemImage: "person.wave.2", action: openRehearsalAction)
-                    Button("Voiceover Studio (⌥⌘V)", systemImage: "waveform.badge.plus", action: openVoiceoverAction)
-                        .disabled(!hasAnyContent)
-                    Button("Pronunciation Dictionary (⇧⌘P)", systemImage: "character.phonetic", action: openPronunciationsAction)
-                } label: {
-                    Image(systemName: tableReadIcon)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(isTableReadVisible ? palette.accentText : palette.textSecondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 5)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize(horizontal: true, vertical: false)
-                .background(palette.surfaceHover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 1)
+                DanteStudioButton(
+                    tableReadCompactLabel,
+                    icon: tableReadIcon,
+                    style: .secondary,
+                    compact: true,
+                    isDisabled: !canStopOrStartTableRead,
+                    palette: palette,
+                    action: toggleTableReadAction
                 )
-                .disabled(!canTriggerAudioTools && !isTableReadActive)
-                .opacity((canTriggerAudioTools || isTableReadActive) ? 1 : 0.45)
-                .accessibilityLabel("Audio and Studio Tools")
-                .help("Table Read, Rehearsal Studio, Voiceover Studio, and Pronunciations")
-            }
-            } else {
-                // Stage layout Write footer: compact Table Read toggle (within <= 5 primary actions per AGENTS.md §6.1)
-                Button(action: toggleTableReadAction) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 5) {
-                            Image(systemName: tableReadIcon)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(isTableReadVisible ? palette.accentText : palette.textSecondary)
-                            Text(tableReadFullLabel)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(isTableReadVisible ? palette.accentText : palette.textPrimary)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
+                .accessibilityLabel(tableReadAccessibilityLabel)
+                .help("Table Read with synchronized word highlighting (⌥⌘L)")
 
-                        HStack(spacing: 4) {
-                            Image(systemName: tableReadIcon)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(isTableReadVisible ? palette.accentText : palette.textSecondary)
-                            Text(tableReadCompactLabel)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(isTableReadVisible ? palette.accentText : palette.textPrimary)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-
-                        Image(systemName: tableReadIcon)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(isTableReadVisible ? palette.accentText : palette.textSecondary)
+                StudioPopoverDropdownPill(
+                    title: "Audio",
+                    icon: "waveform",
+                    isDisabled: !canTriggerAudioTools,
+                    options: [
+                        StudioPopoverActionOption(id: "rehearse", title: "Rehearsal Studio (⌥⌘R)", systemImage: "person.wave.2"),
+                        StudioPopoverActionOption(
+                            id: "voiceover",
+                            title: "Voiceover Studio (⌥⌘V)",
+                            systemImage: "waveform.badge.plus",
+                            isDisabled: !hasAnyContent
+                        ),
+                        StudioPopoverActionOption(id: "pronunciations", title: "Pronunciation Dictionary (⇧⌘P)", systemImage: "character.phonetic", isDividerAbove: true),
+                    ],
+                    palette: palette
+                ) { id in
+                    switch id {
+                    case "rehearse": openRehearsalAction()
+                    case "voiceover": openVoiceoverAction()
+                    case "pronunciations": openPronunciationsAction()
+                    default: break
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(
-                        isTableReadVisible ? palette.accentSubtle : palette.surfaceHover,
-                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(isTableReadVisible ? palette.accentText.opacity(0.45) : palette.borderSubtle, lineWidth: 1)
-                    )
                 }
-                .buttonStyle(.plain)
-                .disabled(!canStopOrStartTableRead)
-                .opacity(canStopOrStartTableRead ? 1 : 0.45)
+            } else if isCompactDock {
+                DanteStudioIconButton(
+                    systemImage: tableReadIcon,
+                    isActive: isTableReadVisible,
+                    isDisabled: !canStopOrStartTableRead,
+                    size: 28,
+                    palette: palette,
+                    action: toggleTableReadAction
+                )
                 .accessibilityLabel(tableReadAccessibilityLabel)
                 .accessibilityIdentifier("macWriteFooterTableReadButton")
                 .help("Listen to your script read aloud offline at Target WPM (⌥⌘L)")
+            } else {
+                // Stage layout Write action dock: Table Read toggle (within <= 5 primary actions per AGENTS.md §6.1)
+                ViewThatFits(in: .horizontal) {
+                    DanteStudioButton(
+                        tableReadFullLabel,
+                        icon: tableReadIcon,
+                        style: isTableReadActive ? .primary : .secondary,
+                        compact: true,
+                        isDisabled: !canStopOrStartTableRead,
+                        palette: palette,
+                        action: toggleTableReadAction
+                    )
+                    .accessibilityLabel(tableReadAccessibilityLabel)
+                    .accessibilityIdentifier("macWriteFooterTableReadButton")
+                    .help("Listen to your script read aloud offline at Target WPM (⌥⌘L)")
+
+                    DanteStudioButton(
+                        tableReadCompactLabel,
+                        icon: tableReadIcon,
+                        style: isTableReadActive ? .primary : .secondary,
+                        compact: true,
+                        isDisabled: !canStopOrStartTableRead,
+                        palette: palette,
+                        action: toggleTableReadAction
+                    )
+                    .accessibilityLabel(tableReadAccessibilityLabel)
+                    .accessibilityIdentifier("macWriteFooterTableReadButton")
+                    .help("Listen to your script read aloud offline at Target WPM (⌥⌘L)")
+                }
             }
 
-            // Dictate button (compact fallback keeps 840pt window unclipped even while recording)
-            Button {
-                if isRecording {
-                    stopRecording(followFinalText: true)
-                } else {
+            // Dictate button
+            if isCompactDock && !isRecording && !dictation.isStarting && !dictation.isFinalizing {
+                DanteStudioIconButton(
+                    systemImage: "mic",
+                    isDisabled: isRunning || dictation.isStarting || dictation.isFinalizing,
+                    size: 28,
+                    palette: palette
+                ) {
                     startRecording()
                 }
-            } label: {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 5) {
-                        if dictation.isStarting || dictation.isFinalizing {
-                            ProgressView()
-                                .controlSize(.mini)
-                        } else {
-                            Image(systemName: isRecording ? "stop.circle.fill" : "mic")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(isRecording ? palette.statusDanger : palette.textSecondary)
-                        }
-                        Text(dictation.isFinalizing ? "Finishing…" : (isRecording ? "Stop Dictation" : "Dictate"))
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(isRecording ? palette.statusDanger : palette.textSecondary)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-
-                    HStack(spacing: 4) {
-                        if dictation.isStarting || dictation.isFinalizing {
-                            ProgressView()
-                                .controlSize(.mini)
-                        } else {
-                            Image(systemName: isRecording ? "stop.circle.fill" : "mic")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(isRecording ? palette.statusDanger : palette.textSecondary)
-                        }
-                        if isRecording {
-                            Text("Stop")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(palette.statusDanger)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
+                .accessibilityLabel("Dictate")
+                .help("Dictate with " + settings.speechEngine.label + ". Moving the cursor finishes the current phrase.")
+            } else {
+                DanteStudioButton(
+                    dictation.isFinalizing ? "Finishing…" : (isRecording ? "Stop Dictation" : "Dictate"),
+                    icon: isRecording ? "stop.circle.fill" : "mic",
+                    style: isRecording ? .danger : .secondary,
+                    compact: true,
+                    isDisabled: isRunning || dictation.isFinalizing,
+                    isLoading: dictation.isStarting || dictation.isFinalizing,
+                    palette: palette
+                ) {
+                    if isRecording {
+                        stopRecording(followFinalText: true)
+                    } else {
+                        startRecording()
                     }
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(
-                    isRecording ? palette.statusDanger.opacity(0.12) : palette.surfaceHover,
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(isRecording ? palette.statusDanger.opacity(0.4) : palette.borderSubtle, lineWidth: 1)
-                )
-            }
-            .buttonStyle(.plain)
-            .layoutPriority(1)
-            .disabled(isRunning || dictation.isFinalizing)
-            .accessibilityLabel(dictation.isFinalizing ? "Finishing Dictation" : (isRecording ? "Stop Dictation" : "Dictate"))
-            .help("Dictate with " + settings.speechEngine.label + ". Moving the cursor finishes the current phrase.")
-            .opacity(isRunning ? 0.45 : 1)
-
-            if StudioFeatureFlags.stageLayoutEnabled && !isRunning {
-                Button {
-                    selectStudioStage(.rehearse)
-                } label: {
-                    ViewThatFits(in: .horizontal) {
-                        Text("Rehearse →")
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                        Text("Rehearse")
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(palette.textPrimary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(palette.elevatedSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-                .layoutPriority(1.5)
-                .disabled(!hasAnyContent || isRecording)
-                .accessibilityLabel("Go to Rehearse stage")
-                .accessibilityIdentifier("macWriteFooterRehearseButton")
-                .help("Rehearse (⌘2)")
-
-                Button {
-                    selectStudioStage(.film)
-                } label: {
-                    ViewThatFits(in: .horizontal) {
-                        Text("Film (⌘3)")
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                        Text("Film")
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(palette.accentText)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 5)
-                }
-                .buttonStyle(.plain)
-                .layoutPriority(1.2)
-                .disabled(!hasAnyContent || isRecording)
-                .accessibilityLabel("Go to Film stage")
-                .accessibilityIdentifier("macWriteFooterFilmButton")
-                .help("Open Film stage preflight (⌘3)")
+                .layoutPriority(1)
+                .accessibilityLabel(dictation.isFinalizing ? "Finishing Dictation" : (isRecording ? "Stop Dictation" : "Dictate"))
+                .help("Dictate with " + settings.speechEngine.label + ". Moving the cursor finishes the current phrase.")
             }
 
-            // Primary Start Prompter CTA
-            Button {
+            // Single Primary Start / Stop Prompter CTA (redundant inline Rehearse/Film links removed — live in persistent Stage Switcher)
+            let primaryPrompterAction: () -> Void = {
                 if isRunning {
                     stop()
                 } else {
                     run()
                 }
-            } label: {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 5) {
-                        Image(systemName: isRunning ? "stop.fill" : (isOBSTwoWayArmed ? "record.circle.fill" : "play.fill"))
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(isRunning ? "Stop Prompter" : (isOBSTwoWayArmed ? "Start + OBS" : "Start Prompter"))
-                            .font(.system(size: 11, weight: .semibold))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                        if !isRunning {
-                            Text("⌘↩")
-                                .font(.system(size: 9, weight: .medium, design: .monospaced))
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
-                                .background(Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 3, style: .continuous))
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                    }
-
-                    HStack(spacing: 5) {
-                        Image(systemName: isRunning ? "stop.fill" : (isOBSTwoWayArmed ? "record.circle.fill" : "play.fill"))
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(isRunning ? "Stop" : (isOBSTwoWayArmed ? "Start + OBS" : "Start"))
-                            .font(.system(size: 11, weight: .semibold))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    isRunning ? palette.statusDanger : palette.accent,
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                )
             }
-            .buttonStyle(.plain)
+            let primaryPrompterA11yLabel = isRunning
+                ? "Stop Prompter"
+                : (isOBSTwoWayArmed ? "Start Prompter and OBS Recording" : "Start Prompter")
+            ViewThatFits(in: .horizontal) {
+                DanteStudioButton(
+                    isRunning ? "Stop Prompter" : (isOBSTwoWayArmed ? "Start Prompter + OBS" : "Start Prompter"),
+                    icon: isRunning ? "stop.fill" : (isOBSTwoWayArmed ? "record.circle.fill" : "play.fill"),
+                    shortcutBadge: isRunning ? nil : "⌘↩",
+                    style: isRunning ? .recording : .primary,
+                    compact: true,
+                    isDisabled: (!isRunning && !hasAnyContent) || isRecording,
+                    palette: palette,
+                    action: primaryPrompterAction
+                )
+                .accessibilityLabel(primaryPrompterA11yLabel)
+                .help(startPrompterHelpText)
+
+                DanteStudioButton(
+                    isRunning ? "Stop Prompter" : "Start Prompter",
+                    icon: isRunning ? "stop.fill" : (isOBSTwoWayArmed ? "record.circle.fill" : "play.fill"),
+                    style: isRunning ? .recording : .primary,
+                    compact: true,
+                    isDisabled: (!isRunning && !hasAnyContent) || isRecording,
+                    palette: palette,
+                    action: primaryPrompterAction
+                )
+                .accessibilityLabel(primaryPrompterA11yLabel)
+                .help(startPrompterHelpText)
+
+                DanteStudioButton(
+                    isRunning ? "Stop" : "Start",
+                    icon: isRunning ? "stop.fill" : (isOBSTwoWayArmed ? "record.circle.fill" : "play.fill"),
+                    style: isRunning ? .recording : .primary,
+                    compact: true,
+                    isDisabled: (!isRunning && !hasAnyContent) || isRecording,
+                    palette: palette,
+                    action: primaryPrompterAction
+                )
+                .accessibilityLabel(primaryPrompterA11yLabel)
+                .help(startPrompterHelpText)
+            }
             .layoutPriority(2)
-            .disabled((!isRunning && !hasAnyContent) || isRecording)
-            .opacity((!hasAnyContent && !isRunning) || isRecording ? 0.45 : 1)
-            .accessibilityLabel(
-                isRunning
-                    ? "Stop Prompter"
-                    : (isOBSTwoWayArmed ? "Start Prompter and OBS Recording" : "Start Prompter")
-            )
-            .help(startPrompterHelpText)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 9)
-        .background(palette.surface)
     }
 
     // MARK: - Context Menu & Helpers
@@ -6476,10 +5795,14 @@ struct ContentView: View {
             Spacer(minLength: 8)
 
             if service.currentFileURL == nil {
-                Button(
+                DanteStudioButton(
                     existingSibling != nil
                         ? "Switch to \(suggestion.languageName) Variant"
-                        : "Use \(suggestion.languageName) for Script"
+                        : "Use \(suggestion.languageName) for Script",
+                    style: .primary,
+                    compact: true,
+                    isDisabled: service.isPrompterActive,
+                    palette: palette
                 ) {
                     if isRecording { stopRecording() }
                     ignoredLanguageIdentifier = nil
@@ -6490,9 +5813,6 @@ struct ContentView: View {
                         setActiveScriptLocale(suggestion.localeIdentifier)
                     }
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(service.isPrompterActive)
             }
 
             Button {
@@ -6617,10 +5937,9 @@ struct ContentView: View {
 
             Spacer()
 
-            Button("Open Settings") {
+            DanteStudioButton("Open Settings", icon: "gearshape", style: .secondary, palette: palette) {
                 openSettings(tab: .director)
             }
-            .buttonStyle(.bordered)
             .padding(.bottom, 22)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -7270,36 +6589,19 @@ struct ContentView: View {
         isDropTargeted: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: icon)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(isSelected ? palette.accentText : tint)
-                    .frame(width: 14)
-                Text(title)
-                    .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Text("\(count)")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(palette.textTertiary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(
-                isDropTargeted
-                    ? palette.accentSubtle
-                    : (isSelected ? palette.surfaceHover : Color.clear),
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(isDropTargeted ? palette.accent : Color.clear, lineWidth: 1)
-            )
+        StudioSidebarNavRow(
+            title: title,
+            icon: icon,
+            iconTint: tint,
+            isSelected: isSelected,
+            isDropTargeted: isDropTargeted,
+            palette: palette,
+            action: action
+        ) {
+            Text("\(count)")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(palette.textTertiary)
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 8)
     }
 
     private func presentCreateFolderSheet() {

@@ -140,20 +140,23 @@ struct PackagingInspectorCard: View {
                 }
 
                 if let onEditPackaging {
-                    Button(snapshot.hasContent ? "Edit Packaging" : "Add Packaging") {
-                        onEditPackaging()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(isDisabled)
+                    DanteStudioButton(
+                        snapshot.hasContent ? "Edit Packaging" : "Add Packaging",
+                        style: .secondary,
+                        compact: true,
+                        fullWidth: true,
+                        isDisabled: isDisabled,
+                        palette: palette,
+                        action: onEditPackaging
+                    )
                     .accessibilityIdentifier("macInspectorEditPackagingButton")
                 }
             }
-            .padding(10)
+            .padding(DanteSpacing.spaceMD)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(palette.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(palette.settingsCardBackground, in: RoundedRectangle(cornerRadius: DanteRadius.card, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: DanteRadius.card, style: .continuous)
                     .strokeBorder(
                         isDropTargeted ? palette.accentText : palette.borderSubtle,
                         lineWidth: isDropTargeted ? 1.5 : strokeWidth

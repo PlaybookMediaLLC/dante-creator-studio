@@ -636,10 +636,95 @@ final class StudioViewLayoutSmokeTests: XCTestCase {
                     thumbnailStore: thumbStore,
                     thumbnailHydrationRevision: 0,
                     onEditPackaging: {},
-                    onRequestHydrateThumbnail: { _ in }
+                    onRequestHydrateThumbnail: { _ in },
+                    onRewriteHardLinesWithAI: {},
+                    onExtractPronunciationsWithAI: {},
+                    onCritiquePacingWithAI: {}
                 )
                 assertViewLaysOut(rehearseStage, size: size)
             }
+        }
+    }
+
+    func testRedesignedStageBarReviewAndInspectorLayoutCleanlyAtCompactWidths() {
+        let suiteName = "dante.test.redesigned.smoke.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dante-review-smoke-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = TakeHistoryStore(
+            persistence: TakeHistoryPersistence(baseDirectoryURL: tempDir),
+            pruneOrphansOnLaunch: false
+        )
+        let settings = NotchSettings(defaults: defaults, notifyServices: false)
+        let longFolder = DanteFolder(name: "Playbook Quarterly Investor Deep-Dive Series 2026")
+        let script = DanteScript(title: "Why profitable businesses run out of cash", pages: ["Sample text [Pause]"], folderID: longFolder.id)
+
+        for scheme in [ColorScheme.light, .dark] {
+            let palette = DantePalette(colorScheme: scheme)
+
+            // Stage bar with active prompter at compact 600pt stage width
+            let stageBar = StudioStageBarView(
+                scriptTitle: script.displayTitle,
+                activeStage: .film,
+                isInLibrary: false,
+                isSidebarVisible: true,
+                isInspectorVisible: false,
+                isPrompterActive: true,
+                availableWidth: 600,
+                palette: palette,
+                onToggleSidebar: {},
+                onSelectStage: { _ in },
+                onStopPrompter: {},
+                onNewBlankScript: {},
+                onNewFromTemplate: { _ in },
+                onImportFile: {},
+                onOpenRamble: {},
+                onOpenCommandPalette: {},
+                onToggleInspector: {}
+            )
+            assertViewLaysOut(stageBar, size: NSSize(width: 600, height: DanteLayout.stageBarHeight))
+
+            // Review stage with Gemini actions enabled at compact 556pt stage width
+            let reviewStage = StudioReviewStageView(
+                takeHistoryStore: store,
+                settings: settings,
+                scriptID: script.id,
+                scriptTitle: script.displayTitle,
+                latestTakeRecord: nil,
+                palette: palette,
+                onRequestExport: { _, _, _, _, _ in },
+                onFilmAnotherTake: {},
+                onEditScript: {},
+                onOpenPublishPack: {},
+                onOpenFormatsAndAudits: {}
+            )
+            assertViewLaysOut(reviewStage, size: NSSize(width: 556, height: 620))
+
+            // Script Inspector with long Project name at 280pt panel width
+            let inspector = StudioInspectorView(
+                activeScript: script,
+                isExternalFile: false,
+                externalFileName: nil,
+                folders: [longFolder],
+                activePreset: CreatorPreset.preset(for: .youtubeStudio),
+                targetWPM: 150,
+                metrics: script.metrics,
+                hookVariants: ["Hook A"],
+                linkedFileName: nil,
+                speechLocale: "en-US",
+                palette: palette,
+                onApplyPreset: { _ in },
+                onUpdateTargetWPM: { _ in },
+                onAssignFolder: { _ in },
+                onAddTag: { _ in },
+                onRemoveTag: { _ in },
+                onOpenLinkMarkdown: {},
+                onClose: {},
+                onEditPackaging: {}
+            )
+            assertViewLaysOut(inspector, size: NSSize(width: DanteLayout.inspectorWidth, height: 700))
         }
     }
 

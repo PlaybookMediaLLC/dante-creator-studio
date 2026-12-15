@@ -208,4 +208,49 @@ final class WCAGContrastTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(SRGB(light.textPrimary).contrastRatio(against: lightHighlightBg), 4.5)
         }
     }
+
+    func testStageCueTokensMeetWCAGContrastAcrossLightDarkAndIncreasedContrast() {
+        let lightCard = SRGB(DantePalette(colorScheme: .light).settingsCardBackground)
+        let darkCard = SRGB(DantePalette(colorScheme: .dark).settingsCardBackground)
+
+        let lightStd = DantePalette.stageCueTokens(isDark: false, increasedContrast: false)
+        let lightStdBg = SRGB(
+            r: lightStd.background.red,
+            g: lightStd.background.green,
+            b: lightStd.background.blue,
+            a: lightStd.background.alpha
+        ).composited(over: lightCard)
+        let lightStdFg = SRGB(r: lightStd.foreground.red, g: lightStd.foreground.green, b: lightStd.foreground.blue)
+        XCTAssertGreaterThanOrEqual(lightStdFg.contrastRatio(against: lightStdBg), 5.7)
+
+        let lightHC = DantePalette.stageCueTokens(isDark: false, increasedContrast: true)
+        let lightHCBg = SRGB(
+            r: lightHC.background.red,
+            g: lightHC.background.green,
+            b: lightHC.background.blue,
+            a: lightHC.background.alpha
+        ).composited(over: lightCard)
+        let lightHCFg = SRGB(r: lightHC.foreground.red, g: lightHC.foreground.green, b: lightHC.foreground.blue)
+        XCTAssertGreaterThanOrEqual(lightHCFg.contrastRatio(against: lightHCBg), 7.5)
+
+        let darkStd = DantePalette.stageCueTokens(isDark: true, increasedContrast: false)
+        let darkStdBg = SRGB(
+            r: darkStd.background.red,
+            g: darkStd.background.green,
+            b: darkStd.background.blue,
+            a: darkStd.background.alpha
+        ).composited(over: darkCard)
+        let darkStdFg = SRGB(r: darkStd.foreground.red, g: darkStd.foreground.green, b: darkStd.foreground.blue)
+        XCTAssertGreaterThanOrEqual(darkStdFg.contrastRatio(against: darkStdBg), 6.5)
+
+        let darkHC = DantePalette.stageCueTokens(isDark: true, increasedContrast: true)
+        let darkHCBg = SRGB(
+            r: darkHC.background.red,
+            g: darkHC.background.green,
+            b: darkHC.background.blue,
+            a: darkHC.background.alpha
+        ).composited(over: darkCard)
+        let darkHCFg = SRGB(r: darkHC.foreground.red, g: darkHC.foreground.green, b: darkHC.foreground.blue)
+        XCTAssertGreaterThanOrEqual(darkHCFg.contrastRatio(against: darkHCBg), 8.5)
+    }
 }

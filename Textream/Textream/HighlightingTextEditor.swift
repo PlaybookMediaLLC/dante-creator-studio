@@ -16,9 +16,103 @@ extension NSFont {
     }
 }
 
+extension NSAttributedString.Key {
+    /// Custom attribute rendered by `StageCueLayoutManager` as a rounded translucent pill behind `[stage cues]`.
+    static let danteStageCuePillBackground = NSAttributedString.Key("danteStageCuePillBackground")
+    /// Optional subtle pill border drawn by `StageCueLayoutManager` in Increased Contrast mode.
+    static let danteStageCuePillBorder = NSAttributedString.Key("danteStageCuePillBorder")
+}
+
+/// Custom TextKit 1 `NSLayoutManager` that draws crisp rounded pill highlights for `[stage cues]`
+/// behind native AppKit selection and caret rendering without embedding controls or altering text storage.
+final class StageCueLayoutManager: NSLayoutManager {
+    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        if glyphsToShow.length > 0,
+           let textStorage,
+           textStorage.length > 0,
+           let container = textContainers.first,
+           let context = NSGraphicsContext.current {
+            let rawCharRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+            let storageBounds = NSRange(location: 0, length: textStorage.length)
+            let clampedCharRange = rawCharRange.location == NSNotFound
+                ? NSRange(location: 0, length: 0)
+                : NSIntersectionRange(rawCharRange, storageBounds)
+
+            if clampedCharRange.length > 0 {
+                context.saveGraphicsState()
+                defer { context.restoreGraphicsState() }
+
+                let containerMinX = origin.x + container.lineFragmentPadding
+                let containerMaxX = origin.x + max(container.lineFragmentPadding, container.size.width - container.lineFragmentPadding)
+
+                textStorage.enumerateAttribute(.danteStageCuePillBackground, in: clampedCharRange, options: []) { value, range, _ in
+                    guard let fillColor = value as? NSColor,
+                          range.length > 0,
+                          range.location != NSNotFound,
+                          NSMaxRange(range) <= textStorage.length else { return }
+
+                    let borderColor = textStorage.attribute(.danteStageCuePillBorder, at: range.location, effectiveRange: nil) as? NSColor
+                    let cueFont = textStorage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont
+                    let typographicLineHeight: CGFloat? = cueFont.map { self.defaultLineHeight(for: $0) }
+                    let fullCueGlyphRange = self.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+                    guard fullCueGlyphRange.length > 0, fullCueGlyphRange.location != NSNotFound else { return }
+
+                    self.enumerateLineFragments(forGlyphRange: fullCueGlyphRange) { lineRect, usedRect, lineContainer, lineGlyphRange, _ in
+                        guard lineContainer === container else { return }
+                        let segmentGlyphRange = NSIntersectionRange(fullCueGlyphRange, lineGlyphRange)
+                        guard segmentGlyphRange.length > 0 else { return }
+
+                        var segRect = self.boundingRect(forGlyphRange: segmentGlyphRange, in: container)
+                        guard !segRect.isEmpty else { return }
+
+                        // Clamp horizontally to used line glyphs so wrapped LTR/RTL cues never paint blank margin bars.
+                        let clampedMinX = max(segRect.minX, usedRect.minX)
+                        let clampedMaxX = min(segRect.maxX, usedRect.maxX)
+                        guard clampedMaxX > clampedMinX else { return }
+                        segRect.origin.x = clampedMinX
+                        segRect.size.width = clampedMaxX - clampedMinX
+
+                        // Keep pill height hugging typographic glyphs (excluding trailing lineSpacing / paragraphSpacing)
+                        // and strictly within lineRect vertically so adjacent/wrapped lines never overlap or clip dirty rects.
+                        let targetHeight: CGFloat
+                        if let typographicLineHeight {
+                            targetHeight = min(lineRect.height, min(usedRect.height, typographicLineHeight + 2))
+                        } else {
+                            targetHeight = min(lineRect.height, usedRect.height)
+                        }
+                        segRect.origin.y = lineRect.minY
+                        segRect.size.height = targetHeight
+
+                        var shifted = segRect.offsetBy(dx: origin.x, dy: origin.y)
+                        let paddedMinX = max(containerMinX - 2, shifted.minX - 2.5)
+                        let paddedMaxX = min(containerMaxX + 2, shifted.maxX + 2.5)
+                        shifted.origin.x = paddedMinX
+                        shifted.size.width = max(0, paddedMaxX - paddedMinX)
+
+                        let fillPath = NSBezierPath(roundedRect: shifted, xRadius: 5, yRadius: 5)
+                        fillColor.setFill()
+                        fillPath.fill()
+
+                        if let borderColor {
+                            let strokeRect = shifted.insetBy(dx: 0.5, dy: 0.5)
+                            if strokeRect.width > 1, strokeRect.height > 1 {
+                                let strokePath = NSBezierPath(roundedRect: strokeRect, xRadius: 4.5, yRadius: 4.5)
+                                borderColor.setStroke()
+                                strokePath.lineWidth = 1
+                                strokePath.stroke()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+    }
+}
+
 /// Explicit TextKit 1 `NSTextView` subclass providing IME `unmarkText()` refresh,
-/// hover tracking for Speakability diagnostics, glyph-accurate hit-testing, and
-/// drag-and-drop script/presentation file imports (`.md`, `.docx`, `.rtf`, `.txt`, `.pptx`, `.key`, `.dante`).
+/// hover tracking for Speakability diagnostics, glyph-accurate hit-testing, appearance-change restyling,
+/// and drag-and-drop script/presentation file imports (`.md`, `.docx`, `.rtf`, `.txt`, `.pptx`, `.key`, `.dante`).
 final class SpeakabilityTextView: NSTextView {
     private static let importExtensions: Set<String> = [
         "dante", "md", "markdown", "txt", "docx", "rtf", "pptx", "key"
@@ -58,6 +152,11 @@ final class SpeakabilityTextView: NSTextView {
             guard let self else { return }
             self.speakabilityCoordinator?.fulfillPendingEditorFocusIfPossible(on: self)
         }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        speakabilityCoordinator?.handleEffectiveAppearanceChanged(self)
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -204,7 +303,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var text: String
-    var font: NSFont = .systemFont(ofSize: 15, weight: .regular)
+    var font: NSFont = .systemFont(ofSize: 16, weight: .regular)
     var isFocused: FocusState<Bool>.Binding?
     /// Range of newly dictated text to highlight with a bump effect
     var highlightRange: NSRange? = nil
@@ -245,9 +344,12 @@ struct HighlightingTextEditor: NSViewRepresentable {
     var hasPendingStructuralUndo: Bool = false
     var editorFocusRequestID: UUID? = nil
     var onConsumeEditorFocusRequest: ((UUID) -> Void)? = nil
+    /// Optional contrast override used in tests and previews; defaults to nil (follows system/SwiftUI contrast).
+    var increasedContrastOverride: Bool? = nil
 
     var prefersIncreasedContrast: Bool {
-        colorSchemeContrast == .increased || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        if let increasedContrastOverride { return increasedContrastOverride }
+        return colorSchemeContrast == .increased || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
     }
 
     func makeCoordinator() -> Coordinator {
@@ -265,10 +367,10 @@ struct HighlightingTextEditor: NSViewRepresentable {
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = false
 
-        // Explicit TextKit 1 stack (NSTextStorage + NSLayoutManager + NSTextContainer)
-        // for deterministic glyph geometry and Layer-2 temporary attributes on macOS 15 & 26.
+        // Explicit TextKit 1 stack (NSTextStorage + StageCueLayoutManager + NSTextContainer)
+        // for deterministic glyph geometry, rounded stage-cue pills, and Layer-2 temporary attributes on macOS 15 & 26.
         let textStorage = NSTextStorage()
-        let layoutManager = NSLayoutManager()
+        let layoutManager = StageCueLayoutManager()
         layoutManager.allowsNonContiguousLayout = true
         let textContainer = NSTextContainer(
             containerSize: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
@@ -287,7 +389,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         textView.isRichText = false
         textView.drawsBackground = false
         textView.insertionPointColor = .labelColor
-        textView.textContainerInset = NSSize(width: 0, height: 12)
+        textView.textContainerInset = NSSize(width: 0, height: 24)
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
@@ -310,8 +412,10 @@ struct HighlightingTextEditor: NSViewRepresentable {
         scrollView.documentView = textView
         context.coordinator.textView = textView
         context.coordinator.scrollView = scrollView
+        let initialAppKitTraits = Coordinator.appearanceTraits(for: textView.effectiveAppearance)
+        let initialIncreaseContrast = increasedContrastOverride ?? (prefersIncreasedContrast || initialAppKitTraits.isHighContrast)
         context.coordinator.lastColorScheme = colorScheme
-        context.coordinator.lastIncreaseContrast = prefersIncreasedContrast
+        context.coordinator.lastIncreaseContrast = initialIncreaseContrast
         context.coordinator.lastFont = font
         context.coordinator.lastDocumentIdentity = documentIdentity
         context.coordinator.installToolTipOwner(on: scrollView, textView: textView)
@@ -324,7 +428,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         context.coordinator.applyDiagnosticUnderlines(
             on: textView,
             colorScheme: colorScheme,
-            increaseContrast: prefersIncreasedContrast
+            increaseContrast: initialIncreaseContrast
         )
         context.coordinator.applyPlaybackTemporaryHighlight(textView, range: playbackHighlightRange)
 
@@ -370,7 +474,8 @@ struct HighlightingTextEditor: NSViewRepresentable {
             textView.setAccessibilityIdentifier(accessibilityIdentifier)
         }
 
-        let increaseContrast = prefersIncreasedContrast
+        let appKitTraits = Coordinator.appearanceTraits(for: textView.effectiveAppearance)
+        let increaseContrast = increasedContrastOverride ?? (prefersIncreasedContrast || appKitTraits.isHighContrast)
         let appearanceChanged = coordinator.lastColorScheme != colorScheme
         let contrastChanged = coordinator.lastIncreaseContrast != increaseContrast
         let fontChanged = coordinator.lastFont != font
@@ -572,6 +677,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
         private var cachedBaseFont: NSFont?
         private var cachedBoldFont: NSFont?
         private var cachedHeadingFont: NSFont?
+        private var cachedCueFont: NSFont?
         private var lastDiagnosticsSignature: DiagnosticsSignature?
         private var hoveredDiagnosticRange: NSRange?
         private var lastAppliedBumpRange: NSRange?
@@ -830,7 +936,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
             } else {
                 isDark = textView.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             }
-            let increaseContrast = lastIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            let increaseContrast = parent.increasedContrastOverride ?? (lastIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
             if isDark {
                 return increaseContrast
                     ? NSColor(srgbRed: 153.0 / 255.0, green: 179.0 / 255.0, blue: 255.0 / 255.0, alpha: 1.0)
@@ -862,7 +968,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
             guard let textStorage = textView.textStorage,
                   Self.isValidRange(range, length: textStorage.length) else { return }
             let accent = playbackAccentColor(for: textView)
-            let increaseContrast = lastIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            let increaseContrast = parent.increasedContrastOverride ?? (lastIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
             let attrs: [NSAttributedString.Key: Any] = [
                 .backgroundColor: accent.withAlphaComponent(increaseContrast ? 0.34 : 0.22),
                 .underlineStyle: NSUnderlineStyle.thick.rawValue,
@@ -926,7 +1032,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
                     && NSIntersectionRange(diag.utf16Range, dirtyRange).length > 0
             }
             guard !overlapping.isEmpty else { return }
-            let increaseContrast = lastIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            let increaseContrast = parent.increasedContrastOverride ?? (lastIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
             let ordered = overlapping.sorted { lhs, rhs in
                 let lp = Self.paintOrder(for: lhs.kind)
                 let rp = Self.paintOrder(for: rhs.kind)
@@ -973,7 +1079,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
                 sanitizedRange = nil
             }
 
-            let effectiveIncreaseContrast = lastIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            let effectiveIncreaseContrast = parent.increasedContrastOverride ?? (lastIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
             let appearanceSignature = "\(String(describing: lastColorScheme))|\(effectiveIncreaseContrast)"
             let rangeChanged = sanitizedRange != appliedPlaybackRange
             let appearanceChanged = sanitizedRange != nil && lastPlaybackAppearanceSignature != appearanceSignature
@@ -1016,7 +1122,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
             lastStyledLength = textView.string.utf16.count
             if let colorScheme = lastColorScheme {
                 lastDiagnosticsSignature = nil
-                let increaseContrast = lastIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+                let increaseContrast = parent.increasedContrastOverride ?? (lastIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
                 applyDiagnosticUnderlines(
                     on: textView,
                     colorScheme: colorScheme,
@@ -1029,6 +1135,39 @@ struct HighlightingTextEditor: NSViewRepresentable {
             }
         }
 
+        static func appearanceTraits(for appearance: NSAppearance) -> (isDark: Bool, isHighContrast: Bool) {
+            let name = appearance.name
+            let isExplicitHC = (
+                name == .accessibilityHighContrastAqua ||
+                name == .accessibilityHighContrastDarkAqua ||
+                name == .accessibilityHighContrastVibrantLight ||
+                name == .accessibilityHighContrastVibrantDark
+            )
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return (isDark, isExplicitHC)
+        }
+
+        func handleEffectiveAppearanceChanged(_ textView: SpeakabilityTextView) {
+            guard !isUpdating else { return }
+            let traits = Self.appearanceTraits(for: textView.effectiveAppearance)
+            let nextScheme: ColorScheme = traits.isDark ? .dark : .light
+            let nextContrast = parent.increasedContrastOverride ?? (traits.isHighContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
+            guard lastColorScheme != nextScheme || lastIncreaseContrast != nextContrast else { return }
+            lastColorScheme = nextScheme
+            lastIncreaseContrast = nextContrast
+            guard !textView.hasMarkedText() else {
+                needsHighlightingAfterMarkedText = true
+                return
+            }
+            clearHoveredRange(on: textView)
+            applyHighlighting(textView, fullDocument: true)
+            applyDiagnosticUnderlines(
+                on: textView,
+                colorScheme: nextScheme,
+                increaseContrast: nextContrast
+            )
+        }
+
         // MARK: - Layer 1: Base Text + Vocal Emphasis + Headings + [Stage Cues] (O(N))
 
         func defaultTypingAttributes() -> [NSAttributedString.Key: Any] {
@@ -1037,29 +1176,52 @@ struct HighlightingTextEditor: NSViewRepresentable {
 
         private func defaultTypingAttributesWithParagraphStyle(for text: String) -> (attributes: [NSAttributedString.Key: Any], paragraphStyle: NSParagraphStyle) {
             let paragraphStyle = NSMutableParagraphStyle()
-            paragraphStyle.lineSpacing = 5
+            // ~1.55x target line height (e.g. ~24.8pt at 16pt SF Pro) and 12pt paragraph spacing
+            paragraphStyle.lineSpacing = max(5, (parent.font.pointSize * 0.36).rounded())
+            paragraphStyle.paragraphSpacing = 12
             paragraphStyle.baseWritingDirection = (PromptTextDirection.inferred(from: text) == .rightToLeft)
                 ? .rightToLeft
                 : .leftToRight
+            let isDark: Bool
+            if let cachedScheme = lastColorScheme {
+                isDark = (cachedScheme == .dark)
+            } else if let textView {
+                isDark = textView.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            } else {
+                isDark = false
+            }
+            let primaryInk = isDark
+                ? NSColor(srgbRed: 244.0 / 255.0, green: 244.0 / 255.0, blue: 245.0 / 255.0, alpha: 1.0)
+                : NSColor(srgbRed: 17.0 / 255.0, green: 17.0 / 255.0, blue: 19.0 / 255.0, alpha: 1.0)
             let attributes: [NSAttributedString.Key: Any] = [
                 .font: parent.font,
-                .foregroundColor: NSColor.labelColor,
+                .foregroundColor: primaryInk,
                 .paragraphStyle: paragraphStyle
             ]
             return (attributes, paragraphStyle)
         }
 
-        private func ensureDerivedFonts(for base: NSFont) -> (bold: NSFont, heading: NSFont) {
+        private func ensureDerivedFonts(for base: NSFont) -> (bold: NSFont, heading: NSFont, cue: NSFont) {
             if let cachedBaseFont, cachedBaseFont == base,
-               let bold = cachedBoldFont, let heading = cachedHeadingFont {
-                return (bold, heading)
+               let bold = cachedBoldFont, let heading = cachedHeadingFont, let cue = cachedCueFont {
+                return (bold, heading, cue)
             }
             let bold = NSFontManager.shared.convert(base, toHaveTrait: .boldFontMask)
-            let heading = NSFont.systemFont(ofSize: base.pointSize + 2, weight: .semibold)
+            let isPlainSystem = base.familyName == NSFont.systemFont(ofSize: base.pointSize).familyName
+            let heading: NSFont = isPlainSystem
+                ? NSFont.systemFont(ofSize: base.pointSize + 2, weight: .semibold)
+                : NSFontManager.shared.convert(
+                    NSFontManager.shared.convert(base, toSize: base.pointSize + 2),
+                    toHaveTrait: .boldFontMask
+                )
+            let cue: NSFont = isPlainSystem
+                ? NSFont.systemFont(ofSize: base.pointSize, weight: .medium)
+                : base
             cachedBaseFont = base
             cachedBoldFont = bold
             cachedHeadingFont = heading
-            return (bold, heading)
+            cachedCueFont = cue
+            return (bold, heading, cue)
         }
 
         func applyHighlighting(_ textView: NSTextView, fullDocument: Bool = true) {
@@ -1104,7 +1266,7 @@ struct HighlightingTextEditor: NSViewRepresentable {
             } else {
                 isDark = textView.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             }
-            let increaseContrast = lastIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            let increaseContrast = parent.increasedContrastOverride ?? (lastIncreaseContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
 
             // Distinct WCAG AA/AAA vocal-emphasis violet so **bold** never collides with amber/coral Speakability underlines.
             let emphasisTint: NSColor
@@ -1183,25 +1345,20 @@ struct HighlightingTextEditor: NSViewRepresentable {
             }
 
             // 2. Highlight [bracket] stage cues (O(N), respecting \[escaped\] brackets & nested cues)
-            // with non-italic high-contrast tint compatible with OpenDyslexic3-Regular.ttf (#97)
-            let cueForeground: NSColor
-            if increaseContrast {
-                cueForeground = NSColor.labelColor.withAlphaComponent(0.86)
-            } else if isDark {
-                cueForeground = NSColor.secondaryLabelColor
-            } else {
-                // Darkened light-mode cue ink achieves >= 4.5:1 WCAG AA contrast over 0.12 cue tint.
-                cueForeground = NSColor.labelColor.withAlphaComponent(0.72)
-            }
-            let cueBackground: NSColor = increaseContrast
-                ? NSColor.secondaryLabelColor.withAlphaComponent(0.16)
-                : NSColor.secondaryLabelColor.withAlphaComponent(0.12)
-            let annotationAttributes: [NSAttributedString.Key: Any] = [
-                .font: parent.font,
+            // using explicit appearance-resolved WCAG AA (>= 5.7:1) tokens from `DantePalette`
+            // with rounded pill backgrounds drawn by `StageCueLayoutManager` behind native selection.
+            let cueTokens = DantePalette.stageCueTokens(isDark: isDark, increasedContrast: increaseContrast)
+            let cueForeground = cueTokens.foreground.nsColor
+            let cueBackground = cueTokens.background.nsColor
+            var annotationAttributes: [NSAttributedString.Key: Any] = [
+                .font: derived.cue,
                 .foregroundColor: cueForeground,
-                .backgroundColor: cueBackground,
+                .danteStageCuePillBackground: cueBackground,
                 .paragraphStyle: paragraphStyle
             ]
+            if increaseContrast {
+                annotationAttributes[.danteStageCuePillBorder] = cueTokens.border.nsColor
+            }
             for localRange in StageCueParser.cueUTF16Ranges(in: sliceText) {
                 let globalRange = NSRange(
                     location: targetRange.location + localRange.location,
