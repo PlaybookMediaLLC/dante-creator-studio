@@ -214,47 +214,52 @@ nonisolated final class RambleAudioTapBridge: Sendable {
         onLevel: (@Sendable (CGFloat, CGFloat, Bool) -> Void)? = nil,
         onFormatChange: @escaping @Sendable () -> Void
     ) -> Bool {
-        let hwFormat = inputNode.outputFormat(forBus: 0)
-        guard hwFormat.sampleRate > 0,
-              hwFormat.channelCount > 0,
-              hwFormat.commonFormat != .otherFormat else {
+        guard AudioInputFormatValidation.validateCaptureSource(node: inputNode, bus: 0) != nil else {
             return false
         }
 
         inputNode.removeTap(onBus: 0)
         // Pass format: nil so CoreAudio delivers the hardware's native format
-        // without crashing on Bluetooth HFP (16 kHz) or USB-C (48 kHz) routes.
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
-            guard buffer.frameLength > 0 else { return }
-            if let inputGate, !inputGate.isOpen {
-                bridge.recordLevel(rms: 0, peak: 0, isClipping: false)
-                return
-            }
-            let fingerprint = AudioFormatFingerprint.from(audioFormat: buffer.format)
-            if bridge.consume(buffer: buffer, incomingFingerprint: fingerprint) {
-                onFormatChange()
-                return
-            }
-
-            if let meter = AudioSampleLevelMeter.measure(from: buffer) {
-                if let onLevel {
-                    let now = ProcessInfo.processInfo.systemUptime
-                    if let sample = bridge.coalescedLevel(
-                        rms: meter.rmsLinear,
-                        peak: meter.peakLinear,
-                        isClipping: meter.isClipping,
-                        at: now
-                    ) {
-                        onLevel(sample.rms, sample.peak, sample.isClipping)
+        // without crashing on Bluetooth HFP (16 kHz) or USB-C (48 kHz) routes,
+        // guarded by an ObjC @try/@catch boundary against TOCTOU route transitions.
+        do {
+            try DanteObjCExceptionCatcher.execute {
+                inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
+                    guard buffer.frameLength > 0 else { return }
+                    if let inputGate, !inputGate.isOpen {
+                        bridge.recordLevel(rms: 0, peak: 0, isClipping: false)
+                        return
                     }
-                } else {
-                    bridge.recordLevel(
-                        rms: meter.rmsLinear,
-                        peak: meter.peakLinear,
-                        isClipping: meter.isClipping
-                    )
+                    let fingerprint = AudioFormatFingerprint.from(audioFormat: buffer.format)
+                    if bridge.consume(buffer: buffer, incomingFingerprint: fingerprint) {
+                        onFormatChange()
+                        return
+                    }
+
+                    if let meter = AudioSampleLevelMeter.measure(from: buffer) {
+                        if let onLevel {
+                            let now = ProcessInfo.processInfo.systemUptime
+                            if let sample = bridge.coalescedLevel(
+                                rms: meter.rmsLinear,
+                                peak: meter.peakLinear,
+                                isClipping: meter.isClipping,
+                                at: now
+                            ) {
+                                onLevel(sample.rms, sample.peak, sample.isClipping)
+                            }
+                        } else {
+                            bridge.recordLevel(
+                                rms: meter.rmsLinear,
+                                peak: meter.peakLinear,
+                                isClipping: meter.isClipping
+                            )
+                        }
+                    }
                 }
             }
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            return false
         }
         return true
     }

@@ -147,8 +147,7 @@ final class MacAudioMeterMonitor {
         }
 
         let inputNode = engine.inputNode
-        let format = inputNode.outputFormat(forBus: 0)
-        guard format.channelCount > 0, format.sampleRate > 0 else {
+        guard let format = AudioInputFormatValidation.validateCaptureSource(node: inputNode, bus: 0) else {
             statusMessage = "No active microphone input detected."
             return
         }
@@ -164,7 +163,14 @@ final class MacAudioMeterMonitor {
                 self.level = normalized
             }
         }
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format, block: tapBlock)
+        do {
+            try AudioInputTapGuard.installTapSafely(on: inputNode, bus: 0, bufferSize: 1024, format: format, block: tapBlock)
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            self.statusMessage = "Couldn't start microphone test: \(error.localizedDescription)"
+            self.isRunning = false
+            return
+        }
 
         do {
             try engine.start()

@@ -955,7 +955,7 @@ class TextreamService: NSObject, ObservableObject {
 
     func hideMainWindow() {
         DispatchQueue.main.async {
-            for window in NSApp.windows where !(window is NSPanel) {
+            for window in NSApp.windows where AppWindowLifecyclePolicy.isMainStudioWindowCandidate(window) {
                 window.makeFirstResponder(nil)
                 window.orderOut(nil)
             }

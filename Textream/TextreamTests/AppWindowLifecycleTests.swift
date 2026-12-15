@@ -73,4 +73,74 @@ final class AppWindowLifecycleTests: XCTestCase {
         service.savedPages = ["Original"]
         XCTAssertTrue(service.confirmDiscardIfNeeded())
     }
+
+    func testAppDelegatePreventsTerminationAfterLastWindowClosedWhenMainWindowHidesForPrompter() {
+        let delegate = AppDelegate()
+        let selector = #selector(NSApplicationDelegate.applicationShouldTerminateAfterLastWindowClosed(_:))
+        XCTAssertTrue(
+            delegate.responds(to: selector),
+            "AppDelegate must implement applicationShouldTerminateAfterLastWindowClosed(_:) so hiding the single Window scene for Start Prompter or hide-on-close never terminates the app"
+        )
+        let protocolDelegate: NSApplicationDelegate = delegate
+        let shouldTerminate = protocolDelegate.applicationShouldTerminateAfterLastWindowClosed?(NSApplication.shared)
+        XCTAssertEqual(
+            shouldTerminate,
+            false,
+            "Hiding or closing the main Studio window while PrompterPanel (NSPanel) is active or during hide-on-close must never trigger AppKit last-window termination"
+        )
+    }
+
+    func testLifecyclePolicyNeverTerminatesAfterLastWindowClosedAcrossActivationPolicies() {
+        let policies: [NSApplication.ActivationPolicy] = [.regular, .accessory, .prohibited]
+        for policy in policies {
+            XCTAssertFalse(
+                AppWindowLifecyclePolicy.shouldTerminateAfterLastWindowClosed(
+                    activationPolicy: policy,
+                    isPrompterActive: false
+                ),
+                "Automatic last-window-closed timer must never terminate for policy \(policy.rawValue) when idle"
+            )
+            XCTAssertFalse(
+                AppWindowLifecyclePolicy.shouldTerminateAfterLastWindowClosed(
+                    activationPolicy: policy,
+                    isPrompterActive: true
+                ),
+                "Automatic last-window-closed timer must never terminate for policy \(policy.rawValue) while prompter is active"
+            )
+        }
+    }
+
+    func testMainStudioWindowCandidateExcludesPanelsSheetsAndAuxiliaryNonMainWindows() {
+        XCTAssertTrue(
+            AppWindowLifecyclePolicy.isMainStudioWindowCandidate(
+                isPanel: false,
+                hasSheetParent: false,
+                canBecomeMain: true
+            )
+        )
+        XCTAssertFalse(
+            AppWindowLifecyclePolicy.isMainStudioWindowCandidate(
+                isPanel: true,
+                hasSheetParent: false,
+                canBecomeMain: true
+            ),
+            "NSPanel overlays (PrompterPanel) must never be selected as the main Studio window"
+        )
+        XCTAssertFalse(
+            AppWindowLifecyclePolicy.isMainStudioWindowCandidate(
+                isPanel: false,
+                hasSheetParent: true,
+                canBecomeMain: true
+            ),
+            "Attached sheets must never be selected as the main Studio window"
+        )
+        XCTAssertFalse(
+            AppWindowLifecyclePolicy.isMainStudioWindowCandidate(
+                isPanel: false,
+                hasSheetParent: false,
+                canBecomeMain: false
+            ),
+            "Auxiliary macOS system windows (e.g., TUINSWindow with canBecomeMain == false) must be excluded"
+        )
+    }
 }

@@ -875,11 +875,10 @@ class SpeechRecognizer {
         #else
         let inputNode = captureEngine.inputNode
         #endif
-        let hardwareFormat = inputNode.outputFormat(forBus: 0)
 
-        // Guard against invalid format during device transitions (e.g. mic switch)
-        guard hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0 else {
-            // Retry after a longer delay to let the audio system settle
+        // Guard against invalid hardware/bus formats during device transitions (e.g., Bluetooth HFP wake-up or mic switch).
+        guard let hardwareFormat = AudioInputFormatValidation.validateCaptureSource(node: inputNode, bus: 0) else {
+            cleanupRecognition()
             if retryCount < maxRetries {
                 retryCount += 1
                 scheduleBeginRecognition(after: 0.5)
@@ -918,44 +917,56 @@ class SpeechRecognizer {
         var framesSinceWaveformUpdate = waveformFrameInterval
         var wasGateOpen = true
 
-        inputNode.installTap(
-            onBus: 0,
-            bufferSize: speechCaptureBufferSize(for: tapFormat),
-            format: tapFormat
-        ) { [weak self] buffer, _ in
-            let gateSnapshot = AudioInputGate.shared.snapshot()
-            guard gateSnapshot.isOpen else {
-                if wasGateOpen {
-                    wasGateOpen = false
-                    self?.resetLocalConverterOnGateClose()
+        do {
+            try AudioInputTapGuard.installTapSafely(
+                on: inputNode,
+                bus: 0,
+                bufferSize: speechCaptureBufferSize(for: tapFormat),
+                format: tapFormat
+            ) { [weak self] buffer, _ in
+                let gateSnapshot = AudioInputGate.shared.snapshot()
+                guard gateSnapshot.isOpen else {
+                    if wasGateOpen {
+                        wasGateOpen = false
+                        self?.resetLocalConverterOnGateClose()
+                    }
+                    return
                 }
-                return
-            }
-            wasGateOpen = true
-            self?.appendBufferToRequest(buffer)
+                wasGateOpen = true
+                self?.appendBufferToRequest(buffer)
 
-            framesSinceWaveformUpdate &+= buffer.frameLength
-            guard framesSinceWaveformUpdate >= waveformFrameInterval else { return }
-            framesSinceWaveformUpdate %= waveformFrameInterval
+                framesSinceWaveformUpdate &+= buffer.frameLength
+                guard framesSinceWaveformUpdate >= waveformFrameInterval else { return }
+                framesSinceWaveformUpdate %= waveformFrameInterval
 
-            guard let channelData = buffer.floatChannelData?[0] else { return }
-            let frameLength = Int(buffer.frameLength)
-            var sum: Float = 0
-            for i in 0..<frameLength {
-                sum += channelData[i] * channelData[i]
-            }
-            let rms = sqrt(sum / Float(max(frameLength, 1)))
-            let level = CGFloat(min(rms * 5, 1.0))
+                guard let channelData = buffer.floatChannelData?[0] else { return }
+                let frameLength = Int(buffer.frameLength)
+                var sum: Float = 0
+                for i in 0..<frameLength {
+                    sum += channelData[i] * channelData[i]
+                }
+                let rms = sqrt(sum / Float(max(frameLength, 1)))
+                let level = CGFloat(min(rms * 5, 1.0))
 
-            let expectedGateGeneration = gateSnapshot.generation
-            DispatchQueue.main.async {
-                let currentGate = AudioInputGate.shared.snapshot()
-                guard currentGate.isOpen, currentGate.generation == expectedGateGeneration else { return }
-                guard let self,
-                      self.shouldListen,
-                      self.sessionGeneration == expectedSessionGeneration else { return }
-                self.recordAudioLevel(level)
+                let expectedGateGeneration = gateSnapshot.generation
+                DispatchQueue.main.async {
+                    let currentGate = AudioInputGate.shared.snapshot()
+                    guard currentGate.isOpen, currentGate.generation == expectedGateGeneration else { return }
+                    guard let self,
+                          self.shouldListen,
+                          self.sessionGeneration == expectedSessionGeneration else { return }
+                    self.recordAudioLevel(level)
+                }
             }
+        } catch {
+            cleanupRecognition()
+            if retryCount < maxRetries {
+                retryCount += 1
+                scheduleBeginRecognition(after: 0.5)
+            } else {
+                failListening("Audio input is unavailable: \(error.localizedDescription)")
+            }
+            return
         }
 
         if let speechRecognizer, let recognitionRequest {

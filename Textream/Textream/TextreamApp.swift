@@ -68,6 +68,40 @@ enum AppWindowLifecyclePolicy {
         guard !wasLaunchedExternally else { return false }
         return currentActivationPolicy != .regular
     }
+
+    /// Never let AppKit's automatic last-window-closed timer terminate Dante.
+    /// SwiftUI's single-window `Window` scene defaults to terminating when the
+    /// last non-panel `NSWindow` is ordered out — which includes `hideMainWindow()`
+    /// on Start Prompter (while `PrompterPanel` is an `NSPanel`), D7 hide-on-close,
+    /// and `dante://read` cold launches before `application(_:open:)` fires.
+    /// Explicit quit (`⌘Q`) and idle `.accessory` close in `windowShouldClose(_:)`
+    /// call `NSApp.terminate(nil)` directly instead.
+    static func shouldTerminateAfterLastWindowClosed(
+        activationPolicy: NSApplication.ActivationPolicy,
+        isPrompterActive: Bool
+    ) -> Bool {
+        false
+    }
+
+    /// Identifies the primary Studio window while excluding `NSPanel` overlays,
+    /// attached sheets, and macOS system auxiliary windows such as `TUINSWindow`
+    /// (`canBecomeMain == false`).
+    static func isMainStudioWindowCandidate(
+        isPanel: Bool,
+        hasSheetParent: Bool,
+        canBecomeMain: Bool
+    ) -> Bool {
+        !isPanel && !hasSheetParent && canBecomeMain
+    }
+
+    @MainActor
+    static func isMainStudioWindowCandidate(_ window: NSWindow) -> Bool {
+        isMainStudioWindowCandidate(
+            isPanel: window is NSPanel,
+            hasSheetParent: window.sheetParent != nil,
+            canBecomeMain: window.canBecomeMain
+        )
+    }
 }
 
 class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
@@ -86,7 +120,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return mainStudioWindow
         }
         let candidate = NSApp.windows.first { window in
-            !(window is NSPanel) && window.sheetParent == nil
+            AppWindowLifecyclePolicy.isMainStudioWindowCandidate(window)
         }
         mainStudioWindow = candidate
         return candidate
@@ -322,6 +356,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         sender.makeFirstResponder(nil)
         sender.orderOut(nil)
         return false
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        AppWindowLifecyclePolicy.shouldTerminateAfterLastWindowClosed(
+            activationPolicy: sender.activationPolicy(),
+            isPrompterActive: TextreamService.shared.isPrompterActive
+        )
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

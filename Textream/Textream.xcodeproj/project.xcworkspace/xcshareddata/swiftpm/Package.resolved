@@ -1,5 +1,14 @@
 {
+  "originHash" : "d0f0a04faa44f857c002c39900a81748af1fa4e60f78e2763737db7c2376f747",
   "pins" : [
+    {
+      "identity" : "fluidaudio",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/PlaybookMediaLLC/FluidAudio.git",
+      "state" : {
+        "revision" : "a522d9ad9a4f2222a7a9a172873840e122c5d6e8"
+      }
+    },
     {
       "identity" : "sparkle",
       "kind" : "remoteSourceControl",
@@ -10,5 +19,5 @@
       }
     }
   ],
-  "version" : 2
+  "version" : 3
 }

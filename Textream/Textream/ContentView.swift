@@ -7247,7 +7247,7 @@ struct ContentView: View {
             restoreSessionScreenShareOverrideIfNeeded()
             guard !TextreamService.shared.launchedExternally else { return }
             NSApp.activate(ignoringOtherApps: true)
-            NSApp.windows.first(where: { !($0 is NSPanel) && $0.sheetParent == nil })?.makeKeyAndOrderFront(nil)
+            NSApp.windows.first(where: { AppWindowLifecyclePolicy.isMainStudioWindowCandidate($0) })?.makeKeyAndOrderFront(nil)
         }
         service.readPages.removeAll()
         let currentText = service.currentPageText.trimmingCharacters(in: .whitespacesAndNewlines)
